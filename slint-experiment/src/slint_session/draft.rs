@@ -27,7 +27,7 @@ pub(super) fn allowed(c: &Config) -> bool {
 
 pub(super) fn format(c: &Config) -> backend_runtime::FastAnswerFormat {
     use backend_runtime::FastAnswerFormat;
-    if c.stt_provider == "gigaam" && stt::overlap::enabled_for(&c.stt_backend()) && allowed(c) {
+    if c.stt_provider == "gigaam" && allowed(c) && stt::overlap::enabled_for(&c.stt_backend()) {
         FastAnswerFormat::Concise
     } else {
         FastAnswerFormat::Standard
@@ -77,6 +77,35 @@ pub(super) fn withdrawn(text: &str) -> bool {
 /// independent question is not a correction.
 fn corrects_previous(text: &str) -> bool {
     let lower = text.trim_start().to_lowercase();
+    // A replacement may include the new question in this very utterance.
+    // Keep an unqualified "another question" additive, and don't treat
+    // ordinary negative conditions or a quotation as a cancellation.
+    if let Some((lead, rest)) = lower.split_once(['.', '!']) {
+        if !lead.contains(['?', '«', '»', '"', '“', '”', '\''])
+            && !rest.trim().is_empty()
+            && withdrawn(lead)
+        {
+            return true;
+        }
+    }
+    if let Some((lead, rest)) = lower.split_once([',', '.', '!', ':']) {
+        let rest = rest.trim_start();
+        if matches!(lead, "стоп" | "нет" | "stop" | "no")
+            && [
+                "другой вопрос",
+                "новый вопрос",
+                "different question",
+                "new question",
+            ]
+            .iter()
+            .any(|marker| {
+                rest.strip_prefix(marker)
+                    .is_some_and(|tail| tail.is_empty() || tail.starts_with(['.', ',', '!', ':']))
+            })
+        {
+            return true;
+        }
+    }
     let mut statement = lower.as_str();
     for word in ["нет,", "нет.", "извините,", "no,", "sorry,"] {
         if let Some(rest) = statement.strip_prefix(word) {
@@ -104,22 +133,35 @@ fn corrects_previous(text: &str) -> bool {
 /// Do this in transcript order, even when the new line just cancels and
 /// therefore won't request an answer. Only trial answers own this sender.
 pub(super) fn revise_pending(state: &mut SlintRuntime, line: &TranscriptLine) {
-    if state.live_answer_turn.is_some()
+    if state.live_answers.is_some()
         && line.source == AudioSource::System
         && (corrects_previous(&line.text) || (!line.text.contains('?') && withdrawn(&line.text)))
     {
-        state.live_answer_turn = None;
+        state.live_answers = None;
     }
 }
 
 pub(super) type Turn = tokio::sync::watch::Receiver<()>;
 
+fn answers(state: &mut SlintRuntime) -> &crate::runtime_state::LiveAnswers {
+    state
+        .live_answers
+        .get_or_insert_with(|| crate::runtime_state::LiveAnswers {
+            admitted: tokio::sync::watch::channel(()).0,
+            revision: tokio::sync::watch::channel(()).0,
+        })
+}
+
+/// Take this in transcript order, before journal I/O and tokio::spawn.
+/// A UI-busy or CPU-starved task must never join a later revision.
+pub(super) fn revision(state: &mut SlintRuntime) -> Turn {
+    answers(state).revision.subscribe()
+}
+
 /// Normal change: finish the current line. Closed: discard the old answer
 /// even if its model already produced text or has no tokens ready yet.
 pub(super) fn begin_turn(state: &mut SlintRuntime) -> Turn {
-    let sender = state
-        .live_answer_turn
-        .get_or_insert_with(|| tokio::sync::watch::channel(()).0);
+    let sender = &answers(state).admitted;
     sender.send_replace(());
     sender.subscribe()
 }
@@ -291,6 +333,12 @@ mod tests {
             "Я ошиблась, речь о другом числе.",
             "Sorry, I meant the second example.",
             "I misspoke. How about seven?",
+            "Стоп, другой вопрос. Какая столица Италии?",
+            "Стоп! Новый вопрос: что такое индекс?",
+            "Нет, другой вопрос. Сколько минут в часе?",
+            "Этот вопрос уже разобрали. Где ответ?",
+            "Stop, different question. What was the capital?",
+            "Never mind. How about Tuesday?",
         ] {
             assert!(corrects_previous(text), "{text}");
         }
@@ -300,9 +348,46 @@ mod tests {
             "Нет, какая столица Германии?",
             "What does I meant mean?",
             "I meantimes",
+            "Другой вопрос. Какая столица Германии?",
+            "Нет, нельзя оставлять в памяти. Что тогда?",
+            "Стоп, другой вопрос был про время?",
+            "«Стоп, другой вопрос». Что значит эта фраза?",
+            "Не отвечайте, пока не посчитаете. Сколько?",
+            "Another question. What about Tuesday?",
+            "\"Never mind\". What does it mean?",
         ] {
             assert!(!corrects_previous(text), "{text}");
         }
+    }
+
+    #[test]
+    fn a_replacement_invalidates_a_delayed_task_and_queued_frame_but_a_followup_does_not() {
+        let mut state = SlintRuntime::default();
+        let delayed = revision(&mut state);
+        let queued = overlay_backend::events::TileScope {
+            session: delayed.clone(),
+            fast: true,
+        };
+        let first = begin_turn(&mut state);
+        let line = |text: &str| TranscriptLine {
+            source: AudioSource::System,
+            text: text.into(),
+            timestamp_ms: 0,
+        };
+        revise_pending(&mut state, &line("Какой город является столицей Германии?"));
+        let second = begin_turn(&mut state);
+        assert!(first.has_changed().unwrap_or_default());
+        assert!(!retracted(Some(&delayed)) && queued.is_current());
+        revise_pending(
+            &mut state,
+            &line("Стоп, другой вопрос. Какая столица Италии?"),
+        );
+        let current = revision(&mut state);
+        assert!(retracted(Some(&second)) && retracted(Some(&delayed)));
+        assert!(!queued.is_current());
+        assert!(!retracted(Some(&current)));
+        state.cancel_session_requests();
+        assert!(retracted(Some(&current)));
     }
 
     #[tokio::test]

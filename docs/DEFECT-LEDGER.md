@@ -8,6 +8,15 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-242 A delayed local answer surfaces after a spoken retraction   Severity: P2   Status: Candidate
+
+On 8220efdd the first calculation was held for 6.6 s. After a 1.2 s pause
+the speaker explicitly stopped the question and asked for Italy's capital.
+Both transcripts had been accepted when the old “300 seconds” reached the
+screen, followed by Rome. A correction can also overtake the task before
+admission or its queued window after inference. Check all three handoffs,
+plus a control where the next question is independent and both answers matter.
+
 ### D-241 A second question can hide the first answer before it is readable   Severity: P2   Status: Candidate
 
 On d3272e11 a corrected question followed by another question after 1.15 s

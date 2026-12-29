@@ -1185,7 +1185,7 @@ async fn transcript_forwarder(
                 if automatic {
                     for text in result.ready {
                         tokio::spawn(maybe_spawn_auto_tile(events.clone(), cfg.clone(), rt.clone(),
-                            journal.clone(), AutoInput { text, source, epoch: Some(result.epoch), proposal: None }, session_gen));
+                            journal.clone(), AutoInput { text, source, epoch: Some(result.epoch), proposal: None, revision: None }, session_gen));
                     }
                 }
                 continue;
@@ -1197,8 +1197,10 @@ async fn transcript_forwarder(
             text: ev.text.clone(),
             timestamp_ms: ev.timestamp_ms,
         };
-        let (legacy_detect, proposal) = {
+        let (legacy_detect, proposal, revision) = {
             let c = cfg.read();
+            let local_trial = line.source == AudioSource::System
+                && draft::format(&c) == backend_runtime::FastAnswerFormat::Concise;
             let mut s = lock(&rt);
             if s.session_gen != session_gen {
                 break;
@@ -1231,7 +1233,8 @@ async fn transcript_forwarder(
             } else {
                 detect
             };
-            (legacy, proposal)
+            let revision = (legacy && local_trial).then(|| draft::revision(&mut s));
+            (legacy, proposal, revision)
         };
         // v0.22.0 — drive the background session-namer: first-shot once enough
         // transcript lands, then throttled re-gen as the topic grows (local-only;
@@ -1322,6 +1325,7 @@ async fn transcript_forwarder(
                     source: line.source,
                     epoch: None,
                     proposal,
+                    revision,
                 },
                 session_gen,
             ));
@@ -1481,6 +1485,7 @@ fn auto_messages(system_prompt: String, prompt: String) -> Vec<ai::ChatMessage> 
 
 struct AutoInput {
     proposal: Option<ai::PreparedLiveRequest>,
+    revision: Option<draft::Turn>,
     text: String,
     source: AudioSource,
     // Some only for a ready, already classified question.
@@ -1539,6 +1544,7 @@ async fn maybe_spawn_auto_tile(
 ) {
     let AutoInput {
         proposal,
+        revision,
         text,
         source,
         epoch,
@@ -1584,7 +1590,7 @@ async fn maybe_spawn_auto_tile(
             c.stealth_enabled,
             c.ai_provider == "mlx",
             auto_tile_fast(&c),
-            if source == AudioSource::System && epoch.is_none() {
+            if revision.is_some() && source == AudioSource::System && epoch.is_none() {
                 draft::format(&c)
             } else {
                 backend_runtime::FastAnswerFormat::Standard
@@ -1644,7 +1650,7 @@ async fn maybe_spawn_auto_tile(
     }
     let (admission, turn) = {
         let mut state = lock(&rt);
-        if state.session_gen != session_gen || state.paused {
+        if state.session_gen != session_gen || state.paused || draft::retracted(revision.as_ref()) {
             return;
         }
         let admission = admit_question(&mut state, &normalized_full, Instant::now(), cap);
@@ -1708,11 +1714,15 @@ async fn maybe_spawn_auto_tile(
 
     let tile_scope = {
         let mut state = lock(&rt);
-        if !state.accepts_request(session_gen) {
+        if !state.accepts_request(session_gen) || draft::retracted(turn.as_ref()) {
             return;
         }
         overlay_backend::events::TileScope {
-            session: state.session_request_scope(),
+            // This scope closes on a retraction as well as Stop/Start. A
+            // normal second question keeps the first queued frame valid.
+            session: revision
+                .filter(|_| concise)
+                .unwrap_or_else(|| state.session_request_scope()),
             fast,
         }
     };
@@ -1731,7 +1741,10 @@ async fn maybe_spawn_auto_tile(
         }
         {
             let mut s = lock(&rt);
-            if s.session_gen != session_gen || !s.accepts_audio(source) {
+            if s.session_gen != session_gen
+                || !s.accepts_audio(source)
+                || draft::retracted(turn.as_ref())
+            {
                 return;
             }
             s.last_question = Some(question_label.clone());
@@ -2801,6 +2814,7 @@ mod tests {
                     source: AudioSource::System,
                     epoch: Some(0),
                     proposal: None,
+                    revision: None,
                 },
                 generation,
             )

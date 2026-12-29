@@ -28,6 +28,14 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Instant;
 
+/// Only used by the local live-answer trial. A new accepted question lets
+/// the old one finish a line. An explicit retraction closes *both* channels,
+/// including the one still held by tasks and windows waiting to be shown.
+pub(crate) struct LiveAnswers {
+    pub admitted: tokio::sync::watch::Sender<()>,
+    pub revision: tokio::sync::watch::Sender<()>,
+}
+
 /// Slint-binary equivalent of src-tauri's `RuntimeState`. Owns the
 /// rolling transcript + the active session's journal + the audio
 /// capture handle + tokio JoinHandles for cancellation.
@@ -178,9 +186,7 @@ pub struct SlintRuntime {
     /// spawn a stray tile or bill its cost onto the next session.
     pub session_gen: u64,
     pub(crate) pending_preview: Option<overlay_backend::ai::PreparedLiveRequest>,
-    /// Advanced only by confirmed, admitted local answers. A guess, a line
-    /// from the mic or an ignored utterance must never cut off a real answer.
-    pub(crate) live_answer_turn: Option<tokio::sync::watch::Sender<()>>,
+    pub(crate) live_answers: Option<LiveAnswers>,
 
     /// V0.8.0 (Поток A) — unix-ms of the last AI-error notice tile spawned by
     /// the auto-tile path. Debounce: during a sustained AI outage the detector
@@ -256,7 +262,7 @@ impl SlintRuntime {
 
     pub fn cancel_session_requests(&mut self) {
         self.pending_preview = None;
-        self.live_answer_turn = None;
+        self.live_answers = None;
         self.session_requests = None;
     }
 }
