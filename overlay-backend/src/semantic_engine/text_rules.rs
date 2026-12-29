@@ -402,6 +402,22 @@ fn best_topic<'a>(
     best.map(|tile| (tile, high, second))
 }
 
+/// The preceding turn can break a tie, but cannot introduce a third topic.
+pub(super) fn tied_topic(
+    current: &str,
+    previous: &str,
+    candidates: &[&OpenTileSummary],
+) -> Option<u64> {
+    let (tile, hits, rival) = best_topic(&terms(previous), candidates)?;
+    if hits < 2 || rival >= 2 {
+        return None;
+    }
+    let words = terms(current);
+    let (_, high, second) = best_topic(&words, candidates)?;
+    let (_, support, _) = best_topic(&words, &[tile])?;
+    (high > 0 && high == second && support == high).then_some(tile.tile_id)
+}
+
 pub(super) fn rules_target(
     text: &str,
     context: &[Segment],

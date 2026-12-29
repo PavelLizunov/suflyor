@@ -2663,6 +2663,7 @@ mod tests {
         assert!(!auto_allowed(&c, AudioSource::System));
         let mut s = SlintRuntime {
             auto_semantic: Some(LiveSemanticSession::start(LiveOptions {
+                route_ready_questions: false,
                 detector: overlay_backend::semantic_engine::live::LiveDetectorKind::RulesFallback,
                 trigger_keywords: String::new(),
                 meeting_context: String::new(),
@@ -2724,6 +2725,7 @@ mod tests {
             models::SMALL_MODEL,
         };
         let (session, decisions) = LiveSemanticSession::start_observed(LiveOptions {
+            route_ready_questions: false,
             detector: LiveDetectorKind::LocalModel {
                 executable: std::env::var_os("T_DECISION_TEST_SERVER").unwrap().into(),
                 model: std::env::var_os("T_DECISION_TEST_MODEL").unwrap().into(),
@@ -2794,6 +2796,7 @@ mod tests {
         let cfg = local_auto_test_config();
         let rt = crate::runtime_state::shared_runtime();
         lock(&rt).auto_semantic = Some(LiveSemanticSession::start(LiveOptions {
+            route_ready_questions: false,
             detector: overlay_backend::semantic_engine::live::LiveDetectorKind::RulesFallback,
             trigger_keywords: String::new(),
             meeting_context: String::new(),

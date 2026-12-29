@@ -583,6 +583,73 @@ pub fn analyze_rules(
     ))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TargetSource {
+    Default,
+    TopicRule,
+    Model,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum QueueLookup {
+    Choose,
+    Confirm(u64),
+}
+
+fn queue_lookup(
+    analysis: &Analysis,
+    source: TargetSource,
+    candidates: &[&OpenTileSummary],
+    normalizer: &TermNormalizer,
+) -> Option<QueueLookup> {
+    if candidates.is_empty()
+        || !analysis.is_complete
+        || analysis.questions.len() != 1
+        || !analysis.review_only_questions.is_empty()
+    {
+        return None;
+    }
+    match source {
+        TargetSource::Default => Some(QueueLookup::Choose),
+        TargetSource::TopicRule
+            if matches!(
+                analysis.suggested_target,
+                SuggestedTarget::Unresolved { .. }
+            ) =>
+        {
+            // A shared phrase ("second copy") can match both tiles. Only
+            // reconsider a tie if the preceding turn singles one out.
+            let previous = tail_chars(&analysis.context_segments.last()?.text, MAX_CONTEXT_CHARS);
+            text_rules::tied_topic(
+                &normalizer.normalize(&analysis.target_segments.last()?.text),
+                &normalizer.normalize(previous),
+                candidates,
+            )
+            .map(QueueLookup::Confirm)
+        }
+        TargetSource::TopicRule | TargetSource::Model => None,
+    }
+}
+
+fn apply_queue_target(analysis: &mut Analysis, lookup: QueueLookup, target: SuggestedTarget) {
+    let [question] = analysis.questions.as_mut_slice() else {
+        return;
+    };
+    if let QueueLookup::Confirm(expected) = lookup {
+        if !matches!(target, SuggestedTarget::Tile { tile_id, .. } if tile_id == expected) {
+            return;
+        }
+    }
+    let target = match target {
+        SuggestedTarget::Tile { probability, .. } if probability < TILE_CONFIDENCE => {
+            SuggestedTarget::Unresolved { probability }
+        }
+        other => other,
+    };
+    question.suggested_target = target.clone();
+    analysis.suggested_target = target;
+}
+
 /// Owns one local server and processes one classification request at a time.
 pub struct SemanticEngine {
     server: server::Server,
@@ -661,6 +728,45 @@ impl SemanticEngine {
     ) -> Result<Analysis> {
         self.analyze_inner(input, open_tiles, normalizer, RoutingMode::Hybrid)
             .await
+            .map(|(analysis, _)| analysis)
+    }
+
+    /// Queue delivery can use an existing conversation even when the fast
+    /// path already accepted the question. Automatic delivery only needs text.
+    pub async fn analyze_queue(
+        &mut self,
+        input: &AnalysisInput,
+        open_tiles: &[OpenTileSummary],
+        normalizer: &TermNormalizer,
+        trigger_keywords: &str,
+        step: HybridStep,
+    ) -> Result<Analysis> {
+        let (mut analysis, source) = match step {
+            HybridStep::Ready => (
+                analyze_rules(input, open_tiles, trigger_keywords, normalizer)?,
+                TargetSource::Default,
+            ),
+            HybridStep::Model => {
+                self.analyze_inner(input, open_tiles, normalizer, RoutingMode::Hybrid)
+                    .await?
+            }
+            HybridStep::Hold | HybridStep::Context => bail!("no queue question to analyze"),
+        };
+        if source == TargetSource::Model || open_tiles.is_empty() {
+            return Ok(analysis);
+        }
+        let tiles = tile_candidates(open_tiles);
+        if let Some(lookup) = queue_lookup(&analysis, source, &tiles, normalizer) {
+            // The fast path may omit context from the answer. The local
+            // choice still needs the original window to resolve "it".
+            if let Ok((state, _)) = input.classification_state(normalizer) {
+                // An optional lookup failure must not suppress a ready question.
+                if let Ok(target) = self.query_target(&state, &tiles).await {
+                    apply_queue_target(&mut analysis, lookup, target);
+                }
+            }
+        }
+        Ok(analysis)
     }
 
     /// Offline comparison needs the raw model, including on backchannels.
@@ -672,6 +778,7 @@ impl SemanticEngine {
     ) -> Result<Analysis> {
         self.analyze_inner(input, open_tiles, normalizer, RoutingMode::SingleDetector)
             .await
+            .map(|(analysis, _)| analysis)
     }
 
     async fn analyze_inner(
@@ -680,7 +787,7 @@ impl SemanticEngine {
         open_tiles: &[OpenTileSummary],
         normalizer: &TermNormalizer,
         mode: RoutingMode,
-    ) -> Result<Analysis> {
+    ) -> Result<(Analysis, TargetSource)> {
         if self.request_in_flight {
             self.server.stop();
             bail!("previous semantic request was cancelled");
@@ -689,13 +796,16 @@ impl SemanticEngine {
         if mode == RoutingMode::Hybrid
             && text_rules::should_skip_model_inference(&input.original(), input.target.len() > 1)
         {
-            return Ok(route(
-                mode,
-                input,
-                &[],
-                Intent::Statement,
-                0.0,
-                SuggestedTarget::NewTile { probability: 1.0 },
+            return Ok((
+                route(
+                    mode,
+                    input,
+                    &[],
+                    Intent::Statement,
+                    0.0,
+                    SuggestedTarget::NewTile { probability: 1.0 },
+                ),
+                TargetSource::Default,
             ));
         }
         let (state, context) = input.classification_state(normalizer)?;
@@ -718,30 +828,48 @@ impl SemanticEngine {
             if let Some(analysis) =
                 hybrid_followup(input, context, intent, probability, &candidates, normalizer)
             {
-                return Ok(analysis);
+                return Ok((analysis, TargetSource::TopicRule));
             }
         }
-        let target = if intent == Intent::FollowUp {
-            if candidates.is_empty() {
-                if text_rules::has_bare_reference(&input.original()) && context.is_empty() {
-                    SuggestedTarget::Unresolved { probability: 1.0 }
-                } else {
-                    SuggestedTarget::NewTile { probability: 1.0 }
-                }
-            } else {
-                self.request_in_flight = true;
-                self.calls += 1;
-                let target = tokio::time::timeout(
-                    self.request_timeout,
-                    self.server.classify_target_tile(&state, &candidates),
-                )
-                .await;
-                self.finish_request(target)?
-            }
+        let (target, source) = if intent == Intent::FollowUp && !candidates.is_empty() {
+            (
+                self.query_target(&state, &candidates).await?,
+                TargetSource::Model,
+            )
         } else {
-            SuggestedTarget::NewTile { probability: 1.0 }
+            let target = if intent == Intent::FollowUp
+                && context.is_empty()
+                && text_rules::has_bare_reference(&input.original())
+            {
+                SuggestedTarget::Unresolved { probability: 1.0 }
+            } else {
+                SuggestedTarget::NewTile { probability: 1.0 }
+            };
+            (target, TargetSource::Default)
         };
-        Ok(route(mode, input, context, intent, probability, target))
+        Ok((
+            route(mode, input, context, intent, probability, target),
+            source,
+        ))
+    }
+
+    async fn query_target(
+        &mut self,
+        state: &str,
+        candidates: &[&OpenTileSummary],
+    ) -> Result<SuggestedTarget> {
+        if self.request_in_flight {
+            self.server.stop();
+            bail!("previous semantic request was cancelled");
+        }
+        self.request_in_flight = true;
+        self.calls += 1;
+        let target = tokio::time::timeout(
+            self.request_timeout,
+            self.server.classify_target_tile(state, candidates),
+        )
+        .await;
+        self.finish_request(target)
     }
 
     fn finish_request<Value>(
@@ -770,7 +898,7 @@ impl SemanticEngine {
         self.calls
     }
 
-    fn is_running(&mut self) -> bool {
+    pub fn is_running(&mut self) -> bool {
         self.server.is_running()
     }
 }
@@ -800,6 +928,101 @@ mod tests {
             last_updated_ms,
             busy: false,
         }
+    }
+
+    #[test]
+    fn queue_choice_preserves_ready_question_and_requires_a_confident_tile() {
+        let tiles = [tile(1, 10), tile(2, 20)];
+        let candidates = tile_candidates(&tiles);
+        let normalizer = TermNormalizer::default();
+        let input = AnalysisInput {
+            context: vec![],
+            target: vec![segment(7, "Why are concurrent inserts slow?")],
+        };
+        assert_eq!(hybrid_step(&input, false, &normalizer), HybridStep::Ready);
+        let mut result = analyze_rules(&input, &tiles, "", &normalizer).unwrap();
+        let lookup = |a: &Analysis, source| queue_lookup(a, source, &candidates, &normalizer);
+        assert_eq!(
+            lookup(&result, TargetSource::Default),
+            Some(QueueLookup::Choose)
+        );
+        assert_eq!(
+            queue_lookup(&result, TargetSource::Default, &[], &normalizer),
+            None
+        );
+        assert_eq!(lookup(&result, TargetSource::TopicRule), None);
+        for (probability, expected) in [
+            (0.549, SuggestedTarget::Unresolved { probability: 0.549 }),
+            (0.55, SuggestedTarget::for_tile(&tiles[0], 0.55)),
+        ] {
+            apply_queue_target(
+                &mut result,
+                QueueLookup::Choose,
+                SuggestedTarget::for_tile(&tiles[0], probability),
+            );
+            assert_eq!(result.suggested_target, expected);
+            assert_eq!(result.questions[0].suggested_target, expected);
+            assert_eq!(result.questions[0].source_segment_ids, [7]);
+            assert_eq!(result.questions[0].text, input.original());
+            assert!(result.is_complete && result.review_only_questions.is_empty());
+            assert_eq!(result.intent, Intent::Question);
+            assert_eq!(lookup(&result, TargetSource::Model), None);
+        }
+        assert_eq!(lookup(&result, TargetSource::TopicRule), None);
+        result.questions.push(result.questions[0].clone());
+        assert_eq!(lookup(&result, TargetSource::Default), None);
+        result
+            .review_only_questions
+            .push(result.questions.pop().unwrap());
+        assert_eq!(lookup(&result, TargetSource::Default), None);
+        result.questions.clear();
+        assert_eq!(lookup(&result, TargetSource::Default), None);
+    }
+
+    #[test]
+    fn a_tied_topic_requires_independent_agreement_with_the_previous_turn() {
+        let mut first = tile(1, 10);
+        first.title = "Database backup".into();
+        let mut second = tile(2, 20);
+        second.title = "Photo backup".into();
+        let normalizer = TermNormalizer::default();
+        let mut third = tile(3, 30);
+        third.title = "Bus station".into();
+        let candidates = [&first, &second, &third];
+        let lookup =
+            |a: &Analysis| queue_lookup(a, TargetSource::TopicRule, &candidates, &normalizer);
+        let input = AnalysisInput {
+            context: vec![segment(2, "Bus station")],
+            target: vec![segment(3, "How does this backup work?")],
+        };
+        let unresolved = SuggestedTarget::Unresolved { probability: 1.0 };
+        let mut result = hybrid_followup(
+            &input,
+            &input.context,
+            Intent::Question,
+            0.95,
+            &candidates,
+            &normalizer,
+        )
+        .unwrap();
+        assert_eq!(result.suggested_target, unresolved);
+        assert_eq!(lookup(&result), None);
+        result.context_segments[0].text = "Database backup or photo backup?".into();
+        assert_eq!(lookup(&result), None);
+        result.context_segments[0].text = "Database backup".into();
+        assert_eq!(lookup(&result), Some(QueueLookup::Confirm(1)));
+        let choice = lookup(&result).unwrap();
+        apply_queue_target(
+            &mut result,
+            choice,
+            SuggestedTarget::for_tile(&second, 0.99),
+        );
+        assert_eq!(result.suggested_target, unresolved);
+        let choice = lookup(&result).unwrap();
+        let target = SuggestedTarget::for_tile(&first, 0.9);
+        apply_queue_target(&mut result, choice, target.clone());
+        assert_eq!(result.questions[0].suggested_target, target);
+        assert_eq!(lookup(&result), None);
     }
 
     #[test]

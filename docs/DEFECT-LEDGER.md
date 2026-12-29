@@ -8,7 +8,7 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
-### D-243 A clipped stop word leaves a replaced question active   Severity: P2   Status: Candidate
+### D-244 A clipped stop word leaves a replaced question active   Severity: P2   Status: Candidate
 
 The same audio (“Стоп, другой вопрос. Какая столица Италии?”) produced
 “Стоп, другой вопрос” on 8220efdd but “Топ, другой вопрос” on 5547ec63.
@@ -25,7 +25,7 @@ At half-millisecond spacing the same recording also produced "Соп" and
 "Ттооп". Restrict the observed spellings to the full command and an explicit
 question. A general edit-distance check could also accept "сто" and "стол".
 
-### D-242 A delayed local answer surfaces after a spoken retraction   Severity: P2   Status: Candidate
+### D-243 A delayed local answer surfaces after a spoken retraction   Severity: P2   Status: Candidate
 
 On 8220efdd the first calculation was held for 6.6 s. After a 1.2 s pause
 the speaker explicitly stopped the question and asked for Italy's capital.
@@ -34,7 +34,7 @@ screen, followed by Rome. A correction can also overtake the task before
 admission or its queued window after inference. Check all three handoffs,
 plus a control where the next question is independent and both answers matter.
 
-### D-241 A second question can hide the first answer before it is readable   Severity: P2   Status: Candidate
+### D-242 A second question can hide the first answer before it is readable   Severity: P2   Status: Candidate
 
 On d3272e11 a corrected question followed by another question after 1.15 s
 produced the right two journal entries on CPU. The second waiting window
@@ -43,7 +43,7 @@ composed frame. The same immediate placeholder on d01f3e51 briefly opens for
 a retracted question even when the model eventually declines to answer.
 Check both the frontmost window and the journal with a delayed local server.
 
-### D-240 An unfinished condition triggers a premature answer   Severity: P2   Status: Candidate
+### D-241 An unfinished condition triggers a premature answer   Severity: P2   Status: Candidate
 
 On d01f3e51 a 3.2 s pause after “if it” split the question about keeping an
 application in memory. An auto tile appeared 3.75 s before the final sound.
@@ -51,13 +51,21 @@ On the same recording d3272e11 retained the second half including the
 negation. Check shorter pauses with an audible background and a genuine new
 question after a complete sentence as separate controls.
 
-### D-239 Several seconds of silence cause the next short question to be lost   Severity: P2   Status: Candidate
+### D-240 Several seconds of silence cause the next short question to be lost   Severity: P2   Status: Candidate
 
 After a session restart on d01f3e51, the speech gate rejected 6.2 seconds
 including the question about Germany's capital as noise. No transcript or
 answer followed. On d3272e11, keeping only the last 800 ms of leading digital
 silence before voice produced one correct answer. Keep the click filter,
 actual recording and original speech timestamps intact.
+
+### D-239 Native test cannot resolve Get-FileHash   Severity: P2   Status: Candidate
+
+On 5ab5b82c the Windows backend job failed before Cargo. The DirectML
+replacement test launched Windows PowerShell from a PowerShell 7 job and
+could not resolve Get-FileHash. Use the Windows PowerShell system modules
+in the disposable test process. Keep the real staging script and its
+SHA-256 comparison under test.
 
 ### D-238 Archive controls can outlive the row under the pointer   Severity: P2   Status: Candidate
 
@@ -476,6 +484,16 @@ classified as a task. It can also attach a new topic on one shared word.
 The local 0.8B replay picked 26 of 36 expected destinations. Check current
 and previous speech against recent cards, keep ties separate, and preserve
 the original transcript and readiness decision.
+
+On `49e2028d`, a ready standalone question bypasses destination selection
+in the queue. In a synthetic bus/tram pair both questions start a new card.
+An unconditional second choice also breaks `db-04` and `db-05` in the
+routing corpus. Preserve explicit topic changes and keep a tie unresolved
+unless the previous turn identifies one of the tied topics and the model
+agrees. In a three-card review case, a previous mention of a bus station
+could otherwise override a tie between two backup topics. A stopped target
+server can also leave an offline run scoring default choices as successes.
+Reject that run while keeping live questions available.
 
 ### D-157 A model may inherit another engine's settings   Severity: P2   Status: Candidate
 
