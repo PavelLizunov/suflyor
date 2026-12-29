@@ -48,8 +48,16 @@ impl Plan {
         slots: &Arc<tokio::sync::Semaphore>,
         last: &[i16],
     ) {
-        if !utt.had_voice
-            || utt.work.early.is_some()
+        if !utt.had_voice || utt.silent_run_ms == 0 {
+            return;
+        }
+        // The final boundary still checks feedback independently. Avoid
+        // predicting answers to the app's own speech in the meantime.
+        if crate::tts::should_suppress_stt() {
+            utt.work = Work::default();
+            return;
+        }
+        if utt.work.early.is_some()
             || utt.work.attempts >= 2
             || self.last_cost_ms.load(Ordering::Relaxed) > 500
         {
@@ -599,6 +607,17 @@ mod tests {
         );
         next.commit.changed().await.unwrap();
         assert_eq!(*next.commit.borrow(), Some(42));
+        assert_eq!(slots.available_permits(), 1);
+
+        // Exercise the real playback gate without emitting any sound.
+        let (active, sender, decision) = pending();
+        utterance.work = active;
+        crate::tts::set_host_playback_active(true);
+        start(&mut utterance);
+        start(&mut utterance);
+        crate::tts::set_host_playback_active(false);
+        assert!(sender.is_closed() && decision.has_changed().is_err());
+        assert!(utterance.work.early.is_none());
         assert_eq!(slots.available_permits(), 1);
     }
 }

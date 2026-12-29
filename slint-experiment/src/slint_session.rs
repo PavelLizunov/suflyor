@@ -162,12 +162,15 @@ async fn stream_auto_tile_answer(
             }
             // Wake up now and then so a stopped session closes the tile even
             // while the request still waits for its first token.
-            let next = match tokio::time::timeout(AUTO_TILE_STREAM_PUSH * 5, frames.recv()).await {
+            let received = tokio::time::timeout(AUTO_TILE_STREAM_PUSH * 5, frames.recv()).await;
+            // Stop can race with a word, a redraw or even the final buffered
+            // event. Never hand stale text back to the caller in any of them.
+            if !lock(rt).accepts_request(session_gen) {
+                return Ok((String::new(), "cancelled".into()));
+            }
+            let next = match received {
                 Ok(Some(backend_runtime::StreamUpdate::Event(event))) => Some(event),
                 Ok(Some(backend_runtime::StreamUpdate::Repaint)) => {
-                    if !lock(rt).accepts_request(session_gen) {
-                        break Ok("cancelled".to_string());
-                    }
                     if let Some(label) = label.filter(|label| events.tile_request_open(label)) {
                         events.emit(
                             AUTO_TILE_STREAM_CHANNEL,
@@ -177,18 +180,10 @@ async fn stream_auto_tile_answer(
                     continue;
                 }
                 Ok(None) => None,
-                Err(_) if !lock(rt).accepts_request(session_gen) => {
-                    break Ok("cancelled".to_string());
-                }
                 Err(_) => continue,
             };
             match next {
-                Some(ai::AiEvent::Delta { text }) => {
-                    answer.push_str(&text);
-                    if !lock(rt).accepts_request(session_gen) {
-                        break Ok("cancelled".to_string());
-                    }
-                }
+                Some(ai::AiEvent::Delta { text }) => answer.push_str(&text),
                 Some(ai::AiEvent::Tool { name, detail }) => {
                     if let Some(label) = label {
                         events.emit(
@@ -3454,6 +3449,60 @@ data: [DONE]\n\n";
             no_think: false,
             prepared: None,
         }
+    }
+
+    #[tokio::test]
+    async fn closed_local_preparation_without_text_uses_the_ordinary_answer() {
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        drop(tx);
+        let mut ask = test_ask();
+        ask.prepared = Some(rx);
+        let endpoint = sse_endpoint(serve_sse(vec![(200, SSE_ANSWER)]));
+        let events: Arc<dyn RuntimeEvents> = Arc::new(RecordingEvents::default());
+        let rt: SharedSlintRuntime = Arc::default();
+        let (text, reason) =
+            stream_auto_tile_answer(&endpoint, ask, &events, Some("current"), &rt, 0)
+                .await
+                .unwrap();
+        assert_eq!(text, "first answer");
+        assert_eq!(reason, "stop");
+    }
+
+    #[tokio::test]
+    async fn stopped_session_discards_buffered_local_words_even_after_restart() {
+        let recorder = Arc::new(RecordingEvents::default());
+        let events: Arc<dyn RuntimeEvents> = recorder.clone();
+        let rt: SharedSlintRuntime = Arc::default();
+        let endpoint = sse_endpoint("http://127.0.0.1:0".into());
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        let mut ask = test_ask();
+        ask.prepared = Some(rx);
+        let stream = stream_auto_tile_answer(&endpoint, ask, &events, Some("old"), &rt, 0);
+        tokio::pin!(stream);
+        tokio::select! {
+            biased;
+            _ = &mut stream => panic!("answer before the first word"),
+            _ = std::future::ready(()) => {}
+        }
+        tx.try_send(ai::AiEvent::Delta {
+            text: "stale".into(),
+        })
+        .unwrap();
+        tx.try_send(ai::AiEvent::Done {
+            reason: "stop".into(),
+        })
+        .unwrap();
+        {
+            let mut state = lock(&rt);
+            state.begin_stop();
+            state.session_gen += 1;
+            state.capture_stopping = false;
+        }
+        assert_eq!(stream.await.unwrap(), (String::new(), "cancelled".into()));
+        assert!(recorder.0.lock().unwrap().is_empty());
+        assert!(tx.is_closed());
+        let state = lock(&rt);
+        assert!(state.last_answer.is_none() && state.qa_cache.is_empty());
     }
 
     /// The auto tile shows the answer while it is written, not after it.
