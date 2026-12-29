@@ -524,6 +524,10 @@ export component TileWindow inherits Window {
     }
 
     Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
         // Near-opaque (was 0.92): at 8% see-through a tile CASCADED behind this
         // one bled its text through as faint ghosting over the answer (user's
         // screenshot). 0.98 kills the visible bleed but keeps a hint of depth;
