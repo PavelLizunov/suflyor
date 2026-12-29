@@ -402,6 +402,12 @@ fn best_topic<'a>(
     best.map(|tile| (tile, high, second))
 }
 
+/// Require the same two independent matches as a supported reference.
+pub(super) fn distinct_topic(previous: &str, candidates: &[&OpenTileSummary]) -> Option<u64> {
+    let (tile, hits, rival) = best_topic(&terms(previous), candidates)?;
+    (hits >= 2 && rival < 2).then_some(tile.tile_id)
+}
+
 pub(super) fn rules_target(
     text: &str,
     context: &[Segment],

@@ -578,23 +578,58 @@ pub fn analyze_rules(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum TargetQuery {
-    Skipped,
-    Completed,
+enum TargetSource {
+    Default,
+    TopicRule,
+    Model,
 }
 
-fn needs_queue_target(analysis: &Analysis, query: TargetQuery, tiles: &[OpenTileSummary]) -> bool {
-    query == TargetQuery::Skipped
-        && !tiles.is_empty()
-        && analysis.is_complete
-        && analysis.questions.len() == 1
-        && analysis.review_only_questions.is_empty()
+#[derive(Debug, PartialEq, Eq)]
+enum QueueLookup {
+    Choose,
+    Confirm(u64),
 }
 
-fn set_queue_target(analysis: &mut Analysis, target: SuggestedTarget) {
+fn queue_lookup(
+    analysis: &Analysis,
+    source: TargetSource,
+    candidates: &[&OpenTileSummary],
+    normalizer: &TermNormalizer,
+) -> Option<QueueLookup> {
+    if candidates.is_empty()
+        || !analysis.is_complete
+        || analysis.questions.len() != 1
+        || !analysis.review_only_questions.is_empty()
+    {
+        return None;
+    }
+    match source {
+        TargetSource::Default => Some(QueueLookup::Choose),
+        TargetSource::TopicRule
+            if matches!(
+                analysis.suggested_target,
+                SuggestedTarget::Unresolved { .. }
+            ) =>
+        {
+            // A shared phrase ("second copy") can match both tiles. Only
+            // reconsider a tie if the preceding turn singles one out.
+            let previous = tail_chars(&analysis.context_segments.last()?.text, MAX_CONTEXT_CHARS);
+            text_rules::distinct_topic(&normalizer.normalize(previous), candidates)
+                .map(QueueLookup::Confirm)
+        }
+        TargetSource::TopicRule | TargetSource::Model => None,
+    }
+}
+
+fn apply_queue_target(analysis: &mut Analysis, lookup: QueueLookup, target: SuggestedTarget) {
     let [question] = analysis.questions.as_mut_slice() else {
         return;
     };
+    if let QueueLookup::Confirm(expected) = lookup {
+        if !matches!(target, SuggestedTarget::Tile { tile_id, .. } if tile_id == expected) {
+            return;
+        }
+    }
     let target = match target {
         SuggestedTarget::Tile { probability, .. } if probability < TILE_CONFIDENCE => {
             SuggestedTarget::Unresolved { probability }
@@ -696,10 +731,10 @@ impl SemanticEngine {
         trigger_keywords: &str,
         step: HybridStep,
     ) -> Result<Analysis> {
-        let (mut analysis, query) = match step {
+        let (mut analysis, source) = match step {
             HybridStep::Ready => (
                 analyze_rules(input, open_tiles, trigger_keywords, normalizer)?,
-                TargetQuery::Skipped,
+                TargetSource::Default,
             ),
             HybridStep::Model => {
                 self.analyze_inner(input, open_tiles, normalizer, RoutingMode::Hybrid)
@@ -707,14 +742,17 @@ impl SemanticEngine {
             }
             HybridStep::Hold | HybridStep::Context => bail!("no queue question to analyze"),
         };
-        if needs_queue_target(&analysis, query, open_tiles) {
-            // A fast question can omit context from the answer. The local
-            // choice still needs the original conversation to resolve "it".
+        if source == TargetSource::Model || open_tiles.is_empty() {
+            return Ok(analysis);
+        }
+        let tiles = tile_candidates(open_tiles);
+        if let Some(lookup) = queue_lookup(&analysis, source, &tiles, normalizer) {
+            // The fast path may omit context from the answer. The local
+            // choice still needs the original window to resolve "it".
             if let Ok((state, _)) = input.classification_state(normalizer) {
-                let tiles = tile_candidates(open_tiles);
-                // A failed optional lookup must not suppress a ready question.
+                // An optional lookup failure must not suppress a ready question.
                 if let Ok(target) = self.query_target(&state, &tiles).await {
-                    set_queue_target(&mut analysis, target);
+                    apply_queue_target(&mut analysis, lookup, target);
                 }
             }
         }
@@ -739,7 +777,7 @@ impl SemanticEngine {
         open_tiles: &[OpenTileSummary],
         normalizer: &TermNormalizer,
         mode: RoutingMode,
-    ) -> Result<(Analysis, TargetQuery)> {
+    ) -> Result<(Analysis, TargetSource)> {
         if self.request_in_flight {
             self.server.stop();
             bail!("previous semantic request was cancelled");
@@ -757,7 +795,7 @@ impl SemanticEngine {
                     0.0,
                     SuggestedTarget::NewTile { probability: 1.0 },
                 ),
-                TargetQuery::Skipped,
+                TargetSource::Default,
             ));
         }
         let (state, context) = input.classification_state(normalizer)?;
@@ -780,13 +818,13 @@ impl SemanticEngine {
             if let Some(analysis) =
                 hybrid_followup(input, context, intent, probability, &candidates, normalizer)
             {
-                return Ok((analysis, TargetQuery::Skipped));
+                return Ok((analysis, TargetSource::TopicRule));
             }
         }
         let (target, query) = if intent == Intent::FollowUp && !candidates.is_empty() {
             (
                 self.query_target(&state, &candidates).await?,
-                TargetQuery::Completed,
+                TargetSource::Model,
             )
         } else {
             let target = if intent == Intent::FollowUp
@@ -797,7 +835,7 @@ impl SemanticEngine {
             } else {
                 SuggestedTarget::NewTile { probability: 1.0 }
             };
-            (target, TargetQuery::Skipped)
+            (target, TargetSource::Default)
         };
         Ok((
             route(mode, input, context, intent, probability, target),
