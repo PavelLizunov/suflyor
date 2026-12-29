@@ -191,6 +191,7 @@ export component SettingsWindow inherits Window {
         if root.active-tab != 2 && root.shortcut-edit >= 0 { root.shortcut-cancel(); }
         content-scroll.viewport-y = 0;
         if root.active-tab == 4 { root.backup-status-requested(); }
+        keyboard.focus();
     }
     // Tile-placement monitor picker (Interface). Items + selected index are filled by
     // the Rust controller from enum_monitors() on open; the card hides when there

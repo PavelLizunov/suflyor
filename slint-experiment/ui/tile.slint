@@ -1016,7 +1016,10 @@ export component TileWindow inherits Window {
                         // conversation renderer, but looks like a chat bubble
                         // instead of source code.
                         if block.kind == 5 && block.lang == "user" : Rectangle {
-                            height: user-layout.preferred-height;
+                            // Keep at least two answer lines visible below the user bubble
+                            // when the tile is resized down to minimum height (360×200).
+                            height: root.height <= 240px ? min(user-layout.preferred-height, 54px) : user-layout.preferred-height;
+                            clip: root.height <= 240px;
                             vertical-stretch: 0;
                             background: Theme.accent.with-alpha(0.14);
                             border-radius: 7px;
