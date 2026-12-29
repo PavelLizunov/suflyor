@@ -137,7 +137,7 @@ pub(crate) fn open_settings(
             present_window_stealth_aware(existing, |hwnd| {
                 let _ = make_transparent_tile(hwnd);
                 let _ = slint_replay::win32::set_skip_taskbar(hwnd, true);
-                focus_window(hwnd);
+                slint_replay::win32::focus_window(hwnd);
             });
             return;
         }
@@ -1066,7 +1066,7 @@ pub(crate) fn open_settings(
     present_window_stealth_aware(&win, |hwnd| {
         let _ = make_transparent_tile(hwnd);
         let _ = slint_replay::win32::set_skip_taskbar(hwnd, true);
-        focus_window(hwnd);
+        slint_replay::win32::focus_window(hwnd);
     });
     *settings_slot = Some(win);
 }
