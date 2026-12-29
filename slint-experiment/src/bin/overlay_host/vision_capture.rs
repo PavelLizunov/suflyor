@@ -17,15 +17,9 @@ use slint_replay::runtime_state::lock;
 #[cfg(any(not(target_os = "linux"), all(test, not(feature = "remote-ui"))))]
 fn bgra_to_slint_image(bgra: &[u8], w: u32, h: u32) -> slint::Image {
     let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(w, h);
-    let dst = buf.make_mut_bytes();
-    for (i, px) in bgra.as_chunks::<4>().0.iter().enumerate() {
-        let o = i * 4;
-        if let Some(slot) = dst.get_mut(o..o + 4) {
-            slot[0] = px[2]; // R
-            slot[1] = px[1]; // G
-            slot[2] = px[0]; // B
-            slot[3] = 255; // A
-        }
+    let (dst, _) = buf.make_mut_bytes().as_chunks_mut::<4>();
+    for (slot, &[b, g, r, _]) in dst.iter_mut().zip(bgra.as_chunks::<4>().0) {
+        *slot = [r, g, b, 255];
     }
     slint::Image::from_rgba8(buf)
 }
@@ -392,9 +386,14 @@ pub(crate) fn fire_f8_vision_capture(
                 .collect::<Vec<_>>()
         );
 
-        // Reuse the PERSISTENT, pre-stealthed overlay (created at startup). Its
-        // WDA_EXCLUDEFROMCAPTURE + WS_EX_TOOLWINDOW persist across hide/show, so it
-        // shows flash-free: never visible on a screen-share, never in the taskbar.
+        // Retry if AppKit was not ready at launch or access has since changed.
+        #[cfg(target_os = "macos")]
+        if capture_overlay.borrow().is_none() {
+            let Ok(picker) = CaptureOverlay::new() else {
+                return show_capture_failure();
+            };
+            *capture_overlay.borrow_mut() = Some(picker);
+        }
         let b = capture_overlay.borrow();
         let Some(win) = b.as_ref() else {
             return show_capture_failure();
@@ -788,6 +787,16 @@ fn launch_vision_for_bgra(
 mod tests {
     use super::vision_tile_copy;
     use overlay_backend::vision::VisionMode;
+
+    #[cfg(not(feature = "remote-ui"))]
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn capture_swaps_red_and_blue_and_ignores_excess_pixels_and_source_alpha() {
+        let pixels = [10, 20, 30, 0, 40, 50, 60, 128, 70, 80, 90, 255];
+        let image = super::bgra_to_slint_image(&pixels, 2, 1);
+        let rgba = image.to_rgba8().expect("RGBA pixel buffer");
+        assert_eq!(rgba.as_bytes(), &[30, 20, 10, 255, 60, 50, 40, 255]);
+    }
 
     #[cfg(not(feature = "remote-ui"))]
     #[test]

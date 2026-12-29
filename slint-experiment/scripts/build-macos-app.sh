@@ -102,6 +102,9 @@ fi
 xcrun swift-stdlib-tool --copy --platform macosx \
   --scan-executable "$macos_dir/suflyor-mlx" \
   --destination "$frameworks_dir"
+# Keep symbols in the builder's artifacts. Remove debug and local symbols only
+# from the staged helpers, preserving their exports and signing the result below.
+xcrun strip -S -x "$macos_dir/suflyor-mlx" "$macos_dir/suflyor-tts" "$macos_dir/suflyor-teratts"
 while IFS= read -r bundle; do
   cp -R "$bundle" "$resources_dir/"
 done < <(find "$mlx_bin_dir" -maxdepth 1 -type d -name '*.bundle' -print)

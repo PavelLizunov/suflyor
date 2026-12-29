@@ -852,25 +852,25 @@ struct ArchiveWindowCallbacks {
     close_requested: Handler<dyn FnMut() -> ()>,
     delete_cancelled: Handler<dyn FnMut() -> ()>,
     delete_confirmed: Handler<dyn FnMut(i32) -> ()>,
-    delete_requested: Handler<dyn FnMut(i32) -> ()>,
+    delete_requested: Handler<dyn FnMut(i32, slint::SharedString) -> ()>,
     drag_moved: Handler<dyn FnMut() -> ()>,
     drag_start_requested: Handler<dyn FnMut() -> ()>,
-    play_recording_requested: Handler<dyn FnMut(i32) -> ()>,
+    play_recording_requested: Handler<dyn FnMut(i32, slint::SharedString) -> ()>,
     query_changed: Handler<dyn FnMut(slint::SharedString) -> ()>,
     regen_name_requested: Handler<dyn FnMut(i32, slint::SharedString, bool) -> ()>,
     rename_cancelled: Handler<dyn FnMut() -> ()>,
     rename_confirmed: Handler<dyn FnMut(i32, slint::SharedString, slint::SharedString) -> ()>,
     rename_requested: Handler<dyn FnMut(i32, slint::SharedString) -> ()>,
-    result_activated: Handler<dyn FnMut(i32) -> ()>,
+    result_activated: Handler<dyn FnMut(i32, slint::SharedString) -> ()>,
     resummary_cancelled: Handler<dyn FnMut() -> ()>,
     resummary_confirmed: Handler<dyn FnMut(i32) -> ()>,
-    retranscribe_requested: Handler<dyn FnMut(i32) -> ()>,
+    retranscribe_requested: Handler<dyn FnMut(i32, slint::SharedString) -> ()>,
     storage_confirm: Handler<dyn FnMut(bool) -> ()>,
     storage_prepare: Handler<dyn FnMut(i32) -> ()>,
-    storage_select: Handler<dyn FnMut(i32) -> ()>,
-    transcript_requested: Handler<dyn FnMut(i32) -> ()>,
-    view_debrief_requested: Handler<dyn FnMut(i32) -> ()>,
-    view_summary_requested: Handler<dyn FnMut(i32) -> ()>,
+    storage_select: Handler<dyn FnMut(i32, slint::SharedString) -> ()>,
+    transcript_requested: Handler<dyn FnMut(i32, slint::SharedString) -> ()>,
+    view_debrief_requested: Handler<dyn FnMut(i32, slint::SharedString) -> ()>,
+    view_summary_requested: Handler<dyn FnMut(i32, slint::SharedString) -> ()>,
 }
 pub struct ArchiveWindowInner {
     base: RemoteBase,
@@ -1134,18 +1134,18 @@ impl ArchiveWindow {
             .send_invoke("delete-confirmed", vec![arg0.to_json()]);
         Default::default()
     }
-    pub fn on_delete_requested(&self, f: impl FnMut(i32) -> () + 'static) {
-        let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
+    pub fn on_delete_requested(&self, f: impl FnMut(i32, slint::SharedString) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(i32, slint::SharedString) -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().delete_requested = Handler(Some(f));
     }
-    pub fn invoke_delete_requested(&self, arg0: i32) -> () {
+    pub fn invoke_delete_requested(&self, arg0: i32, arg1: slint::SharedString) -> () {
         let handler = self.0.callbacks.borrow().delete_requested.clone();
         if handler.is_set() {
-            return handler.call(|f| f(arg0)).unwrap_or_default();
+            return handler.call(|f| f(arg0, arg1)).unwrap_or_default();
         }
         self.0
             .base
-            .send_invoke("delete-requested", vec![arg0.to_json()]);
+            .send_invoke("delete-requested", vec![arg0.to_json(), arg1.to_json()]);
         Default::default()
     }
     pub fn on_drag_moved(&self, f: impl FnMut() -> () + 'static) {
@@ -1172,18 +1172,22 @@ impl ArchiveWindow {
         self.0.base.send_invoke("drag-start-requested", vec![]);
         Default::default()
     }
-    pub fn on_play_recording_requested(&self, f: impl FnMut(i32) -> () + 'static) {
-        let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
+    pub fn on_play_recording_requested(
+        &self,
+        f: impl FnMut(i32, slint::SharedString) -> () + 'static,
+    ) {
+        let f: Rc<RefCell<dyn FnMut(i32, slint::SharedString) -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().play_recording_requested = Handler(Some(f));
     }
-    pub fn invoke_play_recording_requested(&self, arg0: i32) -> () {
+    pub fn invoke_play_recording_requested(&self, arg0: i32, arg1: slint::SharedString) -> () {
         let handler = self.0.callbacks.borrow().play_recording_requested.clone();
         if handler.is_set() {
-            return handler.call(|f| f(arg0)).unwrap_or_default();
+            return handler.call(|f| f(arg0, arg1)).unwrap_or_default();
         }
-        self.0
-            .base
-            .send_invoke("play-recording-requested", vec![arg0.to_json()]);
+        self.0.base.send_invoke(
+            "play-recording-requested",
+            vec![arg0.to_json(), arg1.to_json()],
+        );
         Default::default()
     }
     pub fn on_query_changed(&self, f: impl FnMut(slint::SharedString) -> () + 'static) {
@@ -1274,18 +1278,18 @@ impl ArchiveWindow {
             .send_invoke("rename-requested", vec![arg0.to_json(), arg1.to_json()]);
         Default::default()
     }
-    pub fn on_result_activated(&self, f: impl FnMut(i32) -> () + 'static) {
-        let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
+    pub fn on_result_activated(&self, f: impl FnMut(i32, slint::SharedString) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(i32, slint::SharedString) -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().result_activated = Handler(Some(f));
     }
-    pub fn invoke_result_activated(&self, arg0: i32) -> () {
+    pub fn invoke_result_activated(&self, arg0: i32, arg1: slint::SharedString) -> () {
         let handler = self.0.callbacks.borrow().result_activated.clone();
         if handler.is_set() {
-            return handler.call(|f| f(arg0)).unwrap_or_default();
+            return handler.call(|f| f(arg0, arg1)).unwrap_or_default();
         }
         self.0
             .base
-            .send_invoke("result-activated", vec![arg0.to_json()]);
+            .send_invoke("result-activated", vec![arg0.to_json(), arg1.to_json()]);
         Default::default()
     }
     pub fn on_resummary_cancelled(&self, f: impl FnMut() -> () + 'static) {
@@ -1314,18 +1318,22 @@ impl ArchiveWindow {
             .send_invoke("resummary-confirmed", vec![arg0.to_json()]);
         Default::default()
     }
-    pub fn on_retranscribe_requested(&self, f: impl FnMut(i32) -> () + 'static) {
-        let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
+    pub fn on_retranscribe_requested(
+        &self,
+        f: impl FnMut(i32, slint::SharedString) -> () + 'static,
+    ) {
+        let f: Rc<RefCell<dyn FnMut(i32, slint::SharedString) -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().retranscribe_requested = Handler(Some(f));
     }
-    pub fn invoke_retranscribe_requested(&self, arg0: i32) -> () {
+    pub fn invoke_retranscribe_requested(&self, arg0: i32, arg1: slint::SharedString) -> () {
         let handler = self.0.callbacks.borrow().retranscribe_requested.clone();
         if handler.is_set() {
-            return handler.call(|f| f(arg0)).unwrap_or_default();
+            return handler.call(|f| f(arg0, arg1)).unwrap_or_default();
         }
-        self.0
-            .base
-            .send_invoke("retranscribe-requested", vec![arg0.to_json()]);
+        self.0.base.send_invoke(
+            "retranscribe-requested",
+            vec![arg0.to_json(), arg1.to_json()],
+        );
         Default::default()
     }
     pub fn on_storage_confirm(&self, f: impl FnMut(bool) -> () + 'static) {
@@ -1356,60 +1364,68 @@ impl ArchiveWindow {
             .send_invoke("storage-prepare", vec![arg0.to_json()]);
         Default::default()
     }
-    pub fn on_storage_select(&self, f: impl FnMut(i32) -> () + 'static) {
-        let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
+    pub fn on_storage_select(&self, f: impl FnMut(i32, slint::SharedString) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(i32, slint::SharedString) -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().storage_select = Handler(Some(f));
     }
-    pub fn invoke_storage_select(&self, arg0: i32) -> () {
+    pub fn invoke_storage_select(&self, arg0: i32, arg1: slint::SharedString) -> () {
         let handler = self.0.callbacks.borrow().storage_select.clone();
         if handler.is_set() {
-            return handler.call(|f| f(arg0)).unwrap_or_default();
+            return handler.call(|f| f(arg0, arg1)).unwrap_or_default();
         }
         self.0
             .base
-            .send_invoke("storage-select", vec![arg0.to_json()]);
+            .send_invoke("storage-select", vec![arg0.to_json(), arg1.to_json()]);
         Default::default()
     }
-    pub fn on_transcript_requested(&self, f: impl FnMut(i32) -> () + 'static) {
-        let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
+    pub fn on_transcript_requested(&self, f: impl FnMut(i32, slint::SharedString) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(i32, slint::SharedString) -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().transcript_requested = Handler(Some(f));
     }
-    pub fn invoke_transcript_requested(&self, arg0: i32) -> () {
+    pub fn invoke_transcript_requested(&self, arg0: i32, arg1: slint::SharedString) -> () {
         let handler = self.0.callbacks.borrow().transcript_requested.clone();
         if handler.is_set() {
-            return handler.call(|f| f(arg0)).unwrap_or_default();
+            return handler.call(|f| f(arg0, arg1)).unwrap_or_default();
         }
         self.0
             .base
-            .send_invoke("transcript-requested", vec![arg0.to_json()]);
+            .send_invoke("transcript-requested", vec![arg0.to_json(), arg1.to_json()]);
         Default::default()
     }
-    pub fn on_view_debrief_requested(&self, f: impl FnMut(i32) -> () + 'static) {
-        let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
+    pub fn on_view_debrief_requested(
+        &self,
+        f: impl FnMut(i32, slint::SharedString) -> () + 'static,
+    ) {
+        let f: Rc<RefCell<dyn FnMut(i32, slint::SharedString) -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().view_debrief_requested = Handler(Some(f));
     }
-    pub fn invoke_view_debrief_requested(&self, arg0: i32) -> () {
+    pub fn invoke_view_debrief_requested(&self, arg0: i32, arg1: slint::SharedString) -> () {
         let handler = self.0.callbacks.borrow().view_debrief_requested.clone();
         if handler.is_set() {
-            return handler.call(|f| f(arg0)).unwrap_or_default();
+            return handler.call(|f| f(arg0, arg1)).unwrap_or_default();
         }
-        self.0
-            .base
-            .send_invoke("view-debrief-requested", vec![arg0.to_json()]);
+        self.0.base.send_invoke(
+            "view-debrief-requested",
+            vec![arg0.to_json(), arg1.to_json()],
+        );
         Default::default()
     }
-    pub fn on_view_summary_requested(&self, f: impl FnMut(i32) -> () + 'static) {
-        let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
+    pub fn on_view_summary_requested(
+        &self,
+        f: impl FnMut(i32, slint::SharedString) -> () + 'static,
+    ) {
+        let f: Rc<RefCell<dyn FnMut(i32, slint::SharedString) -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().view_summary_requested = Handler(Some(f));
     }
-    pub fn invoke_view_summary_requested(&self, arg0: i32) -> () {
+    pub fn invoke_view_summary_requested(&self, arg0: i32, arg1: slint::SharedString) -> () {
         let handler = self.0.callbacks.borrow().view_summary_requested.clone();
         if handler.is_set() {
-            return handler.call(|f| f(arg0)).unwrap_or_default();
+            return handler.call(|f| f(arg0, arg1)).unwrap_or_default();
         }
-        self.0
-            .base
-            .send_invoke("view-summary-requested", vec![arg0.to_json()]);
+        self.0.base.send_invoke(
+            "view-summary-requested",
+            vec![arg0.to_json(), arg1.to_json()],
+        );
         Default::default()
     }
     pub fn invoke_clear_focus(&self) -> () {
@@ -1574,11 +1590,15 @@ impl RemoteObject for ArchiveWindowInner {
                     .unwrap_or(Value::Null))
             }
             "delete-requested" => {
-                let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
-                    .ok_or("bad argument 0")?,);
+                let (a0, a1) = (
+                    <i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                    <slint::SharedString>::from_json(args.get(1).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 1")?,
+                );
                 let handler = self.callbacks.borrow().delete_requested.clone();
                 Ok(handler
-                    .call(|f| f(a0))
+                    .call(|f| f(a0, a1))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
@@ -1597,11 +1617,15 @@ impl RemoteObject for ArchiveWindowInner {
                     .unwrap_or(Value::Null))
             }
             "play-recording-requested" => {
-                let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
-                    .ok_or("bad argument 0")?,);
+                let (a0, a1) = (
+                    <i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                    <slint::SharedString>::from_json(args.get(1).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 1")?,
+                );
                 let handler = self.callbacks.borrow().play_recording_requested.clone();
                 Ok(handler
-                    .call(|f| f(a0))
+                    .call(|f| f(a0, a1))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
@@ -1667,11 +1691,15 @@ impl RemoteObject for ArchiveWindowInner {
                     .unwrap_or(Value::Null))
             }
             "result-activated" => {
-                let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
-                    .ok_or("bad argument 0")?,);
+                let (a0, a1) = (
+                    <i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                    <slint::SharedString>::from_json(args.get(1).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 1")?,
+                );
                 let handler = self.callbacks.borrow().result_activated.clone();
                 Ok(handler
-                    .call(|f| f(a0))
+                    .call(|f| f(a0, a1))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
@@ -1692,11 +1720,15 @@ impl RemoteObject for ArchiveWindowInner {
                     .unwrap_or(Value::Null))
             }
             "retranscribe-requested" => {
-                let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
-                    .ok_or("bad argument 0")?,);
+                let (a0, a1) = (
+                    <i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                    <slint::SharedString>::from_json(args.get(1).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 1")?,
+                );
                 let handler = self.callbacks.borrow().retranscribe_requested.clone();
                 Ok(handler
-                    .call(|f| f(a0))
+                    .call(|f| f(a0, a1))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
@@ -1719,38 +1751,54 @@ impl RemoteObject for ArchiveWindowInner {
                     .unwrap_or(Value::Null))
             }
             "storage-select" => {
-                let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
-                    .ok_or("bad argument 0")?,);
+                let (a0, a1) = (
+                    <i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                    <slint::SharedString>::from_json(args.get(1).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 1")?,
+                );
                 let handler = self.callbacks.borrow().storage_select.clone();
                 Ok(handler
-                    .call(|f| f(a0))
+                    .call(|f| f(a0, a1))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
             "transcript-requested" => {
-                let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
-                    .ok_or("bad argument 0")?,);
+                let (a0, a1) = (
+                    <i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                    <slint::SharedString>::from_json(args.get(1).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 1")?,
+                );
                 let handler = self.callbacks.borrow().transcript_requested.clone();
                 Ok(handler
-                    .call(|f| f(a0))
+                    .call(|f| f(a0, a1))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
             "view-debrief-requested" => {
-                let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
-                    .ok_or("bad argument 0")?,);
+                let (a0, a1) = (
+                    <i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                    <slint::SharedString>::from_json(args.get(1).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 1")?,
+                );
                 let handler = self.callbacks.borrow().view_debrief_requested.clone();
                 Ok(handler
-                    .call(|f| f(a0))
+                    .call(|f| f(a0, a1))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
             "view-summary-requested" => {
-                let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
-                    .ok_or("bad argument 0")?,);
+                let (a0, a1) = (
+                    <i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                    <slint::SharedString>::from_json(args.get(1).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 1")?,
+                );
                 let handler = self.callbacks.borrow().view_summary_requested.clone();
                 Ok(handler
-                    .call(|f| f(a0))
+                    .call(|f| f(a0, a1))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }

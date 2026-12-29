@@ -38,7 +38,8 @@ use slint_replay::native::window::{is_tracking_input, mouse_button_down, tile_is
 #[derive(Clone)]
 struct Environment {
     config: SharedConfig,
-    capture_overlay: Option<Weak<CaptureOverlay>>,
+    // Existing tiles also need to notice a picker created after them.
+    capture_overlay: std::rc::Weak<RefCell<Option<CaptureOverlay>>>,
 }
 
 thread_local! {
@@ -47,15 +48,12 @@ thread_local! {
 
 pub(crate) fn configure_native_tile_idle(
     config: &SharedConfig,
-    capture_overlay: &RefCell<Option<CaptureOverlay>>,
+    capture_overlay: &Rc<RefCell<Option<CaptureOverlay>>>,
 ) {
     ENVIRONMENT.with(|environment| {
         environment.replace(Some(Environment {
             config: config.clone(),
-            capture_overlay: capture_overlay
-                .borrow()
-                .as_ref()
-                .map(ComponentHandle::as_weak),
+            capture_overlay: Rc::downgrade(capture_overlay),
         }));
     });
 }
@@ -316,9 +314,12 @@ impl TileIdle {
             || self
                 .environment
                 .capture_overlay
-                .as_ref()
-                .and_then(Weak::upgrade)
-                .is_some_and(|overlay| overlay.get_shown())
+                .upgrade()
+                .is_some_and(|slot| {
+                    slot.borrow()
+                        .as_ref()
+                        .is_some_and(|overlay| overlay.get_shown())
+                })
     }
 
     fn refresh(self: &Rc<Self>, tile: &TileWindow, now: Instant, activity: bool) {

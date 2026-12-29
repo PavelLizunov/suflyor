@@ -95,18 +95,26 @@ impl Selection {
         w.set_storage_count(n as i32);
     }
 }
-pub(super) fn wire(win: &ArchiveWindow, store: StoreSlot, slint_rt: SharedSlintRuntime, ru: bool) {
+pub(super) fn wire(
+    win: &ArchiveWindow,
+    store: StoreSlot,
+    slint_rt: SharedSlintRuntime,
+    transcript: Rc<RefCell<Option<TranscriptWindow>>>,
+    ru: bool,
+) {
     let selection = Rc::new(RefCell::new(Selection::default()));
     let (weak, list, rt_sel) = (win.as_weak(), selection.clone(), slint_rt.clone());
-    win.on_storage_select(move |index| {
+    win.on_storage_select(move |index, shown| {
         let Some(w) = weak.upgrade() else { return };
         if w.get_storage_busy() {
+            return;
+        }
+        if index >= 0 && displayed(&w, index, &shown).is_none() {
             return;
         }
         let mut s = list.borrow_mut();
         s.pending = None;
         w.set_storage_confirmation("".into());
-        let rows = w.get_results();
         if index < 0 {
             s.chosen.clear();
             s.sizes.clear();
@@ -118,7 +126,7 @@ pub(super) fn wire(win: &ArchiveWindow, store: StoreSlot, slint_rt: SharedSlintR
                 } else {
                     0
                 };
-                for row in rows.iter() {
+                for row in w.get_results().iter() {
                     let id = row.id.to_string();
                     if live.as_deref() == Some(id.as_str()) || s.sizes.contains_key(&id) {
                         continue;
@@ -132,8 +140,8 @@ pub(super) fn wire(win: &ArchiveWindow, store: StoreSlot, slint_rt: SharedSlintR
                     s.sizes.insert(id, size);
                 }
             }
-        } else if let Some(row) = archive_row_at(&rows, index) {
-            let id = row.id.to_string();
+        } else {
+            let id = shown.to_string();
             if s.sizes.contains_key(&id) && !s.chosen.remove(&id) {
                 s.chosen.insert(id);
             }
@@ -217,7 +225,7 @@ pub(super) fn wire(win: &ArchiveWindow, store: StoreSlot, slint_rt: SharedSlintR
         };
         if action != 1 {
             // Stop any open transcript player before moving or removing live WAVs.
-            transcript_player::reset();
+            super::super::transcript::unload_for_storage(&transcript);
         }
         w.set_storage_busy(true);
         let (weak, store, rt_work) = (w.as_weak(), store.clone(), slint_rt.clone());
@@ -252,8 +260,7 @@ pub(super) fn wire(win: &ArchiveWindow, store: StoreSlot, slint_rt: SharedSlintR
             }
             let total = lock_store(&store)
                 .as_ref()
-                .and_then(|s| s.list_sessions().ok())
-                .map(|r| r.len());
+                .and_then(|s| s.session_count().ok());
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(w) = weak.upgrade() {
                     w.set_storage_busy(false);

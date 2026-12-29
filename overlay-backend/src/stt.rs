@@ -316,6 +316,10 @@ pub async fn test_connection_backend(backend: &SttBackendCfg) -> Result<String> 
         SttBackendCfg::Gigaam { model_dir } => {
             let dir = model_dir.clone();
             tokio::task::spawn_blocking(move || {
+                // An explicit package test must open fresh files. Avoid a
+                // second speculative model if it overlaps the startup load.
+                let _loading = GIGAAM_CACHE.loading.lock();
+                GIGAAM_CACHE.clear(true);
                 load_gigaam(&dir)
                     .map(|_model| "GigaAM model loaded OK".to_string())
                     .map_err(|e| {
@@ -610,7 +614,7 @@ pub fn spawn(
                 );
             }
             let utt = buffers.entry(chunk.source).or_default();
-            let rms = rms_i16(&chunk.pcm_i16);
+            let rms = utt.append(&chunk.pcm_i16);
             // Every ~5s log the max RMS we saw — helps diagnose silent/missing capture.
             let entry = max_rms_log.entry(chunk.source).or_insert((0.0, 0));
             if rms > entry.0 {
@@ -629,7 +633,6 @@ pub fn spawn(
             }
             let chunk_duration_ms = (chunk.pcm_i16.len() as u64 * 1000) / TARGET_SAMPLE_RATE as u64;
 
-            utt.samples.extend_from_slice(&chunk.pcm_i16);
             if rms < VAD_RMS_THRESHOLD {
                 utt.silent_run_ms = utt.silent_run_ms.saturating_add(chunk_duration_ms);
             } else {
@@ -647,7 +650,7 @@ pub fn spawn(
                 utt.speech_end_ts_ms = chunk.timestamp_ms;
             }
 
-            let dur_sec = utt.samples.len() as f32 / TARGET_SAMPLE_RATE as f32;
+            let dur_sec = utt.gate.sample_count as f32 / TARGET_SAMPLE_RATE as f32;
             let cap_sec = utterance_cap_sec(chunk.source);
             let (should_flush, forced_by_size) =
                 utterance_flush_decision(dur_sec, utt.silent_run_ms, utt.had_voice, cap_sec);
@@ -674,7 +677,7 @@ pub fn spawn(
                 // Anti-hallucination gate: buffer must look like real speech.
                 // Catches "background noise + keyboard click" patterns that
                 // would otherwise trip Whisper into producing fake transcripts.
-                let speech_like = buffer_likely_speech(&to_send.samples);
+                let speech_like = to_send.gate.likely_speech();
                 if !speech_like {
                     log::info!(
                         "noise-gate dropped {:?} buffer ({:.1}s) — pre-STT",
@@ -779,10 +782,30 @@ pub fn spawn(
 #[derive(Default)]
 struct Utterance {
     samples: Vec<i16>,
+    gate: SpeechGate,
     start_ts_ms: u64,
     speech_end_ts_ms: u64,
     silent_run_ms: u64,
     had_voice: bool,
+}
+
+impl Utterance {
+    fn append(&mut self, samples: &[i16]) -> f32 {
+        let rms = self.gate.push(samples);
+        if self.samples.is_empty() {
+            // An idle digital input can deliver hours of exact zeros. Keep its
+            // duration for the flush cap and the noise gate, and materialize
+            // the prefix only if the recognizer could need the recording.
+            if rms == 0.0 {
+                return rms;
+            }
+            self.samples.reserve(self.gate.sample_count);
+            self.samples
+                .resize(self.gate.sample_count - samples.len(), 0);
+        }
+        self.samples.extend_from_slice(samples);
+        rms
+    }
 }
 
 /// Pre-Whisper noise gate. Returns true for likely speech. Prevents hallucinations
@@ -793,41 +816,80 @@ struct Utterance {
 ///   1. Mean RMS over the WHOLE buffer ≥ VAD_RMS_THRESHOLD * MIN_MEAN_RMS_FRACTION
 ///   2. Fraction of 200ms chunks above VAD threshold ≥ MIN_VOICE_CHUNK_RATIO
 pub fn buffer_likely_speech(samples: &[i16]) -> bool {
-    if samples.is_empty() {
-        return false;
-    }
-    // Share each 200 ms block's energy between the two checks. The last
-    // partial block contributes its actual sample count to the overall RMS.
-    let blocks = samples.chunks(TARGET_SAMPLE_RATE as usize / 5);
-    let total = blocks.len();
-    let mut voiced = 0usize;
-    let mut energy = 0.0;
-    for block in blocks {
-        let sum = block_energy(block);
-        energy += sum;
-        if rms_from_energy(sum, block.len()) > VAD_RMS_THRESHOLD {
-            voiced += 1;
+    let mut gate = SpeechGate::default();
+    gate.push(samples);
+    gate.likely_speech()
+}
+
+const GATE_BLOCK: usize = TARGET_SAMPLE_RATE as usize / 5;
+
+/// Device callbacks are not necessarily 200 ms long. Compute the RMS for each
+/// callback and the gate's fixed 200 ms blocks in one pass, carrying only the
+/// unfinished block's energy between callbacks. The sums of squared i16 samples
+/// in a live utterance are exact in f64, regardless of callback boundaries.
+#[derive(Default)]
+struct SpeechGate {
+    sample_count: usize,
+    energy: f64,
+    partial_energy: f64,
+    voiced_blocks: usize,
+}
+
+impl SpeechGate {
+    fn push(&mut self, mut samples: &[i16]) -> f32 {
+        let len = samples.len();
+        if len == 0 {
+            return 0.0;
         }
+        let mut chunk_energy = 0.0;
+        while !samples.is_empty() {
+            let remaining = GATE_BLOCK - self.sample_count % GATE_BLOCK;
+            let (part, tail) = samples.split_at(remaining.min(samples.len()));
+            let sum = block_energy(part);
+            chunk_energy += sum;
+            self.partial_energy += sum;
+            self.sample_count += part.len();
+            if part.len() == remaining {
+                if rms_from_energy(self.partial_energy, GATE_BLOCK) > VAD_RMS_THRESHOLD {
+                    self.voiced_blocks += 1;
+                }
+                self.partial_energy = 0.0;
+            }
+            samples = tail;
+        }
+        self.energy += chunk_energy;
+        rms_from_energy(chunk_energy, len)
     }
-    let mean = rms_from_energy(energy, samples.len());
-    if mean < VAD_RMS_THRESHOLD * MIN_MEAN_RMS_FRACTION {
-        log::debug!(
-            "noise-gate: skip — mean RMS {:.1} < {:.1}",
-            mean,
-            VAD_RMS_THRESHOLD * MIN_MEAN_RMS_FRACTION
-        );
-        return false;
+
+    fn likely_speech(&self) -> bool {
+        if self.sample_count == 0 {
+            return false;
+        }
+        let mean = rms_from_energy(self.energy, self.sample_count);
+        if mean < VAD_RMS_THRESHOLD * MIN_MEAN_RMS_FRACTION {
+            log::debug!(
+                "noise-gate: skip — mean RMS {:.1} < {:.1}",
+                mean,
+                VAD_RMS_THRESHOLD * MIN_MEAN_RMS_FRACTION
+            );
+            return false;
+        }
+        let tail = self.sample_count % GATE_BLOCK;
+        let voiced_tail =
+            tail != 0 && rms_from_energy(self.partial_energy, tail) > VAD_RMS_THRESHOLD;
+        let voiced = self.voiced_blocks + usize::from(voiced_tail);
+        let total = self.sample_count.div_ceil(GATE_BLOCK);
+        let ratio = voiced as f32 / total as f32;
+        if ratio < MIN_VOICE_CHUNK_RATIO {
+            log::debug!(
+                "noise-gate: skip — voice ratio {:.0}% < {:.0}%",
+                ratio * 100.0,
+                MIN_VOICE_CHUNK_RATIO * 100.0
+            );
+            return false;
+        }
+        true
     }
-    let ratio = voiced as f32 / total as f32;
-    if ratio < MIN_VOICE_CHUNK_RATIO {
-        log::debug!(
-            "noise-gate: skip — voice ratio {:.0}% < {:.0}%",
-            ratio * 100.0,
-            MIN_VOICE_CHUNK_RATIO * 100.0
-        );
-        return false;
-    }
-    true
 }
 
 /// Post-Whisper hallucination filter. Returns true if text looks like a
@@ -907,6 +969,7 @@ pub fn is_likely_hallucination(text: &str) -> bool {
     false
 }
 
+#[cfg(test)]
 fn rms_i16(samples: &[i16]) -> f32 {
     if samples.is_empty() {
         return 0.0;
@@ -932,31 +995,149 @@ fn rms_from_energy(energy: f64, count: usize) -> f32 {
 /// live and one-shot copies exceeded 1 GiB on Apple Silicon. The model mutex
 /// intentionally serialises simultaneous live/PTT inference to keep one copy.
 type SharedGigaamModel = Arc<Mutex<gigaam_shim::Model>>;
-static GIGAAM_CACHE: std::sync::OnceLock<Mutex<Option<(String, SharedGigaamModel)>>> =
-    std::sync::OnceLock::new();
+static GIGAAM_CACHE: GigaamCache<SharedGigaamModel> = GigaamCache::new();
+
+struct GigaamCache<T> {
+    // Serialize expensive loads, but never make a stop or settings change
+    // wait for a speculative model load.
+    loading: parking_lot::Mutex<()>,
+    state: parking_lot::Mutex<GigaamState<T>>,
+}
+
+struct GigaamState<T> {
+    model: Option<(String, T)>,
+    // Only a stop, backend change or accelerator change invalidates waiting
+    // requests. Two real callers queued together should still share a model.
+    generation: u64,
+    startup: bool,
+}
+
+impl<T: Clone> GigaamCache<T> {
+    const fn new() -> Self {
+        Self {
+            loading: parking_lot::Mutex::new(()),
+            state: parking_lot::Mutex::new(GigaamState {
+                model: None,
+                generation: 0,
+                startup: true,
+            }),
+        }
+    }
+
+    fn claim(&self, dir: &str, load: impl FnOnce() -> Result<T>) -> Result<T> {
+        // Capture the generation before waiting for an expensive warm-up.
+        let generation = self.state.lock().generation;
+        self.claim_in(generation, dir, load)
+    }
+
+    fn claim_in(&self, generation: u64, dir: &str, load: impl FnOnce() -> Result<T>) -> Result<T> {
+        let _loading = self.loading.lock();
+        let stale_warmup = {
+            let mut state = self.state.lock();
+            if state.generation != generation {
+                // Finish the in-flight request without repopulating or
+                // evicting the model chosen after a reset.
+                drop(state);
+                return load();
+            }
+            let startup = std::mem::take(&mut state.startup);
+            if let Some((cached, model)) = &state.model {
+                if cached == dir {
+                    return Ok(model.clone());
+                }
+            }
+            if startup {
+                state.model.take()
+            } else {
+                None
+            }
+        };
+        // A different model was selected while startup was in progress.
+        // Release the unused one before allocating its replacement.
+        drop(stale_warmup);
+        let model = load()?;
+        let mut state = self.state.lock();
+        if state.generation == generation {
+            state.model = Some((dir.to_owned(), model.clone()));
+        }
+        Ok(model)
+    }
+
+    fn warm(&self, dir: &str, load: impl FnOnce() -> Result<T>) -> Result<bool> {
+        let Some(_loading) = self.loading.try_lock() else {
+            return Ok(false);
+        };
+        {
+            let state = self.state.lock();
+            if !state.startup || state.model.is_some() {
+                return Ok(false);
+            }
+        }
+        let model = load()?;
+        let mut state = self.state.lock();
+        if !state.startup {
+            return Ok(false);
+        }
+        state.model = Some((dir.to_owned(), model));
+        Ok(true)
+    }
+
+    fn clear(&self, startup_only: bool) {
+        let retired = {
+            let mut state = self.state.lock();
+            if startup_only {
+                if !state.startup {
+                    return;
+                }
+            } else {
+                state.generation = state.generation.wrapping_add(1);
+            }
+            state.startup = false;
+            state.model.take()
+        };
+        // An ORT session may take time to release. Drop it outside the lock.
+        drop(retired);
+    }
+}
 
 fn shared_gigaam_model(model_dir: &str) -> Result<SharedGigaamModel> {
-    let mut guard = GIGAAM_CACHE
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    if !matches!(&*guard, Some((cached_dir, _)) if cached_dir == model_dir) {
-        let model = load_gigaam(model_dir)?;
-        *guard = Some((model_dir.to_string(), Arc::new(Mutex::new(model))));
+    GIGAAM_CACHE.claim(model_dir, || {
+        Ok(Arc::new(Mutex::new(load_gigaam(model_dir)?)))
+    })
+}
+
+/// A short hand-off to a session or push-to-talk, never a second model.
+/// Settings tests still perform their own fresh package validation.
+pub async fn warm_local_at_startup(backend: SttBackendCfg) -> Result<bool> {
+    let model_dir = match backend {
+        SttBackendCfg::Gigaam { model_dir } => model_dir,
+        SttBackendCfg::Whisper { .. } => {
+            return test_connection_backend(&backend).await.map(|_| true)
+        }
+        _ => return Ok(false),
+    };
+    let warmed = tokio::task::spawn_blocking(move || {
+        GIGAAM_CACHE.warm(&model_dir, || {
+            Ok(Arc::new(Mutex::new(load_gigaam(&model_dir)?)))
+        })
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!(GIGAAM_LOAD_FAILED))?
+    .map_err(|error| public_gigaam_load_error(error, GIGAAM_LOAD_FAILED))?;
+    if warmed {
+        tokio::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+            let _ = tokio::task::spawn_blocking(|| GIGAAM_CACHE.clear(true)).await;
+        });
     }
-    guard
-        .as_ref()
-        .map(|(_, model)| model.clone())
-        .ok_or_else(|| anyhow::anyhow!("GigaAM cache empty after load"))
+    Ok(warmed)
 }
 
 /// Drop the cache's strong model handle. In-flight live/ad-hoc calls retain
 /// their own `Arc` until they finish. Call after accelerator/provider changes
 /// and at session stop so idle memory returns to the OS when work is complete.
 pub fn reset_gigaam_cache() {
-    if let Some(lock) = GIGAAM_CACHE.get() {
-        *lock.lock().unwrap_or_else(|p| p.into_inner()) = None;
-    }
+    GIGAAM_CACHE.clear(false);
 }
 
 /// Public one-shot transcription helper for ad-hoc flows (e.g. prep recording).
@@ -1394,6 +1575,99 @@ mod tests {
     use super::*;
 
     #[test]
+    fn startup_hands_one_model_to_live_session_without_reloading() -> Result<()> {
+        let cache = GigaamCache::new();
+        let model = Arc::new(7);
+        assert!(cache.warm("one", || Ok(model.clone()))?);
+        let live = cache.claim("one", || panic!("loaded twice"))?;
+        cache.clear(true);
+        let ptt = cache.claim("one", || panic!("expired an active model"))?;
+        assert!(Arc::ptr_eq(&live, &ptt));
+        assert!(Arc::ptr_eq(&live, &model));
+        cache.clear(false);
+        assert!(!cache.warm("one", || panic!("warm after stop"))?);
+        assert_eq!(Arc::strong_count(&model), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn startup_drops_unclaimed_models_and_honours_a_reset_during_load() -> Result<()> {
+        let cache = GigaamCache::new();
+        let model = Arc::new(1);
+        assert!(cache.warm("one", || Ok(model.clone()))?);
+        cache.clear(true);
+        assert_eq!(Arc::strong_count(&model), 1);
+
+        let cache = GigaamCache::new();
+        assert!(!cache.warm("one", || {
+            cache.clear(false);
+            Ok(model.clone())
+        })?);
+        assert_eq!(Arc::strong_count(&model), 1);
+        let current = cache.claim("two", || Ok(Arc::new(2)))?;
+        assert_eq!(*current, 2);
+        assert!(!cache.warm("one", || panic!("late startup"))?);
+        Ok(())
+    }
+
+    #[test]
+    fn startup_waiter_cannot_restore_a_model_after_a_reset() -> Result<()> {
+        let cache = GigaamCache::new();
+        let queued = cache.state.lock().generation;
+        assert!(!cache.warm("old", || {
+            cache.clear(false);
+            Ok(Arc::new(1))
+        })?);
+        let fresh = cache.claim("new", || Ok(Arc::new(2)))?;
+        let stale = cache.claim_in(queued, "old", || Ok(Arc::new(1)))?;
+        assert_eq!(Arc::strong_count(&stale), 1);
+        assert!(Arc::ptr_eq(
+            &fresh,
+            &cache.claim("new", || panic!("evicted"))?
+        ));
+
+        let racing = cache.claim("third", || {
+            cache.clear(false);
+            Ok(Arc::new(3))
+        })?;
+        assert_eq!(Arc::strong_count(&racing), 1);
+        assert!(cache.state.lock().model.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn changing_the_model_retires_a_warmup_even_if_loading_fails() -> Result<()> {
+        let cache = GigaamCache::new();
+        let previous = Arc::new(1);
+        assert!(cache.warm("one", || Ok(previous.clone()))?);
+        assert!(cache
+            .claim("two", || {
+                assert_eq!(Arc::strong_count(&previous), 1);
+                anyhow::bail!("unavailable")
+            })
+            .is_err());
+        assert_eq!(Arc::strong_count(&previous), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn startup_does_not_probe_cloud_or_subscription_speech() -> Result<()> {
+        for backend in [
+            SttBackendCfg::Cloud {
+                api_key: String::new(),
+                model: String::new(),
+            },
+            SttBackendCfg::Subscription {
+                id: String::new(),
+                processor: String::new(),
+            },
+        ] {
+            assert!(!warm_local_at_startup(backend).await?);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn subscription_stt_requires_exact_id_and_processor_in_speech_catalogue() {
         use crate::guided_setup::subscription::Speech;
 
@@ -1805,6 +2079,101 @@ mod tests {
     }
 
     // ── Anti-hallucination tests ──
+
+    #[test]
+    fn cpu_cycle_silent_input_defers_only_the_exact_zero_prefix() {
+        let mut utt = Utterance::default();
+        let silence = vec![0; GATE_BLOCK];
+        for _ in 0..50 {
+            assert_eq!(utt.append(&silence), 0.0);
+        }
+        assert_eq!(utt.gate.sample_count, TARGET_SAMPLE_RATE as usize * 10);
+        assert_eq!(utt.samples.capacity(), 0);
+        assert!(!utt.gate.likely_speech());
+
+        let mut utt = Utterance::default();
+        let mut expected = vec![];
+        for chunk in [&silence[..], &[0, 0, -1], &[0, 0], &[321, -456], &silence] {
+            expected.extend_from_slice(chunk);
+            assert_eq!(utt.append(chunk), rms_i16(chunk));
+            assert_eq!(utt.gate.sample_count, expected.len());
+            if expected.len() > GATE_BLOCK {
+                assert_eq!(utt.samples, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn cpu_cycle_streaming_gate_matches_device_and_fixed_block_boundaries() {
+        // The old live path measured each device chunk, then re-read the
+        // complete utterance in fixed blocks when it flushed.
+        fn previous_gate(samples: &[i16]) -> bool {
+            let blocks = samples.chunks(GATE_BLOCK);
+            let total = blocks.len();
+            let mut energy = 0.0;
+            let mut voiced = 0;
+            for block in blocks {
+                let sum = block_energy(block);
+                energy += sum;
+                if rms_from_energy(sum, block.len()) > VAD_RMS_THRESHOLD {
+                    voiced += 1;
+                }
+            }
+            total > 0
+                && rms_from_energy(energy, samples.len())
+                    >= VAD_RMS_THRESHOLD * MIN_MEAN_RMS_FRACTION
+                && voiced as f32 / total as f32 >= MIN_VOICE_CHUNK_RATIO
+        }
+
+        let pcm: Vec<_> = (0..160_000)
+            .map(|i| [0, 49, 50, -51, 29, 30, 31, i16::MIN, i16::MAX][i / GATE_BLOCK % 9])
+            .collect();
+        for step in [1, 201, 3199, 3200, 3201, 3413, 6400, 12_345, 160_000] {
+            let mut gate = SpeechGate::default();
+            assert!(!gate.likely_speech());
+            for chunk in pcm.chunks(step) {
+                assert_eq!(gate.push(chunk), rms_i16(chunk));
+                if step > 1000 || gate.sample_count % GATE_BLOCK == 0 {
+                    assert_eq!(
+                        gate.likely_speech(),
+                        previous_gate(&pcm[..gate.sample_count]),
+                        "step {step}, {} samples",
+                        gate.sample_count
+                    );
+                }
+            }
+            assert_eq!(gate.push(&[]), 0.0);
+            assert_eq!(gate.sample_count, pcm.len());
+        }
+
+        if std::env::var_os("SUFLYOR_PERF").is_some() {
+            use std::hint::black_box;
+            for step in [GATE_BLOCK, 3413] {
+                for streaming in [false, true] {
+                    let start = std::time::Instant::now();
+                    for _ in 0..100 {
+                        let mut gate = SpeechGate::default();
+                        for chunk in black_box(&pcm).chunks(step) {
+                            black_box(if streaming {
+                                gate.push(chunk)
+                            } else {
+                                rms_i16(chunk)
+                            });
+                        }
+                        black_box(if streaming {
+                            gate.likely_speech()
+                        } else {
+                            previous_gate(&pcm)
+                        });
+                    }
+                    eprintln!(
+                        "cpu_cycle_gate step={step} streaming={streaming} samples=16000000 elapsed_us={}",
+                        start.elapsed().as_micros()
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn noise_gate_matches_two_pass_reference_at_thresholds_and_partial_blocks() {

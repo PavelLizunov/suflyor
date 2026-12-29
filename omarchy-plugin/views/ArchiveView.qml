@@ -79,12 +79,17 @@ Item {
           placeholderText: root.service ? root.service.tr("Search transcripts and AI answers…", []) : ""
           text: root.p("query", "")
           onTextEdited: {
+            results.positionViewAtBeginning()
             root.set("query", text)
             root.set("notice", "")
             root.call("query-changed", [text])
             root.set("selected-index", 0)
           }
-          onAccepted: if (!root.managing && root.p("results", []).length > 0) root.call("result-activated", [root.p("selected-index", 0)])
+          onAccepted: {
+            const i = root.p("selected-index", 0)
+            const row = results.rows[i]
+            if (!root.managing && row) root.call("result-activated", [i, row.id])
+          }
         }
         Ui.Button {
           text: root.tr(root.managing ? "Done" : "Manage recordings")
@@ -93,7 +98,7 @@ Item {
             root.set("storage-open", !root.managing)
             root.call("rename-cancelled")
             root.set("notice", "")
-            root.call("storage-select", [-1])
+            root.call("storage-select", [-1, ""])
           }
         }
       }
@@ -109,8 +114,8 @@ Item {
           validator: IntValidator { bottom: 1; top: 300 }
           onTextEdited: root.set("storage-limit", text)
         }
-        Ui.Button { visible: search.text === ""; text: root.tr("Select latest"); onClicked: root.call("storage-select", [-2]) }
-        Ui.Button { text: root.tr("Clear selection"); onClicked: root.call("storage-select", [-1]) }
+        Ui.Button { visible: search.text === ""; text: root.tr("Select latest"); onClicked: root.call("storage-select", [-2, ""]) }
+        Ui.Button { text: root.tr("Clear selection"); onClicked: root.call("storage-select", [-1, ""]) }
       }
       GridLayout {
         visible: root.managing && !root.working
@@ -155,37 +160,43 @@ Item {
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
       }
-      Controls.ScrollView {
+      ListView {
         id: results
         visible: !root.p("unavailable", false)
         Layout.fillWidth: true
         Layout.fillHeight: true
         Layout.minimumHeight: 0
-        contentWidth: availableWidth
         clip: true
-        Controls.ScrollBar.horizontal.policy: Controls.ScrollBar.AlwaysOff
-        Column {
-          width: Math.max(0, results.availableWidth - Commons.Style.spacing.xxl)
-          spacing: Commons.Style.spacing.sm
-          Tile.Label {
-            visible: root.p("results", []).length === 0
-            width: parent.width
-            text: !root.service ? "" : root.p("query", "") === "" ? root.service.tr("No archived sessions yet.", [])
-              : root.service.tr("No matches for \"{}\".", [root.p("query", "")])
-            color: Commons.Color.muted
-            horizontalAlignment: Text.AlignHCenter
-          }
-          Repeater {
-            model: root.p("results", [])
-            Archive.SessionRow {
-              required property var modelData
-              required property int index
-              width: parent.width
-              view: root
-              row: modelData
-              rowIndex: index
-            }
-          }
+        boundsBehavior: Flickable.StopAtBounds
+        keyNavigationEnabled: false
+        spacing: Commons.Style.spacing.sm
+        // A press must never finish on a different session. Replace the
+        // delegate model on identity changes, even for equal-sized pages.
+        // A title or selection update keeps the editor and scroll position.
+        readonly property var rows: root.p("results", [])
+        property var rowIds: []
+        onRowsChanged: {
+          if (rows.length !== rowIds.length || rows.some((row, i) => row.id !== rowIds[i]))
+            rowIds = rows.map(row => row.id)
+        }
+        model: rowIds
+        Controls.ScrollBar.vertical: Controls.ScrollBar { policy: Controls.ScrollBar.AsNeeded }
+        Tile.Label {
+          visible: results.count === 0
+          width: Math.max(0, results.width - Commons.Style.spacing.xxl)
+          wrapMode: Text.NoWrap
+          elide: Text.ElideRight
+          text: !root.service ? "" : root.p("query", "") === "" ? root.service.tr("No archived sessions yet.", [])
+            : root.service.tr("No matches for \"{}\".", [root.p("query", "")])
+          color: Commons.Color.muted
+          horizontalAlignment: Text.AlignHCenter
+        }
+        delegate: Archive.SessionRow {
+          required property int index
+          width: Math.max(0, results.width - Commons.Style.spacing.xxl)
+          view: root
+          row: results.rows[index] || ({})
+          rowIndex: index
         }
       }
       Tile.Label {
