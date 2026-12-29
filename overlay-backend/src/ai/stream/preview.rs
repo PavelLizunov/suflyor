@@ -19,6 +19,7 @@ fn eligible(endpoint: &AiEndpoint) -> bool {
     endpoint.is_local
         && endpoint.protocol == AiProtocol::OpenAiCompatible
         && endpoint.base_url == LLAMA_BASE_URL
+        && endpoint.model == crate::local_ai::GEMMA_FILE
         && endpoint.bearer.is_empty()
         && endpoint.is_cost_free()
         && !crate::deep_lock::deep_lock_active()
@@ -245,7 +246,7 @@ mod tests {
             protocol: AiProtocol::OpenAiCompatible,
             base_url: LLAMA_BASE_URL.into(),
             bearer: String::new(),
-            model: "test".into(),
+            model: crate::local_ai::GEMMA_FILE.into(),
             is_local: true,
             reasoning_effort: None,
             local_policy: None,
@@ -260,6 +261,32 @@ mod tests {
                 content: MessageContent::Text(text.into()),
             })
             .collect()
+    }
+
+    #[test]
+    fn preview_never_selects_a_different_model_or_a_custom_profile() {
+        use crate::config::{Config, LocalServerOwnership};
+        use crate::local_ai::{supports_live_preview, GEMMA_FILE};
+        let mut cfg = Config {
+            ai_provider: "local".into(),
+            ai_local_base_url: LLAMA_BASE_URL.into(),
+            ai_local_model: GEMMA_FILE.into(),
+            ai_local_ownership: LocalServerOwnership::Managed,
+            ai_local_recipe: None,
+            ..Config::default()
+        };
+        assert!(supports_live_preview(&cfg));
+        cfg.ai_local_custom_gguf = "custom.gguf".into();
+        assert!(!supports_live_preview(&cfg));
+        cfg.ai_local_custom_gguf.clear();
+        cfg.ai_local_model = "another.gguf".into();
+        assert!(!supports_live_preview(&cfg));
+        cfg.ai_local_model = GEMMA_FILE.into();
+        cfg.ai_local_bearer = "not-a-credential".into();
+        assert!(!supports_live_preview(&cfg));
+        cfg.ai_local_bearer.clear();
+        cfg.ai_local_ownership = LocalServerOwnership::External;
+        assert!(!supports_live_preview(&cfg));
     }
 
     #[test]

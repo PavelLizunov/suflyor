@@ -16,14 +16,13 @@ pub(super) fn take(
 }
 
 pub(super) fn allowed(c: &Config) -> bool {
-    c.ai_provider == "local"
-        && auto_tile_fast(c)
+    auto_tile_fast(c)
         && auto_allowed(c, AudioSource::System)
         && !c.semantic_uses_question_queue()
         && !hybrid_auto_enabled(c)
         && !c.auto_tile_every_line
         && !ai::tools::web_enabled()
-        && local_ai::is_managed_llama_config(c)
+        && local_ai::supports_live_preview(c)
 }
 
 // These profiles are compared only under the isolated QA build.

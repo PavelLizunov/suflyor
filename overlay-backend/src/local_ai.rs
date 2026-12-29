@@ -1480,6 +1480,18 @@ fn pid_matches_owned_record(root: &Path, port: &str, pid: u32) -> bool {
 #[derive(Clone, Copy)]
 pub(crate) struct LiveLlama(OwnedProcessRecord);
 
+/// Restrict speculative answers to the local profile exercised with the
+/// live recognizer. Never switch models or start a server to qualify.
+#[must_use]
+pub fn supports_live_preview(cfg: &crate::config::Config) -> bool {
+    cfg.ai_provider == "local"
+        && cfg.ai_local_base_url == LLAMA_BASE_URL
+        && cfg.ai_local_bearer.is_empty()
+        && cfg.ai_local_model == GEMMA_FILE
+        && cfg.ai_local_custom_gguf.trim().is_empty()
+        && is_managed_llama_config(cfg)
+}
+
 impl LiveLlama {
     pub(crate) fn recorded() -> Option<Self> {
         load_owned_process(&default_root(), LLAMA_PORT).map(Self)

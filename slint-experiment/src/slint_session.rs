@@ -115,6 +115,27 @@ struct AutoTileAsk {
     max_tokens: u32,
     no_think: bool,
     prepared: Option<tokio::sync::mpsc::Receiver<ai::AiEvent>>,
+    turn: Option<u64>,
+}
+
+const NEXT_QUESTION: &str = "next_question";
+
+/// A slower local model can spend several seconds on extra bullets while
+/// another confirmed question is waiting. Finish only on a complete line.
+/// Never snip a sentence, a code example or previously displayed words.
+fn answer_boundary(answer: &str, delta: &str) -> Option<usize> {
+    let (end, _) = delta.split_once('\n')?;
+    let len = answer.strip_suffix(delta)?.len() + end.len();
+    let prefix = answer.get(..len)?.trim_end();
+    let line = prefix
+        .lines()
+        .last()?
+        .trim_end_matches(['*', '_', '”', '»']);
+    (!prefix.contains("```")
+        && line.ends_with(['.', '!'])
+        && !line.ends_with("...")
+        && line.chars().any(char::is_alphanumeric))
+    .then_some(len)
 }
 
 /// A queued local request must not cover an earlier answer with an empty
@@ -200,9 +221,13 @@ async fn stream_auto_tile_answer(
             let received = tokio::time::timeout(AUTO_TILE_STREAM_PUSH * 5, frames.recv()).await;
             // Stop can race with a word, a redraw or even the final buffered
             // event. Never hand stale text back to the caller in any of them.
-            if !lock(rt).accepts_request(session_gen) {
-                return Ok((String::new(), "cancelled".into()));
-            }
+            let yield_after_line = {
+                let state = lock(rt);
+                if !state.accepts_request(session_gen) {
+                    return Ok((String::new(), "cancelled".into()));
+                }
+                ask.turn.is_some_and(|turn| turn != state.live_answer_turn)
+            };
             let next = match received {
                 Ok(Some(backend_runtime::StreamUpdate::Event(event))) => Some(event),
                 Ok(Some(backend_runtime::StreamUpdate::Repaint)) => {
@@ -221,7 +246,15 @@ async fn stream_auto_tile_answer(
                 Err(_) => continue,
             };
             match next {
-                Some(ai::AiEvent::Delta { text }) => answer.push_str(&text),
+                Some(ai::AiEvent::Delta { text }) => {
+                    answer.push_str(&text);
+                    if yield_after_line {
+                        if let Some(len) = answer_boundary(&answer, &text) {
+                            answer.truncate(len);
+                            return Ok((answer, NEXT_QUESTION.into()));
+                        }
+                    }
+                }
                 Some(ai::AiEvent::Tool { name, detail }) => {
                     if let Some(label) = tile.label() {
                         events.emit(
@@ -1829,11 +1862,22 @@ async fn maybe_spawn_auto_tile(
     if !wait_for_text {
         tile.open();
     }
+    let turn = if wait_for_text && std::env::var("SUFLYOR_QA_HANDOFF").as_deref() == Ok("1") {
+        let mut state = lock(&rt);
+        if !state.accepts_request(session_gen) {
+            return;
+        }
+        state.live_answer_turn = state.live_answer_turn.wrapping_add(1);
+        Some(state.live_answer_turn)
+    } else {
+        None
+    };
     let ask = AutoTileAsk {
         messages,
         max_tokens,
         no_think: fast,
         prepared,
+        turn,
     };
     // Background work in the AI queue: a wanted question goes first, and a
     // newer auto-tile question replaces this one while it waits.
@@ -1998,7 +2042,7 @@ async fn maybe_spawn_auto_tile(
             s.last_question = Some(question_label.clone());
             s.last_answer = Some(visible.into_owned());
         }
-        if show_answer && finish_reason != "eof" {
+        if show_answer && finish_reason != "eof" && finish_reason != NEXT_QUESTION {
             if s.qa_cache.len() >= QA_CACHE_MAX_ENTRIES {
                 let now = Instant::now();
                 let mut by_age: Vec<(String, Duration)> = s
@@ -3531,6 +3575,52 @@ data: [DONE]\n\n";
             max_tokens: 64,
             no_think: false,
             prepared: None,
+            turn: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn auto_tile_answer_releases_the_next_question_only_after_a_finished_line() {
+        let rt: SharedSlintRuntime = Arc::default();
+        lock(&rt).live_answer_turn = 2;
+        let endpoint = sse_endpoint("http://127.0.0.1:0".into());
+        let events: Arc<dyn RuntimeEvents> = Arc::new(RecordingEvents::default());
+        for turn in [Some(1), Some(2), None] {
+            let (tx, rx) = tokio::sync::mpsc::channel(8);
+            for part in ["**4", "20 секунд", ".**\n\n-", " Пояснение."] {
+                tx.try_send(ai::AiEvent::Delta { text: part.into() })
+                    .unwrap();
+            }
+            tx.try_send(ai::AiEvent::Done {
+                reason: "stop".into(),
+            })
+            .unwrap();
+            let ask = AutoTileAsk {
+                turn,
+                prepared: Some(rx),
+                ..test_ask()
+            };
+            let (answer, reason) =
+                stream_auto_tile_answer(&endpoint, ask, &events, &mut open_tile("first"), &rt, 0)
+                    .await
+                    .unwrap();
+            if turn == Some(1) {
+                assert_eq!(answer, "**420 секунд.**");
+                assert_eq!(reason, NEXT_QUESTION);
+            } else {
+                assert_eq!(answer, "**420 секунд.**\n\n- Пояснение.");
+                assert_eq!(reason, "stop");
+            }
+            assert!(tx.is_closed());
+        }
+        for part in [
+            "Подробности:\n",
+            "Что такое SQL?\n",
+            "420\n",
+            "SQL...\n",
+            "```\nкод.\n",
+        ] {
+            assert_eq!(answer_boundary(part, part), None);
         }
     }
 

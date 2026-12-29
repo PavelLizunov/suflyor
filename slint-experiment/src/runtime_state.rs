@@ -178,6 +178,9 @@ pub struct SlintRuntime {
     /// spawn a stray tile or bill its cost onto the next session.
     pub session_gen: u64,
     pub(crate) pending_preview: Option<overlay_backend::ai::PreparedLiveRequest>,
+    /// Advanced only by confirmed, admitted local answers. A guess, a line
+    /// from the mic or an ignored utterance must never cut off a real answer.
+    pub(crate) live_answer_turn: u64,
 
     /// V0.8.0 (Поток A) — unix-ms of the last AI-error notice tile spawned by
     /// the auto-tile path. Debounce: during a sustained AI outage the detector
