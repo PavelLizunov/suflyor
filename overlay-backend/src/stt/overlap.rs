@@ -6,10 +6,16 @@ use tokio::sync::{oneshot, watch};
 
 pub struct Preview {
     pub text: String,
-    /// A segment id confirms the exact PCM. Closing without one revokes it.
+    /// A segment id confirms the text on all the captured PCM.
+    /// Closing without one revokes it.
     pub commit: watch::Receiver<Option<u64>>,
 }
 pub type Offer = Arc<dyn Fn(Preview) + Send + Sync>;
+
+pub fn enabled() -> bool {
+    std::env::var("SUFLYOR_LIVE_OVERLAP").as_deref() == Ok("1")
+        && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
+}
 
 pub(super) struct Plan {
     enabled: bool,
@@ -21,8 +27,7 @@ pub(super) struct Plan {
 impl Plan {
     pub(super) fn new(offer: Option<Offer>) -> Self {
         Self {
-            enabled: std::env::var("SUFLYOR_LIVE_OVERLAP").as_deref() == Ok("1")
-                && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4),
+            enabled: enabled(),
             verify_room_tone: cfg!(feature = "setup-ui-test")
                 && std::env::var("SUFLYOR_QA_ROOM_TONE").as_deref() == Ok("1")
                 && offer.is_some(),
@@ -244,6 +249,17 @@ impl Work {
         self.open_clause && (VAD_HANG_MS..2000).contains(&quiet_ms)
     }
 
+    /// Called before the normal job queues for the one recognizer slot.
+    /// Never wait behind an unfinished calculation that cannot be reused.
+    pub(super) fn on_boundary(&mut self, audio: &[i16], metadata: TranscriptMetadata) {
+        self.early.take_if(|e| {
+            metadata.source != AudioSource::System
+                || metadata.flush_reason != FlushReason::Silence
+                || e.predicted.len() != audio.len()
+                || (e.rx.is_empty() && e.predicted.as_slice() != audio)
+        });
+    }
+
     async fn confirmed(self, audio: &[i16], metadata: TranscriptMetadata) -> Option<String> {
         let early = self.early?;
         if metadata.source != AudioSource::System
@@ -274,13 +290,10 @@ impl Work {
             let text = tokio::task::spawn_blocking(move || gigaam_transcribe(&model, &audio))
                 .await
                 .context("gigaam task join")??;
-            if let Some(e) = early {
-                if e.rx.await.is_ok_and(|prior| prior == text) {
-                    e.claim.send_replace(Some(metadata.segment_id));
-                    log::info!("STT full audio confirmed local hypothesis");
-                } else {
-                    log::info!("STT full audio superseded local hypothesis");
-                }
+            if let Some(early) = early {
+                let _confirmed = early.check_text(&text, metadata.segment_id);
+                #[cfg(feature = "setup-ui-test")]
+                log::info!("STT full audio confirmed={_confirmed}");
             }
             return Ok(text);
         }
@@ -292,6 +305,19 @@ impl Work {
         tokio::task::spawn_blocking(move || gigaam_transcribe(&model, &audio))
             .await
             .context("gigaam task join")?
+    }
+}
+
+impl Early {
+    /// Quiet PCM is never treated as if it were digital silence. Only the
+    /// independently decoded text of the entire recording can release a guess.
+    fn check_text(mut self, final_text: &str, segment: u64) -> bool {
+        if self.rx.try_recv().is_ok_and(|prior| prior == final_text) {
+            self.claim.send_replace(Some(segment));
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -364,6 +390,47 @@ mod tests {
             flush_reason: FlushReason::Silence,
             timestamp_ms: 100,
             speech_end_ts_ms: 500,
+        }
+    }
+
+    #[test]
+    fn quiet_background_is_only_an_opportunity_to_predict() {
+        let background = [12; 3200];
+        assert!(predicted_len(32000, 200, &background, false).is_none());
+        assert_eq!(predicted_len(32000, 200, &background, true), Some(41600));
+        for level in [20, -20, 45, 250] {
+            assert!(predicted_len(32000, 200, &[level; 3200], true).is_none());
+        }
+        let (mut work, tx, decision) = pending();
+        work.early.as_mut().unwrap().verify_room_tone = true;
+        work.extend(&background, 400);
+        assert!(!tx.is_closed());
+        work.extend(&[64; 3200], 0);
+        assert!(tx.is_closed());
+        assert!(decision.has_changed().is_err());
+    }
+
+    #[test]
+    fn changed_pcm_never_waits_for_a_slow_guess_or_promotes_a_different_text() {
+        for prior in [None, Some("can"), Some("cannot")] {
+            let (mut work, tx, decision) = pending();
+            work.early.as_mut().unwrap().verify_room_tone = true;
+            if let Some(text) = prior {
+                tx.send(text.to_owned()).unwrap();
+            }
+            let meta = metadata();
+            work.on_boundary(&[52, -12, 0, 3], meta);
+            if let Some(early) = work.early {
+                assert!(prior.is_some());
+                assert!(decision.borrow().is_none());
+                assert_eq!(
+                    early.check_text("cannot", meta.segment_id),
+                    prior == Some("cannot")
+                );
+            } else {
+                assert!(prior.is_none());
+            }
+            assert_eq!(*decision.borrow(), (prior == Some("cannot")).then_some(42));
         }
     }
 

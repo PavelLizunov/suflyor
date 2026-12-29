@@ -74,7 +74,7 @@ fn prime_live_prompt(cfg: &SharedConfig) {
             &c.response_language,
             c.live_coaching_tiles_enabled,
         );
-        (endpoint, system)
+        (endpoint, draft::with_lead(system, draft::lead(&c)))
     };
     let base_url = endpoint.base_url.clone();
     ai::local_server::set_hot_prompt(endpoint, system, backend_runtime::FAST_USER_HEAD);
@@ -768,13 +768,17 @@ fn start_session_inner(
             let stt_audio_rx = forward_audio_chunks(audio_rx, rt.clone(), recorder);
 
             // ===== 5. Spawn STT pipeline =====
+            let offer = (matches!(stt_backend, SttBackendCfg::Gigaam { .. })
+                && stt::overlap::enabled()
+                && draft::allowed(&cfg.read()))
+            .then(|| draft::make_offer(&rt, &cfg));
             let stt_rx = stt::spawn_live(
                 stt_audio_rx,
                 stt_backend,
                 language,
                 whisper_prompt,
                 health.clone(),
-                Some(draft::make_offer(&rt, &cfg)),
+                offer,
             );
             lock(&rt).capture = Some(capture_handle);
             stt_rx
@@ -1493,6 +1497,7 @@ async fn maybe_spawn_auto_tile(
         stealth,
         is_mlx,
         fast,
+        lead,
     ) = {
         let c = cfg.read();
         (
@@ -1506,6 +1511,9 @@ async fn maybe_spawn_auto_tile(
             c.stealth_enabled,
             c.ai_provider == "mlx",
             auto_tile_fast(&c),
+            (source == AudioSource::System)
+                .then(|| draft::lead(&c))
+                .flatten(),
         )
     };
     if endpoint.requires_bearer() && endpoint.bearer.trim().is_empty() {
@@ -1590,6 +1598,9 @@ async fn maybe_spawn_auto_tile(
     use std::hash::{Hash, Hasher};
     let mut keyword_hasher = std::collections::hash_map::DefaultHasher::new();
     trigger_keywords.hash(&mut keyword_hasher);
+    if let Some(rule) = lead {
+        rule.hash(&mut keyword_hasher);
+    }
     let kw_hash = keyword_hasher.finish();
     let cache_key: String = format!(
         "m={model};l={response_language};p={is_mlx};f={fast};h={prompt_hash:x};k={kw_hash:x};q={}",
@@ -1707,6 +1718,7 @@ async fn maybe_spawn_auto_tile(
             is_mlx,
         )
     };
+    let system_prompt = draft::with_lead(system_prompt, lead);
     let input_tokens_est = ((system_prompt.chars().count() + prompt.chars().count()) as u64) / 4;
     if !allowed() {
         return;

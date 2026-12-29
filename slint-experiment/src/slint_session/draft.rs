@@ -26,6 +26,33 @@ pub(super) fn allowed(c: &Config) -> bool {
         && local_ai::is_managed_llama_config(c)
 }
 
+// Content experiment for the QA build only.
+pub(super) fn lead(c: &Config) -> Option<&'static str> {
+    if !cfg!(feature = "ui-mcp")
+        || !stt::overlap::enabled()
+        || !allowed(c)
+        || !matches!(c.stt_backend(), SttBackendCfg::Gigaam { .. })
+    {
+        return None;
+    }
+    match std::env::var("SUFLYOR_QA_LEAD").as_deref() {
+        Ok("direct") => Some("- В первой строке **сразу дай ответ** в 3–8 словах. Начни с числа и единицы, названия, факта или конкретного действия. Не переписывай условие вопроса."),
+        Ok("action") => Some("- В первой строке **жирным** дай ответ до 10 слов. Сначала результат, затем пояснение. На вопрос «как» начни с глагола действия. Когда спрашивают «сколько» — с числа и единицы."),
+        Ok("speak") => Some("- В первой строке **жирным** дай готовую фразу до 10 слов, с которой можно начать ответ. Сразу назови результат с единицей измерения, факт или конкретное действие. Соблюдай ограничения и последнюю поправку."),
+        Ok("plain") => Some("- Первая строка — **короткий ответ до 8 слов**. Сначала число с единицей измерения, название или конкретное действие, затем объяснение. Не повторяй вопрос. Соблюдай последнее условие."),
+        Ok("limit") => Some("- Первая строка — **ответ до 10 слов**. Если спрашивают «как», предложи одно действие с учётом условия. Если «сколько», сразу назови число и единицу. Учитывай последнюю поправку. Не повторяй вопрос."),
+        _ => None,
+    }
+}
+
+pub(super) fn with_lead(system: String, lead: Option<&str>) -> String {
+    if let (Some(lead), Some(rule)) = (lead, backend_runtime::FAST_ANSWER_FORMAT.lines().nth(1)) {
+        system.replacen(rule, lead, 1)
+    } else {
+        system
+    }
+}
+
 pub(super) fn make_offer(rt: &SharedSlintRuntime, cfg: &SharedConfig) -> stt::overlap::Offer {
     let generation = lock(rt).session_gen;
     let rt = Arc::downgrade(rt);
@@ -36,7 +63,7 @@ pub(super) fn make_offer(rt: &SharedSlintRuntime, cfg: &SharedConfig) -> stt::ov
         }
         let Some(rt) = rt.upgrade() else { return };
         let source = AudioSource::System;
-        let (endpoint, trigger, context, language, coaching) = {
+        let (endpoint, trigger, context, language, coaching, rule) = {
             let c = cfg.read();
             if !allowed(&c) {
                 return;
@@ -50,6 +77,7 @@ pub(super) fn make_offer(rt: &SharedSlintRuntime, cfg: &SharedConfig) -> stt::ov
                 c.meeting_context.clone(),
                 c.response_language.clone(),
                 c.live_coaching_tiles_enabled,
+                lead(&c),
             )
         };
         let normalized = overlay_backend::text::collapse_ws(&preview.text.to_lowercase());
@@ -98,7 +126,7 @@ pub(super) fn make_offer(rt: &SharedSlintRuntime, cfg: &SharedConfig) -> stt::ov
         let commit = preview.commit;
         let Some(prepared) = ai::try_preview(
             endpoint,
-            auto_messages(system, user),
+            auto_messages(with_lead(system, rule), user),
             AUTO_TILE_MAX_TOKENS_FAST,
             commit.clone(),
             scope,

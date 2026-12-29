@@ -794,7 +794,9 @@ pub fn spawn_live(
                             metadata.speech_end_ts_ms,
                             chunk.timestamp_ms
                         );
-                        job.submit(to_send.work.finish(model, samples, metadata));
+                        let mut work = to_send.work;
+                        work.on_boundary(&samples, metadata);
+                        job.submit(work.finish(model, samples, metadata));
                     } else if let SttBackendCfg::Subscription { id, processor } = &backend {
                         let id = id.clone();
                         let processor = processor.clone();
