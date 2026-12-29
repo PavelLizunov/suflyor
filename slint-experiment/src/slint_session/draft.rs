@@ -30,11 +30,7 @@ const LEAD: &str = "- Первая строка — **ответ до 10 сло�
 const MULTIPLE: &str = "Если в последней реплике два самостоятельных вопроса, кратко ответь на оба в первой строке. При исправлении дай только уточнённый ответ.";
 const ONE_LINE: &str = "- Если достаточно короткого факта, числа или названия, на этом остановись. В других случаях добавь 2–3 коротких пункта по делу и последнюю строку «Термины: » с 2–3 терминами через запятую.";
 pub(super) fn lead(c: &Config) -> Option<&'static str> {
-    if !cfg!(feature = "ui-mcp")
-        || !stt::overlap::enabled()
-        || !allowed(c)
-        || !matches!(c.stt_backend(), SttBackendCfg::Gigaam { .. })
-    {
+    if !cfg!(feature = "ui-mcp") || !allowed(c) || !stt::overlap::enabled_for(&c.stt_backend()) {
         return None;
     }
     match std::env::var("SUFLYOR_QA_LEAD").as_deref() {
@@ -127,7 +123,7 @@ pub(super) fn make_offer(rt: &SharedSlintRuntime, cfg: &SharedConfig) -> stt::ov
         let Some(rt) = rt.upgrade() else { return };
         let source = AudioSource::System;
         let (endpoint, trigger, context, language, coaching, rule) = {
-            let c = cfg.read();
+            let Some(c) = cfg.try_read() else { return };
             if !allowed(&c) {
                 return;
             }
@@ -145,7 +141,7 @@ pub(super) fn make_offer(rt: &SharedSlintRuntime, cfg: &SharedConfig) -> stt::ov
         };
         let normalized = overlay_backend::text::collapse_ws(&preview.text.to_lowercase());
         let (mut history, revision, scope) = {
-            let mut s = lock(&rt);
+            let Ok(mut s) = rt.try_lock() else { return };
             if !s.accepts_request(generation) || !s.accepts_audio(source) {
                 return;
             }
@@ -178,6 +174,9 @@ pub(super) fn make_offer(rt: &SharedSlintRuntime, cfg: &SharedConfig) -> stt::ov
             },
         );
         let recent = recent_for_auto(&history);
+        if !matches!(preview.commit.has_changed(), Ok(false)) {
+            return;
+        }
         let Some(context) =
             overlay_backend::memory::preview_context_for_meeting(&context, &preview.text)
         else {
@@ -199,7 +198,7 @@ pub(super) fn make_offer(rt: &SharedSlintRuntime, cfg: &SharedConfig) -> stt::ov
         ) else {
             return;
         };
-        let mut s = lock(&rt);
+        let Ok(mut s) = rt.try_lock() else { return };
         if s.pending_preview.is_some()
             || s.transcript_revision != revision
             || !s.accepts_request(generation)

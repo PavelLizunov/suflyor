@@ -50,7 +50,13 @@ impl Store {
         if migrations::user_version(&conn).ok()? != migrations::LATEST_VERSION {
             return None;
         }
-        Self { conn }.list_memory_items("default", false, -1).ok()
+        // The live context ranks the entire approved set in memory. Keep
+        // tentative work bounded, and never build it from a partial set.
+        const MAX_PREVIEW_ITEMS: i64 = 200;
+        let items = Self { conn }
+            .list_memory_items("default", false, MAX_PREVIEW_ITEMS + 1)
+            .ok()?;
+        (items.len() <= MAX_PREVIEW_ITEMS as usize).then_some(items)
     }
 
     fn open_at(path: &Path, managed: bool) -> Result<Self> {
@@ -1394,6 +1400,23 @@ mod tests {
         assert!(Store::approved_for_preview(&path).is_none());
         assert_eq!(migrations::user_version(&store.conn).unwrap(), 1);
         assert!(!path.with_extension("sqlite.bak").exists());
+    }
+
+    #[test]
+    fn preview_skips_large_catalogs_without_truncating_the_real_context() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("catalog.sqlite");
+        let mut store = Store::open(&path).unwrap();
+        for i in 1..=201 {
+            let id = store
+                .insert_candidate(&new_cand(&format!("item {i}")), i)
+                .unwrap();
+            store.approve_candidate(id, i).unwrap();
+        }
+        assert!(Store::approved_for_preview(&path).is_none());
+        let all = store.list_memory_items("default", false, -1).unwrap();
+        assert_eq!(all.len(), 201);
+        assert_eq!(all.last().unwrap().text, "item 1");
     }
 
     #[test]

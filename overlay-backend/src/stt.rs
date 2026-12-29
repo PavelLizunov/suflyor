@@ -799,7 +799,7 @@ pub fn spawn_live(
                         );
                         let mut work = to_send.work;
                         work.on_boundary(&samples, metadata);
-                        job.submit(work.finish(model, samples, metadata));
+                        job.submit(work.finish(model, samples, metadata, plan.cost_monitor()));
                     } else if let SttBackendCfg::Subscription { id, processor } = &backend {
                         let id = id.clone();
                         let processor = processor.clone();

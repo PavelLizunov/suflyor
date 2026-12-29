@@ -12,15 +12,29 @@ pub struct Preview {
 }
 pub type Offer = Arc<dyn Fn(Preview) + Send + Sync>;
 
-pub fn enabled() -> bool {
-    std::env::var("SUFLYOR_LIVE_OVERLAP").as_deref() == Ok("1")
-        && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
+/// The trial used CPU recognition with GigaAM v3 and v4 int8. Keep
+/// accelerators out of the speculative path until both interruption and
+/// contention with the answer model have been measured there.
+pub fn enabled_for(backend: &SttBackendCfg) -> bool {
+    let SttBackendCfg::Gigaam { model_dir } = backend else {
+        return false;
+    };
+    if std::env::var("SUFLYOR_LIVE_OVERLAP").as_deref() != Ok("1")
+        || !std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
+    {
+        return false;
+    }
+    use crate::local_ai::GigaamV4Precision;
+    match GigaamV4Precision::installed_precision(std::path::Path::new(model_dir)) {
+        // v4 uses dedicated CPU sessions regardless of the v3 preference.
+        Some(precision) => precision == GigaamV4Precision::Int8,
+        None => gigaam_accelerator() == Some(GigaamAccelerator::Cpu),
+    }
 }
 
 pub(super) struct Plan {
     enabled: bool,
     offer: Option<Offer>,
-    verify_room_tone: bool,
     last_cost_ms: Arc<AtomicU64>,
 }
 
@@ -28,20 +42,20 @@ impl Plan {
     pub(super) fn new(backend: &SttBackendCfg, offer: Option<Offer>) -> Self {
         // A loopback Whisper URL may itself be a proxy. No HTTP or
         // subscription recognizer is eligible, even with a local answer model.
-        let enabled = matches!(backend, SttBackendCfg::Gigaam { .. }) && enabled();
-        let offer = offer.filter(|_| enabled);
+        let enabled = enabled_for(backend);
         Self {
             enabled,
-            verify_room_tone: cfg!(feature = "setup-ui-test")
-                && std::env::var("SUFLYOR_QA_ROOM_TONE").as_deref() == Ok("1")
-                && offer.is_some(),
-            offer,
+            offer: offer.filter(|_| enabled),
             last_cost_ms: Arc::default(),
         }
     }
 
     pub(super) fn active(&self) -> bool {
         self.enabled
+    }
+
+    pub(super) fn cost_monitor(&self) -> Option<Arc<AtomicU64>> {
+        self.active().then(|| self.last_cost_ms.clone())
     }
 
     /// A short question after a long silent stretch can be dropped as noise,
@@ -77,19 +91,22 @@ impl Plan {
         {
             return;
         }
-        let Some(size) = predicted_len(
-            utt.samples.len(),
-            utt.silent_run_ms,
-            last,
-            self.verify_room_tone,
-        ) else {
+        // Non-zero background always costs a second, independent recognition.
+        // It's only useful when a local answer can start while we wait.
+        let verify_room_tone = self.offer.is_some();
+        let Some(size) =
+            predicted_len(utt.samples.len(), utt.silent_run_ms, last, verify_room_tone)
+        else {
             return;
         };
         // No queue, no second model. A real recognition always comes first.
         let Ok(permit) = slots.clone().try_acquire_owned() else {
             return;
         };
-        let mut pcm = Vec::with_capacity(size);
+        let mut pcm = Vec::new();
+        if pcm.try_reserve_exact(size).is_err() {
+            return;
+        }
         pcm.extend_from_slice(&utt.samples);
         pcm.resize(size, 0);
         if !buffer_likely_speech(&pcm) {
@@ -108,7 +125,7 @@ impl Plan {
         utt.work.attempts += 1;
         utt.work.early = Some(Early {
             predicted: predicted.clone(),
-            verify_room_tone: self.verify_room_tone,
+            verify_room_tone,
             hold_ms: hold_ms.clone(),
             claim,
             rx,
@@ -134,7 +151,9 @@ impl Plan {
             };
             drop(permit);
             let cost = start.elapsed().as_millis() as u64;
-            last_cost.store(cost, Ordering::Relaxed);
+            if !tx.is_closed() {
+                last_cost.store(cost, Ordering::Relaxed);
+            }
             #[cfg(feature = "setup-ui-test")]
             log::info!("STT predecode cost={cost} ms cancelled={}", tx.is_closed());
             let Ok(text) = result else { return };
@@ -332,33 +351,35 @@ impl Work {
         model: SharedGigaamModel,
         audio: Vec<i16>,
         metadata: TranscriptMetadata,
+        cost_monitor: Option<Arc<AtomicU64>>,
     ) -> Result<String> {
-        if self.early.as_ref().is_some_and(|e| {
+        let recheck = self.early.take_if(|e| {
             e.verify_room_tone
                 && metadata.source == AudioSource::System
                 && metadata.flush_reason == FlushReason::Silence
                 && e.predicted.len() == audio.len()
                 && e.predicted.as_slice() != audio
-        }) {
-            let early = self.early.take();
-            let text = tokio::task::spawn_blocking(move || gigaam_transcribe(&model, &audio))
-                .await
-                .context("gigaam task join")??;
-            if let Some(early) = early {
-                let _confirmed = early.check_text(&text, metadata.segment_id);
-                #[cfg(feature = "setup-ui-test")]
-                log::info!("STT full audio confirmed={_confirmed}");
-            }
-            return Ok(text);
-        }
+        });
         if let Some(text) = self.confirmed(&audio, metadata).await {
             #[cfg(feature = "setup-ui-test")]
             log::info!("STT reused identical recognition");
             return Ok(text);
         }
-        tokio::task::spawn_blocking(move || gigaam_transcribe(&model, &audio))
+        // Ordinary decodes also update the budget. A single slow utterance
+        // must not disable overlap for the remainder of a long meeting.
+        let start = std::time::Instant::now();
+        let text = tokio::task::spawn_blocking(move || gigaam_transcribe(&model, &audio))
             .await
-            .context("gigaam task join")?
+            .context("gigaam task join")??;
+        if let Some(monitor) = cost_monitor {
+            monitor.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
+        }
+        if let Some(early) = recheck {
+            let _confirmed = early.check_text(&text, metadata.segment_id);
+            #[cfg(feature = "setup-ui-test")]
+            log::info!("STT full audio confirmed={_confirmed}");
+        }
+        Ok(text)
     }
 }
 
@@ -400,7 +421,7 @@ mod tests {
             let plan = Plan::new(&backend, Some(Arc::new(|_| panic!("partial transcript"))));
             assert!(!plan.active());
             assert!(plan.offer.is_none());
-            assert!(!plan.verify_room_tone);
+            assert!(plan.cost_monitor().is_none());
         }
     }
 
@@ -409,7 +430,6 @@ mod tests {
         let mut plan = Plan {
             enabled: true,
             offer: None,
-            verify_room_tone: false,
             last_cost_ms: Arc::default(),
         };
         let block = TARGET_SAMPLE_RATE as usize / 5;
@@ -661,7 +681,6 @@ mod tests {
         let (offered, mut previews) = mpsc::unbounded_channel();
         let plan = Plan {
             enabled: true,
-            verify_room_tone: false,
             offer: Some(Arc::new(move |p| {
                 offered.send(p).unwrap();
             })),
@@ -676,7 +695,17 @@ mod tests {
         plan.last_cost_ms.store(501, Ordering::Relaxed);
         start(&mut utterance);
         assert!(utterance.work.early.is_none());
-        plan.last_cost_ms.store(0, Ordering::Relaxed);
+        let text = Work::default()
+            .finish(
+                model.clone(),
+                audio.clone(),
+                metadata(),
+                plan.cost_monitor(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(text, reference);
+        assert!(plan.last_cost_ms.load(Ordering::Relaxed) <= 500);
         start(&mut utterance);
         // Polling try_lock here can itself make the non-blocking worker
         // yield. Synchronize with the real lock acquisition instead.
@@ -688,7 +717,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(25)).await;
         assert_eq!(slots.available_permits(), 0);
         let cancelled_at = Instant::now();
-        utterance.work.extend(&[0, 1], 400);
+        utterance.work.extend(&[90; 3200], 0);
         let available = tokio::time::timeout(Duration::from_secs(2), slots.acquire())
             .await
             .unwrap()

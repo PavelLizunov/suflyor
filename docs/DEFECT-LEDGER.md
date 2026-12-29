@@ -8,6 +8,31 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-241 A second question can hide the first answer before it is readable   Severity: P2   Status: Candidate
+
+On d3272e11 a corrected question followed by another question after 1.15 s
+produced the right two journal entries on CPU. The second waiting window
+covered the first during generation, before the number and unit appeared in a
+composed frame. The same immediate placeholder on d01f3e51 briefly opens for
+a retracted question even when the model eventually declines to answer.
+Check both the frontmost window and the journal with a delayed local server.
+
+### D-240 An unfinished condition triggers a premature answer   Severity: P2   Status: Candidate
+
+On d01f3e51 a 3.2 s pause after “if it” split the question about keeping an
+application in memory. An auto tile appeared 3.75 s before the final sound.
+On the same recording d3272e11 retained the second half including the
+negation. Check shorter pauses with an audible background and a genuine new
+question after a complete sentence as separate controls.
+
+### D-239 Several seconds of silence cause the next short question to be lost   Severity: P2   Status: Candidate
+
+After a session restart on d01f3e51, the speech gate rejected 6.2 seconds
+including the question about Germany's capital as noise. No transcript or
+answer followed. On d3272e11, keeping only the last 800 ms of leading digital
+silence before voice produced one correct answer. Keep the click filter,
+actual recording and original speech timestamps intact.
+
 ### D-235 Hour-long lectures lose seconds on the Omarchy play button   Severity: P2   Status: Candidate
 
 On 53906ad6 a recorded transcript line at 5,025 seconds shows `1:23…`.

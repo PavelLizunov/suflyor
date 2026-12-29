@@ -836,10 +836,8 @@ fn start_session_inner(
             let stt_audio_rx = forward_audio_chunks(audio_rx, rt.clone(), recorder);
 
             // ===== 5. Spawn STT pipeline =====
-            let offer = (matches!(stt_backend, SttBackendCfg::Gigaam { .. })
-                && stt::overlap::enabled()
-                && draft::allowed(&cfg.read()))
-            .then(|| draft::make_offer(&rt, &cfg));
+            let offer = (stt::overlap::enabled_for(&stt_backend) && draft::allowed(&cfg.read()))
+                .then(|| draft::make_offer(&rt, &cfg));
             let stt_rx = stt::spawn_live(
                 stt_audio_rx,
                 stt_backend,
