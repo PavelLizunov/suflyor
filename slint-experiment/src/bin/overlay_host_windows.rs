@@ -371,11 +371,17 @@ fn main() -> Result<(), slint::PlatformError> {
     run_overlay_host().or_else(app_bootstrap::recover_renderer_initialization)
 }
 
-// Only a requested local model can race the normal delayed preparation.
-// Both paths use the same guarded cache, including on simultaneous requests.
+const LOCAL_WARMUP_DELAY: Duration = Duration::from_millis(2500);
+
+// Only bring forward the initial load. Once the timer takes over, avoid
+// starting a blocking job on each press, even after the idle model expires.
 #[cfg(target_os = "linux")]
-fn prepare_ptt_recognition(c: &config::Config, rt: &tokio::runtime::Handle) {
-    if c.stt_provider != "gigaam" || c.deep_lock {
+fn prepare_ptt_recognition(
+    c: &config::Config,
+    rt: &tokio::runtime::Handle,
+    until: std::time::Instant,
+) {
+    if std::time::Instant::now() >= until || c.stt_provider != "gigaam" || c.deep_lock {
         return;
     }
     let backend = c.stt_backend();
@@ -641,6 +647,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     // before any model load; the session bakes this choice in.
     overlay_backend::stt::configure_gigaam_accelerator(cfg.read().stt_gigaam_gpu);
 
+    #[cfg(target_os = "linux")]
+    let early_speech_until = std::time::Instant::now() + LOCAL_WARMUP_DELAY;
     // V0.8.4 — warm up LOCAL models shortly after boot so the user's FIRST real
     // request isn't penalised by cold-start (GigaAM lazy-loads its model on the
     // first transcribe; an llama-server's first inference fills caches). Fire-and-
@@ -651,7 +659,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     {
         let cfg_w = cfg.clone();
         rt_handle.spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+            tokio::time::sleep(LOCAL_WARMUP_DELAY).await;
             let (ai_ep, stt_backend) = {
                 let c = cfg_w.read();
                 (
@@ -3141,7 +3149,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 let _ = tx.send((audio::AudioSource::Mic, id, session, pcm));
             });
             #[cfg(target_os = "linux")]
-            prepare_ptt_recognition(&cfg_p.read(), &record_rt);
+            prepare_ptt_recognition(&cfg_p.read(), &record_rt, early_speech_until);
             eprintln!("[overlay-host] PTT mic — recording (hold)…");
         });
     }
@@ -3239,7 +3247,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 let _ = tx.send((audio::AudioSource::System, id, session, pcm));
             });
             #[cfg(target_os = "linux")]
-            prepare_ptt_recognition(&cfg_p.read(), &record_rt);
+            prepare_ptt_recognition(&cfg_p.read(), &record_rt, early_speech_until);
         });
     }
     {
@@ -5386,7 +5394,10 @@ mod mic_guard_tests {
                 deep_lock,
                 ..Default::default()
             };
-            super::prepare_ptt_recognition(&cfg, rt.handle());
+            let now = std::time::Instant::now();
+            super::prepare_ptt_recognition(&cfg, rt.handle(), now);
+            assert_eq!(rt.metrics().num_alive_tasks(), 0, "after warm-up");
+            super::prepare_ptt_recognition(&cfg, rt.handle(), now + super::LOCAL_WARMUP_DELAY);
             assert_eq!(rt.metrics().num_alive_tasks(), expected, "{provider}");
         }
     }
