@@ -19,7 +19,9 @@ All scripts in `scripts/` are classified below by domain, inspection/execution m
 
 | Script | Purpose | Inspection Mode | Execution Mode | Risk Tier |
 |---|---|---|---|---|
-| `git-gate-native.ps1` | Native selective gate (docs/targeted; explicit stable full) | `classify`, `-ListOnly` stage modes | `commit`, `push`, `manual` stage modes | Low (Inspection) / Medium (Gate Execution) |
+| `git-gate-native.ps1` | Native selective gate and optional Slint compilation | `classify`, `-ListOnly` | `commit`, `push`, `manual`, compile-only `prepare` | Low (Inspection) / Medium (Execution) |
+| `prepare-windows.py` | Send one committed checkpoint to a running local Windows VM | `--list-only` | `--base BASE --sha HEAD` | Medium (worker checkout and Cargo) |
+| `prepare-windows-job.py` | Private Windows child of the preparation command | None | Launched over the controller's SSH pipe | Medium (native process lifetime and checkout) |
 | `ci.ps1` | Stable-release full CI across all 5 crates | None (explicit stable publication only) | Full execution (`powershell scripts/ci.ps1`) | Medium-High (Heavy Cargo build, RAM/Disk impact) |
 | `stage-directml.ps1` | Copies ort's matching `DirectML.dll` beside a crate's test executables; called by both gates | None | Called by `ci.ps1` and `git-gate-native.ps1` after the test build | Low (one file copy inside `target/`) |
 | `slint_mcp.py` | Client for the Slint MCP server of a `ui-mcp` build: windows, element tree, window and per-element screenshots, click, set value, scroll, key | `tools`, `windows`, `tree`, `shot*` | `click`, `set`, `scroll`, `key`, `call` (act on the running app) | Low (talks only to the local or forwarded MCP port) |
@@ -49,9 +51,10 @@ All scripts in `scripts/` are classified below by domain, inspection/execution m
 - **Inspection vs Execution:**
   - `powershell scripts/git-gate-native.ps1 manual -ListOnly` or `classify`: Inspects changed files and outputs the selected tier without triggering syntax checks or Cargo builds.
   - `commit` / `push` / `manual`: Runs `git diff --check`, validates changed PowerShell syntax, then executes the selected formatting/test gate.
+  - `prepare` requires a clean, reserved checkout and exact base and tip. It only compiles Slint inputs. Always run the ordinary gate on the final commit. See [Windows preparation](../docs/goal-build-during-edits.md).
 - **Maintenance Guidelines:**
   - The pre-push hook checks each advertised update against the checked-out commit. Deletions need no build. An update targeting another commit must be verified from its own checkout.
-  - Enforces `$env:CARGO_INCREMENTAL = '0'` and `$env:CARGO_BUILD_JOBS = '2'` to prevent disk bloat and OOM conditions during gate execution.
+  - Disables incremental compilation. The default is two build jobs. A worker can supply its own limit. The local Windows launcher uses six jobs for preparation and verification. Use a smaller limit on a reserved worker if older sources exhaust memory.
 
 #### `scripts/ci.ps1`
 - **Purpose:** Stable-publication full CI covering all five standalone crates (`slint-experiment`, `overlay-backend`, `suflyor-wsola`, `suflyor-tts`, `suflyor-teratts`). Do not run it for normal development or prereleases.

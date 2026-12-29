@@ -8,6 +8,14 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-239 Native test cannot resolve Get-FileHash   Severity: P2   Status: Candidate
+
+On 5ab5b82c the Windows backend job failed before Cargo. The DirectML
+replacement test launched Windows PowerShell from a PowerShell 7 job and
+could not resolve Get-FileHash. Use the Windows PowerShell system modules
+in the disposable test process. Keep the real staging script and its
+SHA-256 comparison under test.
+
 ### D-238 Archive controls can outlive the row under the pointer   Severity: P2   Status: Candidate
 
 In 29c03b6a the Omarchy list uses the result count as its model. A change

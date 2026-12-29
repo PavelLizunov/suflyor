@@ -5,7 +5,7 @@
 # Full CI (Clippy + all tests) is explicit for an owner-authorized stable release:
 #   powershell -File scripts/git-gate-native.ps1 push -Full
 param(
-    [ValidateSet('commit', 'push', 'manual', 'classify')]
+    [ValidateSet('commit', 'push', 'manual', 'classify', 'prepare')]
     [string]$Stage = 'commit',
     [string]$Base = 'origin/master',
     [switch]$Full,
@@ -41,12 +41,50 @@ function Invoke-Git([string[]]$Arguments) {
     return $result
 }
 
+# A single compile-only checkpoint in the worker's reserved checkout. Do
+# not select tests or approve a later revision based on this invocation.
+function Get-CheckoutState {
+    $logPath = Invoke-Git @('rev-parse', '--git-path', 'logs/HEAD')
+    if (Test-Path -LiteralPath $logPath -PathType Leaf) {
+        return (Invoke-Git @('hash-object', '--', $logPath))
+    }
+    $headPath = Invoke-Git @('rev-parse', '--git-path', 'HEAD')
+    return (Get-Item -LiteralPath $headPath -Force).LastWriteTimeUtc.Ticks
+}
+
+function Assert-Checkpoint {
+    if ($PushTip -cne (Invoke-Git @('rev-parse', 'HEAD')) -or
+        (Invoke-Git @('status', '--porcelain', '--untracked-files=normal')) -or
+        $checkpointState -cne (Get-CheckoutState)) {
+        throw 'Preparation needs a clean checkout of the exact checkpoint'
+    }
+}
+
+$preparing = $Stage -eq 'prepare'
+if ($preparing) {
+    if ($Full -or $Base -cnotmatch '^[0-9a-f]{40}$' -or $PushTip -cnotmatch '^[0-9a-f]{40}$') {
+        throw 'Use prepare with full -Base and -PushTip commit IDs, without -Full'
+    }
+    foreach ($key in 'GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE','GIT_CONFIG','GIT_COMMON_DIR','GIT_OBJECT_DIRECTORY','GIT_ALTERNATE_OBJECT_DIRECTORIES') {
+        if (Test-Path "Env:$key") { throw "Unset $key before preparing a worker checkout" }
+    }
+    $top = Get-Item -LiteralPath (Invoke-Git @('rev-parse', '--show-toplevel'))
+    if ($top.FullName -ne $root) { throw 'Expected the worker repository root' }
+    $checkpointState = Get-CheckoutState
+    Assert-Checkpoint
+    Invoke-Git @('merge-base', '--is-ancestor', $Base, $PushTip)
+    if ($env:CARGO_TARGET_DIR -or $env:CARGO_BUILD_TARGET_DIR -or
+        $env:CARGO_BUILD_BUILD_DIR -or $env:CARGO_BUILD_TARGET) {
+        throw 'Preparation only supports the native per-crate target directory'
+    }
+}
+
 $diffArguments = @()
 $includeUntracked = $false
 if ($Stage -eq 'commit') {
     $diffArguments = @('--cached')
 }
-elseif ($Stage -eq 'push') {
+elseif ($Stage -eq 'push' -or $preparing) {
     if ($PushTip) {
         if ($PushTip -cne (Invoke-Git @('rev-parse', 'HEAD'))) { throw 'Push tip is not checked out' }
         $diffArguments = @($Base, $PushTip)
@@ -118,6 +156,12 @@ if ($Full) {
     Write-Host "[gate:$Stage] full reason: explicit stable-release gate"
 }
 $changed | ForEach-Object { Write-Host "[gate:$Stage]   $_" }
+# The lockfile and path dependencies can change again before the final
+# edit. Avoid an extra large build. This never narrows the final gate.
+if ($preparing -and ($changed -match '^(slint-experiment/Cargo\.(toml|lock)$|overlay-backend/Cargo\.toml$|suflyor-wsola/|vendor/)')) {
+    Write-Host '[prepare] Dependency inputs changed. Skipping preparation. No tests ran.'
+    exit 0
+}
 if ($ListOnly -or $Stage -eq 'classify') { exit 0 }
 
 function Run([string]$Label, [scriptblock]$Command) {
@@ -147,10 +191,22 @@ function Check-PowerShellSyntax {
     }
 }
 
-Run 'git diff --check' {
-    & git.exe diff @diffArguments --check
+# Only precompile Slint. The other manifests have different feature sets,
+# independent native runtimes or no committed lockfile. In particular, do
+# not transfer Sherpa state or stage DirectML before the final build.
+if ($preparing) {
+    if ($tier -eq 'docs' -or 'slint-experiment' -notin $affectedCrates) {
+        Write-Host '[prepare] No Slint work. No tests ran.'
+        exit 0
+    }
+    $affectedCrates = @('slint-experiment')
 }
-Check-PowerShellSyntax
+else {
+    Run 'git diff --check' {
+        & git.exe diff @diffArguments --check
+    }
+    Check-PowerShellSyntax
+}
 
 if ($tier -eq 'docs') {
     Write-Host "[gate:$Stage] OK (docs-only; no Cargo work)" -ForegroundColor Green
@@ -178,8 +234,10 @@ if ($tier -eq 'full') {
 
 foreach ($crate in $affectedCrates) {
     $manifest = Join-Path $root "$crate\Cargo.toml"
-    Run "$crate fmt --check" {
-        & $cargo fmt --manifest-path $manifest --all -- --check
+    if (-not $preparing) {
+        Run "$crate fmt --check" {
+            & $cargo fmt --manifest-path $manifest --all -- --check
+        }
     }
 
     $crateFiles = @($changed | Where-Object { $_.StartsWith("$crate/", [StringComparison]::OrdinalIgnoreCase) })
@@ -190,6 +248,7 @@ foreach ($crate in $affectedCrates) {
         Run 'slint UI compile check' {
             & $cargo check --locked --manifest-path $manifest --bin overlay-host
         }
+        if ($preparing) { Assert-Checkpoint }
         # Build the selected tests together. Cargo must produce DirectML.dll
         # before staging it beside the binaries, then run the same selection.
         $testArgs = @('test', '--locked', '--manifest-path', $manifest)
@@ -210,6 +269,11 @@ foreach ($crate in $affectedCrates) {
         foreach ($guard in $guards) { $testArgs += @('--test', $guard) }
         Run 'slint selected tests build' {
             & $cargo @testArgs --no-run
+        }
+        if ($preparing) {
+            Assert-Checkpoint
+            Write-Host "[prepare] Compiled $PushTip. No tests ran. Run the final gate separately."
+            exit 0
         }
         Run 'slint stage DirectML' {
             & (Join-Path $PSScriptRoot 'stage-directml.ps1') -CrateDir (Join-Path $root $crate)
