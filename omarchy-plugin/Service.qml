@@ -150,6 +150,9 @@ Item {
     locale: root.shellLocale
     autoConnect: !root.userStopped || pendingStop.running
     onConnectedChanged: if (connected) root.startAttempts = 0
+    // An explicit refusal can beat the fallback timer. Recheck saved stop,
+    // connection and retry limits on the same path as the watchdog.
+    onConnectionFailed: if (root.lastStart === 0) Qt.callLater(root.ensureDaemon)
     onWindowClosed: function(winId) { root.clearTileScroll(winId) }
   }
 

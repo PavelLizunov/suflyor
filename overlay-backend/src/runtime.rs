@@ -36,9 +36,10 @@ pub use terms::{
     split_terms_line, streaming_answer_text, term_rows, TERM_DEFINITION_MAX_TOKENS,
 };
 pub use trigger_detect::{
-    build_auto_tile_prompts, build_fast_auto_tile_prompts, detect_trigger,
-    extract_question_candidate, looks_like_real_speech, select_conversation_lines,
-    strip_filler_prefix, Trigger, FAST_ANSWER_FORMAT, FAST_USER_HEAD,
+    build_auto_tile_prompts, build_fast_auto_tile_prompts,
+    build_fast_auto_tile_prompts_with_format, detect_trigger, extract_question_candidate,
+    looks_like_real_speech, select_conversation_lines, strip_filler_prefix, FastAnswerFormat,
+    Trigger, FAST_ANSWER_FORMAT, FAST_USER_HEAD,
 };
 
 /// Coach the user's recent microphone turns using the selected preparation

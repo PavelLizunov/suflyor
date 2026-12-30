@@ -20,14 +20,17 @@ fn pipeline() -> (
     mpsc::Receiver<stt::TranscriptEvent>,
 ) {
     let server = Server::http("127.0.0.1:0").unwrap();
-    let cfg = SttBackendCfg::Whisper {
+    let (send, audio) = mpsc::channel(64);
+    let events = stt::spawn(audio, whisper(&server), None, None, Default::default());
+    (server, send, events)
+}
+
+fn whisper(server: &Server) -> SttBackendCfg {
+    SttBackendCfg::Whisper {
         base_url: format!("http://{}/v1/", server.server_addr()),
         bearer: String::new(),
         model: "test-voice".into(),
-    };
-    let (send, audio) = mpsc::channel(64);
-    let events = stt::spawn(audio, cfg, None, None, Default::default());
-    (server, send, events)
+    }
 }
 
 fn push(tx: &mpsc::Sender<AudioChunk>, source: AudioSource, index: u64, level: i16) {
@@ -61,6 +64,56 @@ fn receive(server: &Server) -> (tiny_http::Request, Vec<i16>) {
         (16_000, 1, 16)
     );
     (req, wav.into_samples::<i16>().map(Result::unwrap).collect())
+}
+
+#[tokio::test]
+async fn a_local_http_url_never_gets_intermediate_audio_and_one_shot_adds_no_vad_tail() {
+    let server = Server::http("127.0.0.1:0").unwrap();
+    let cfg = whisper(&server);
+    let (send, audio) = mpsc::channel(64);
+    let (offered, mut drafts) = mpsc::unbounded_channel();
+    let mut events = stt::spawn_live(
+        audio,
+        whisper(&server),
+        None,
+        None,
+        Default::default(),
+        Some(std::sync::Arc::new(move |_| {
+            let _ = offered.send(());
+        })),
+    );
+    // 600 ms of silence split two voiced parts. Only the following 800 ms
+    // ends the question. The ad-hoc recording has no trailing silence at all.
+    let levels = [450, 450, 0, 0, 0, -680, -680, 0, 0, 0, 0];
+    let responder = tokio::task::spawn_blocking(move || {
+        for expected in [
+            levels
+                .into_iter()
+                .flat_map(|v| [v; BLOCK])
+                .collect::<Vec<_>>(),
+            vec![510; BLOCK],
+        ] {
+            let (req, pcm) = receive(&server);
+            assert!(pcm == expected, "unexpected partial or padded WAV");
+            req.respond(Response::from_string(r#"{"text":"Complete question"}"#))
+                .unwrap();
+        }
+        server
+    });
+    for (index, level) in levels.into_iter().enumerate() {
+        push(&send, AudioSource::System, index as u64, level);
+    }
+    drop(send);
+    let line = timeout(WAIT, events.recv()).await.unwrap().unwrap();
+    assert_eq!(line.text, "Complete question");
+    assert_eq!(line.speech_end_ts_ms, 1_400);
+    assert!(timeout(WAIT, events.recv()).await.unwrap().is_none());
+    assert!(drafts.try_recv().is_err());
+    let once = stt::transcribe_once(&cfg, &[510; BLOCK], None, None)
+        .await
+        .unwrap();
+    assert_eq!(once, line.text);
+    assert!(responder.await.unwrap().try_recv().unwrap().is_none());
 }
 
 #[tokio::test]

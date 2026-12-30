@@ -47,7 +47,7 @@ pub fn uses_fast_answer_format(messages: &[ChatMessage]) -> bool {
     messages.iter().any(|message| {
         message.role == "system"
             && matches!(&message.content, MessageContent::Text(text)
-                if text.contains(crate::runtime::FAST_ANSWER_FORMAT))
+                if crate::runtime::FastAnswerFormat::present_in(text))
     })
 }
 
@@ -58,7 +58,7 @@ pub fn apply_fast_answer_format(messages: &mut [ChatMessage]) {
         ..
     }) = messages.iter_mut().find(|message| message.role == "system")
     {
-        if !text.contains(crate::runtime::FAST_ANSWER_FORMAT) {
+        if !crate::runtime::FastAnswerFormat::present_in(text) {
             text.push_str("\n\n");
             text.push_str(crate::runtime::FAST_ANSWER_FORMAT);
         }
@@ -197,4 +197,33 @@ fn request_messages(
     });
 
     messages
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::{FastAnswerFormat, Trigger};
+
+    #[test]
+    fn a_concise_followup_keeps_only_one_format_directive() {
+        let (system, _) = crate::runtime::build_fast_auto_tile_prompts_with_format(
+            FastAnswerFormat::Concise,
+            &Trigger::Question(String::new()),
+            &[],
+            "",
+            "auto",
+            false,
+        );
+        let mut history = [ChatMessage {
+            role: "system".into(),
+            content: MessageContent::Text(system.clone()),
+        }];
+        assert!(uses_fast_answer_format(&history));
+        apply_fast_answer_format(&mut history);
+        assert!(matches!(&history[0].content, MessageContent::Text(s) if s == &system));
+        history[0].content = MessageContent::Text(FastAnswerFormat::clear(&system));
+        assert!(!uses_fast_answer_format(&history));
+        apply_fast_answer_format(&mut history);
+        assert!(uses_fast_answer_format(&history));
+    }
 }

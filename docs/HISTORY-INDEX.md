@@ -228,6 +228,12 @@ commit remains reachable through this closeout branch and its merge ancestry.
 |---|---|---|
 | docs/audit-2026-12-20-profile-dictation/ | dffb42302ca815ba58de98bf2e22183fdacb09d3 | RC review closeout |
 
+## Linux microphone startup (2026-12-29)
+
+| Path before removal | Revision that holds it | Removed in |
+|---|---|---|
+| docs/audit-2026-12-29-first-action/ | 975413265b09f025a809c6d76eed0d12d997233f | Linux first question, PR #420 |
+
 ## Audit 395 regression checks (2026-12-27)
 
 | Path before removal | Revision that holds it | Removed in |
@@ -237,3 +243,4 @@ commit remains reachable through this closeout branch and its merge ancestry.
 | docs/audit-2026-12-28-term-reading/ | db04e99a6ea10d4d162a1eaa07e832b570462ba6 | Lecture and archive checks |
 | docs/audit-2026-12-29-perf-all/ | 8b404ee35dfcdcc3ebd0a8c5efa83023ad870426 | Cross-platform performance checks |
 | docs/audit-2026-12-29-ui-04/ | bf6b8c89816a2db521f97e8b3c8bc24ba5f0c810 | UI 04 test conditions and minimum tile regression |
+| docs/audit-2026-12-29-live-answer/ | 6799f6e2ac4ef946f7060d669ece91e95e2b6e3e | Live answer latency experiments |

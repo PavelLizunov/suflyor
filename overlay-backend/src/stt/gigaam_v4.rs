@@ -35,6 +35,14 @@ impl Model {
     }
 
     pub(super) fn transcribe(&mut self, samples: &[f32]) -> Result<String> {
+        self.recognize(samples, None)
+    }
+
+    pub(super) fn recognize(
+        &mut self,
+        samples: &[f32],
+        options: Option<&ort::session::RunOptions>,
+    ) -> Result<String> {
         if samples.len() < 320 {
             return Ok(String::new());
         }
@@ -42,14 +50,22 @@ impl Model {
         let lengths = [samples.len() as i64];
         let waveforms = TensorRef::from_array_view(([1, samples.len()], samples))?;
         let waveform_lengths = TensorRef::from_array_view(([1], &lengths[..]))?;
-        let features = self.frontend.run(inputs! {
+        let audio = inputs! {
             "waveforms" => waveforms,
             "waveform_lengths" => waveform_lengths,
-        })?;
-        let output = self.recognizer.run(inputs! {
+        };
+        let features = match options {
+            Some(opts) => self.frontend.run_with_options(audio, opts)?,
+            None => self.frontend.run(audio)?,
+        };
+        let inputs = inputs! {
             "features" => features.get("features").context("missing GigaAM v4 features")?,
             "feature_lengths" => features.get("feature_lengths").context("missing GigaAM v4 feature lengths")?,
-        })?;
+        };
+        let output = match options {
+            Some(opts) => self.recognizer.run_with_options(inputs, opts)?,
+            None => self.recognizer.run(inputs)?,
+        };
         let mut values = output.values();
         let raw_logits = values.next().context("missing GigaAM v4 CTC logits")?;
         let raw_lengths = values.next().context("missing GigaAM v4 encoded length")?;

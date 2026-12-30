@@ -8,6 +8,12 @@ mod text_rules;
 
 pub use text_rules::TermNormalizer;
 
+/// The acoustic boundary may occur in an unfinished sentence. This is only a
+/// hint for the live buffer, with no classification or model invocation.
+pub(crate) fn speech_needs_continuation(text: &str) -> bool {
+    text_rules::unfinished(text)
+}
+
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;

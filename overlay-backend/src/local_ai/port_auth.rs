@@ -9,7 +9,9 @@ use anyhow::{bail, Result};
 enum PortUse {
     Sending(usize),
     Starting,
-    Managed(u32),
+    // An unavailable start token still blocks credentials, but can never
+    // authorize a private request. A PID alone can be recycled.
+    Managed { pid: u32, started: Option<u64> },
 }
 
 static PORTS: Mutex<BTreeMap<u16, PortUse>> = Mutex::new(BTreeMap::new());
@@ -31,7 +33,7 @@ pub(crate) fn loopback_port(base: &str) -> Option<u16> {
 fn ports(port: u16) -> MutexGuard<'static, BTreeMap<u16, PortUse>> {
     let lock = || PORTS.lock().unwrap_or_else(|p| p.into_inner());
     let map = lock();
-    let Some(&PortUse::Managed(pid)) = map.get(&port) else {
+    let Some(&PortUse::Managed { pid, .. }) = map.get(&port) else {
         return map;
     };
     // A crash can precede process cleanup. Don't hold the registry lock while
@@ -42,7 +44,9 @@ fn ports(port: u16) -> MutexGuard<'static, BTreeMap<u16, PortUse>> {
     #[cfg(not(windows))]
     let alive = super::pid_is_alive(pid);
     let mut map = lock();
-    if !alive && matches!(map.get(&port), Some(PortUse::Managed(current)) if *current == pid) {
+    if !alive
+        && matches!(map.get(&port), Some(PortUse::Managed { pid: current, .. }) if *current == pid)
+    {
         map.remove(&port);
     }
     map
@@ -62,7 +66,8 @@ impl Starting {
 
     fn started(mut self, pid: u32) {
         if let Some(port) = self.0.take() {
-            ports(port).insert(port, PortUse::Managed(pid));
+            let started = super::process_start_time_token(pid);
+            ports(port).insert(port, PortUse::Managed { pid, started });
         }
     }
 }
@@ -83,6 +88,44 @@ pub(super) fn spawn_server(cmd: &mut Command, port: u16) -> Result<Child> {
     let child = super::spawn_owned(cmd)?;
     reservation.started(child.id());
     Ok(child)
+}
+
+/// Only actual launches by this host can authorize private work. A profile,
+/// a successful health check or a stale on-disk PID file cannot grant it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LiveServer {
+    port: u16,
+    process: super::OwnedProcessRecord,
+}
+
+impl LiveServer {
+    fn recorded(port: u16) -> Option<Self> {
+        let map = PORTS.lock().ok()?;
+        let &PortUse::Managed {
+            pid,
+            started: Some(start_time),
+        } = map.get(&port)?
+        else {
+            return None;
+        };
+        Some(Self {
+            port,
+            process: super::OwnedProcessRecord { pid, start_time },
+        })
+    }
+
+    pub(crate) fn for_url(base: &str) -> Option<Self> {
+        Self::recorded(super::private_answer_port(base)?)
+    }
+
+    /// Recheck after connecting, before writing request bytes, and again
+    /// when the final consumer claims the response. No registry lock spans I/O.
+    pub(crate) fn current(self) -> bool {
+        let pid = self.process.pid;
+        super::pid_solely_owns_port(pid, self.port)
+            && super::process_start_time_token(pid) == Some(self.process.start_time)
+            && Self::recorded(self.port) == Some(self)
+    }
 }
 
 #[must_use]
@@ -115,7 +158,7 @@ pub(crate) fn credential<'a>(base: &str, value: &'a str) -> Credential<'a> {
                     *count += 1;
                     result.port = Some(port);
                 }
-                PortUse::Starting | PortUse::Managed(_) => result.value = "",
+                PortUse::Starting | PortUse::Managed { .. } => result.value = "",
             }
         }
     }
@@ -128,6 +171,30 @@ mod tests {
 
     use super::*;
     use crate::config::Config;
+
+    #[test]
+    fn listener_proof_is_bound_to_one_launch() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let base = format!("http://127.0.0.1:{port}/v1");
+        assert!(LiveServer::for_url(&base).is_none());
+        let pending = Starting::reserve(port).unwrap();
+        assert!(LiveServer::for_url(&base).is_none());
+        let pid = std::process::id();
+        pending.started(pid);
+        let server = LiveServer::for_url(&base).unwrap();
+        assert_eq!(server.process.pid, pid);
+        assert!(LiveServer::for_url(&format!("http://localhost:{port}/v1")).is_none());
+        assert!(LiveServer::for_url(&format!("http://127.0.0.1:{port}/v1?remote")).is_none());
+        PORTS
+            .lock()
+            .unwrap()
+            .insert(port, PortUse::Managed { pid, started: None });
+        assert!(LiveServer::for_url(&base).is_none());
+        assert!(!server.current());
+        assert!(credential(&base, "test").value.is_empty());
+        PORTS.lock().unwrap().remove(&port);
+    }
 
     #[test]
     fn loopback_equivalence_is_port_scoped_and_does_not_expand_ownership() {

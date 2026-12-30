@@ -633,8 +633,7 @@ fn prepare_turn(state: &super::ConvoState, turn: Turn) -> Option<NextTurn> {
 fn clear_fast_directive(history: &mut [ai::ChatMessage]) {
     for message in history.iter_mut().filter(|m| m.role == "system") {
         if let ai::MessageContent::Text(text) = &mut message.content {
-            *text = text
-                .replace(overlay_backend::runtime::FAST_ANSWER_FORMAT, "")
+            *text = overlay_backend::runtime::FastAnswerFormat::clear(text)
                 .replace(", последняя строка «Terms: …»", "");
         }
     }

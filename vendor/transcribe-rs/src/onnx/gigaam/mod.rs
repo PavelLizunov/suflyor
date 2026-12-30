@@ -1,5 +1,5 @@
 use ort::inputs;
-use ort::session::Session;
+use ort::session::{RunOptions, Session};
 use ort::value::TensorRef;
 use std::path::Path;
 
@@ -90,6 +90,16 @@ impl GigaAMModel {
     }
 
     fn infer(&mut self, samples: &[f32]) -> Result<TranscriptionResult, TranscribeError> {
+        self.transcribe_with_run_options(samples, None)
+    }
+
+    /// The caller can terminate a single speculative decode without resetting
+    /// the shared session or affecting a later run of the same model.
+    pub fn transcribe_with_run_options(
+        &mut self,
+        samples: &[f32],
+        options: Option<&RunOptions>,
+    ) -> Result<TranscriptionResult, TranscribeError> {
         if samples.len() < self.mel_config.n_fft {
             return Ok(TranscriptionResult {
                 text: String::new(),
@@ -120,7 +130,10 @@ impl GigaAMModel {
             "features" => t_features,
             "feature_lengths" => t_lengths,
         };
-        let outputs = self.session.run(inputs)?;
+        let outputs = match options {
+            Some(options) => self.session.run_with_options(inputs, options)?,
+            None => self.session.run(inputs)?,
+        };
 
         // 4. Extract log_probs [1, T', vocab_size]
         let log_probs = outputs[0].try_extract_array::<f32>()?;

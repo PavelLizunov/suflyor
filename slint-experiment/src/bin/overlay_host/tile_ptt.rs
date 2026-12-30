@@ -77,6 +77,7 @@ fn ptt_initial_copy(is_ru: bool) -> (&'static str, &'static str, &'static str, &
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fire_ptt_ask(
     recording: (PttSession, audio::AudioSource, Vec<i16>),
+    #[cfg(target_os = "linux")] mut boot: tokio::sync::watch::Receiver<bool>,
     bridge: &Arc<OverlayBarBridge>,
     events: &Arc<dyn RuntimeEvents>,
     cfg: &overlay_backend::config::SharedConfig,
@@ -153,6 +154,8 @@ pub(crate) fn fire_ptt_ask(
         tiles,
         weak_overlay,
     );
+    #[cfg(target_os = "linux")]
+    let boot_route;
     let (
         meeting_context,
         response_language,
@@ -164,6 +167,13 @@ pub(crate) fn fire_ptt_ask(
         keywords,
     ) = {
         let c = cfg.read();
+        #[cfg(target_os = "linux")]
+        {
+            // A closed channel means boot is over. External services, cloud
+            // requests and later holds never wait on maintenance or updates.
+            boot_route = (boot.has_changed().is_ok() && super::wants_llama(&c))
+                .then(|| (cfg.clone(), c.clone()));
+        }
         (
             c.meeting_context.clone(),
             c.response_language.clone(),
@@ -267,6 +277,53 @@ pub(crate) fn fire_ptt_ask(
             stream.mlx_failed();
             return;
         };
+        #[cfg(target_os = "linux")]
+        if let Some((current, before)) = boot_route {
+            // The tile task already belongs to this meeting and this hold.
+            // Closing the tile or changing session cancels the wait too.
+            let waiting = !*boot.borrow();
+            if waiting {
+                stream.update(move |t| {
+                    let label = if ui_is_ru {
+                        "AI · загрузка модели"
+                    } else {
+                        "AI · loading model"
+                    };
+                    t.set_source_label(label.into());
+                });
+            }
+            let ready = matches!(
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(180),
+                    boot.wait_for(|ready| *ready)
+                )
+                .await,
+                Ok(Ok(_))
+            );
+            let unchanged = {
+                let c = current.read();
+                super::wants_llama(&c)
+                    && super::same_model_selection(&c, &before)
+                    && c.ai_endpoint(false) == endpoint
+            };
+            if !ready || !unchanged {
+                stream.history = messages;
+                stream.preparation_failed(
+                    crate::tile_text::error_label(ui_is_ru),
+                    if ui_is_ru {
+                        "Выбранная модель недоступна. Проверьте настройки и повторите запрос."
+                    } else {
+                        "The selected model is unavailable. Check your settings and try again."
+                    },
+                );
+                return;
+            }
+            if waiting {
+                stream.update(move |t| {
+                    t.set_source_label(crate::tile_text::asking_label(ui_is_ru).into());
+                });
+            }
+        }
         stream
             .send(
                 endpoint,

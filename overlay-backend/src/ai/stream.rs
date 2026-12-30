@@ -12,6 +12,9 @@ use anyhow::{anyhow, Context, Result};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
+mod preview;
+pub use preview::{try_preview, PreparedLiveRequest};
+
 pub fn stream_chat(
     base_url: String,
     bearer: String,
@@ -314,6 +317,33 @@ pub(crate) async fn stream_inner(
     .await
 }
 
+fn plain_body(
+    endpoint: &AiEndpoint,
+    messages: &[ChatMessage],
+    max_tokens: u32,
+    mode: RequestMode,
+) -> Result<Value> {
+    let prompt_cache = PROMPT_CACHE.load(std::sync::atomic::Ordering::Relaxed)
+        && endpoint.protocol.supports_prompt_cache_control();
+
+    let mut body = provider::request_body(
+        endpoint.protocol,
+        &endpoint.model,
+        messages,
+        max_tokens,
+        true,
+        prompt_cache,
+    )?;
+    apply_reasoning_effort(&mut body, endpoint.protocol, &endpoint.base_url);
+    if endpoint.protocol == AiProtocol::OpenAiCompatible {
+        apply_prompt_cache(&mut body);
+        apply_local_policy(&mut body, endpoint, mode);
+        apply_managed_gemma_sampler(&mut body, &endpoint.base_url, &endpoint.model);
+    }
+
+    Ok(body)
+}
+
 /// One streamed request without tools.
 pub(crate) async fn stream_plain(
     mut endpoint: AiEndpoint,
@@ -331,9 +361,6 @@ pub(crate) async fn stream_plain(
         endpoint.base_url.trim_end_matches('/'),
         provider::endpoint_path(endpoint.protocol)?
     );
-    let prompt_cache = PROMPT_CACHE.load(std::sync::atomic::Ordering::Relaxed)
-        && endpoint.protocol.supports_prompt_cache_control();
-
     // Keep the local-server in-flight guard alive across the entire HTTP +
     // SSE stream lifetime, not just until response headers arrive.
     let _done = super::local_server::request_started(&endpoint.base_url, &messages);
@@ -341,19 +368,8 @@ pub(crate) async fn stream_plain(
 
     let mut resp = None;
     for attempt in 0..2 {
-        let mut body = provider::request_body(
-            endpoint.protocol,
-            &endpoint.model,
-            &messages,
-            max_tokens,
-            true,
-            prompt_cache,
-        )?;
-        apply_reasoning_effort(&mut body, endpoint.protocol, &endpoint.base_url);
+        let mut body = plain_body(&endpoint, &messages, max_tokens, mode)?;
         if endpoint.protocol == AiProtocol::OpenAiCompatible {
-            apply_prompt_cache(&mut body);
-            apply_local_policy(&mut body, &endpoint, mode);
-            apply_managed_gemma_sampler(&mut body, &endpoint.base_url, &endpoint.model);
             super::local_server::apply_server_hints(&mut body, &endpoint).await;
         }
 
@@ -403,10 +419,21 @@ pub(crate) async fn stream_plain(
         return Err(anyhow!("HTTP {status}"));
     }
 
-    let Some(mut resp) = resp else {
+    let Some(resp) = resp else {
         return Err(anyhow!("AI stream failed without response"));
     };
 
+    parse_response(resp, endpoint, tx, request_id, request_started_at, p100_gen).await
+}
+
+async fn parse_response(
+    mut resp: reqwest::Response,
+    endpoint: AiEndpoint,
+    tx: mpsc::Sender<AiEvent>,
+    request_id: u64,
+    request_started_at: std::time::Instant,
+    p100_gen: u64,
+) -> Result<()> {
     let mut byte_buf: Vec<u8> = Vec::with_capacity(8 * 1024);
     let mut streamed_response = String::new();
     let mut damaged = false;

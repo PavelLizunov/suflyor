@@ -77,10 +77,14 @@ Help and Settings > Hotkeys show the current binding.
 ## Hold-to-ask shortcuts
 
 Hold **Super+F9** to record a microphone question, or **Super+Shift+F9** to
-record system audio. Release the shortcut to transcribe and ask using the current
-providers. These use the existing bar push-to-talk callbacks and 30-second
-lost-release watchdog; they do not start a session or a model. Super is the
-Windows key. The shortcuts are listed in Settings > Hotkeys and Help (F1).
+record system audio. Wait for the recording indicator before speaking. It
+appears when the selected source delivers audio, including silence. Release
+to transcribe and ask. A press just after launch can start GigaAM preparation
+early. The first question can wait for the managed answer model to load.
+If you change the model or server while waiting, repeat the question.
+
+The shortcuts use the bar callbacks and the 30-second lost-release watchdog.
+They work outside a meeting. Super is the Windows key. The shortcuts are listed in Settings > Hotkeys and Help (F1).
 
 Hyprland bindings owned by another application are left alone. In particular,
 Omarchy's bare F9 dictation may keep that key, making Suflyor's bare F9 ask
