@@ -73,7 +73,7 @@ try {
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
     do {
         if ($app.HasExited) { throw "Installed app exited early ($($app.ExitCode))." }
-        $ready = (Test-Path -LiteralPath $log) -and (Select-String -LiteralPath $log -Pattern '[overlay-host] auto-enabling sys capture on startup' -SimpleMatch -Quiet)
+        $ready = (Test-Path -LiteralPath $log) -and (Select-String -LiteralPath $log -Pattern '[overlay-host] UI event loop ready' -SimpleMatch -Quiet)
         if (-not $ready) { Start-Sleep -Milliseconds 250 }
     } until ($ready -or [DateTime]::UtcNow -ge $deadline)
     if (-not $ready) { throw 'Installed app did not reach its UI event loop.' }
