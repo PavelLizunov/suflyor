@@ -137,7 +137,8 @@ component BarActions inherits Rectangle {
     vertical-stretch: 0;
     min-width: 0px;
     horizontal-stretch: 1;
-    private property <bool> paged: self.width < 1268px;
+    // Do not page through empty space after the last command.
+    private property <bool> paged: self.width < min(1268px, row.preferred-width);
     private property <length> gutter: self.paged ? 32px : 0px;
     private property <length> offset: 0px;
     private property <length> limit: max(0px, row.width - viewport.width);
@@ -145,6 +146,7 @@ component BarActions inherits Rectangle {
     changed width => { self.offset = 0px; }
 
     if root.paged : Chip {
+        x: 0px;
         width: 28px;
         y: (parent.height - self.height) / 2;
         height: 24px;
@@ -169,7 +171,7 @@ component BarActions inherits Rectangle {
         height: parent.height;
         clip: true;
         row := HorizontalLayout {
-            width: max(1268px, viewport.width);
+            width: root.paged ? self.preferred-width : viewport.width;
             x: min(root.offset, root.limit) - root.limit;
             height: viewport.height;
             padding: Metrics.border-focus;

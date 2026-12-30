@@ -63,6 +63,12 @@ fn narrow_bar_can_page_to_the_lock_chip() {
     let back = ElementHandle::find_by_accessible_label(&bar, "Back")
         .next()
         .expect("find page button");
+    let next = ElementHandle::find_by_accessible_label(&bar, "Next")
+        .next()
+        .expect("find next page button");
+    let left = back.absolute_position().x + back.size().width;
+    let right = next.absolute_position().x;
+    assert!(left <= 38.0 && right >= 512.0 - 38.0);
     let opened = Rc::new(Cell::new(false));
     let flag = opened.clone();
     bar.on_lock_menu_opened(move |_, _| flag.set(true));
@@ -70,7 +76,7 @@ fn narrow_bar_can_page_to_the_lock_chip() {
     for _ in 0..=4 {
         for chip in ElementHandle::find_by_accessible_label(&bar, "Lock mode") {
             let x = chip.absolute_position().x;
-            if x >= 38.0 && x + chip.size().width <= 512.0 - 38.0 {
+            if x >= left && x + chip.size().width <= right {
                 chip.invoke_accessible_default_action();
                 assert!(opened.get());
                 return;
