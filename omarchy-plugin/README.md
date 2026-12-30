@@ -72,7 +72,8 @@ a QML card.
 Press Super+Shift+F2 during a session to pause both audio sources and the
 timer. Press again to continue in the same session. This does nothing when
 idle. The timer button and right click on the widget still end the session.
-Help and Settings > Hotkeys show the current binding.
+Help opens with the current shortcuts at the top, including any custom bindings.
+Settings > Hotkeys lets you change them.
 
 ## Hold-to-ask shortcuts
 

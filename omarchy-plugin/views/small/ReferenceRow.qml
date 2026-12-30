@@ -12,16 +12,20 @@ Rectangle {
   property bool header: false
   property bool keyRow: false
   property bool brandMark: false
-  implicitHeight: Math.max(Commons.Style.space(header ? 28 : 42), cells.implicitHeight + Commons.Style.spacing.sm * 2)
+  readonly property real verticalInset: keyRow ? Commons.Style.space(2) : Commons.Style.spacing.sm
+  implicitHeight: Math.max(Commons.Style.space(keyRow ? 25 : header ? 28 : 42), cells.implicitHeight + verticalInset * 2)
   color: header ? Commons.Style.normalFill : "transparent"
   border.color: Commons.Style.normalBorderColor
   RowLayout {
     id: cells
     anchors.fill: parent
-    anchors.margins: Commons.Style.spacing.sm
+    anchors.leftMargin: Commons.Style.spacing.sm
+    anchors.rightMargin: Commons.Style.spacing.sm
+    anchors.topMargin: root.verticalInset
+    anchors.bottomMargin: root.verticalInset
     spacing: Commons.Style.spacing.lg
     Tile.Label {
-      Layout.preferredWidth: Commons.Style.space(124)
+      Layout.preferredWidth: Commons.Style.space(root.keyRow ? 156 : 124)
       Layout.minimumWidth: 0
       text: root.brandMark ? "" : root.glyph
       color: root.keyRow ? Commons.Color.accent : root.header ? Commons.Color.muted : Commons.Color.foreground

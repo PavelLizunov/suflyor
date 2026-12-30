@@ -50,10 +50,35 @@ Item {
       id: viewport
       anchors.fill: parent
       contentWidth: availableWidth
+      Connections {
+        target: root.win
+        function onVisibleChanged() {
+          const page = viewport.contentItem as Flickable
+          if (root.win.visible && page) page.contentY = page.originY
+        }
+      }
       Controls.ScrollBar.horizontal.policy: Controls.ScrollBar.AlwaysOff
       ColumnLayout {
         width: Math.max(0, viewport.availableWidth - Commons.Style.spacing.lg)
         spacing: Commons.Style.spacing.sm
+        Tile.Label { Layout.fillWidth: true; text: root.tr("Hotkeys"); color: Commons.Color.accent; font.bold: true }
+        ColumnLayout {
+          Layout.fillWidth: true
+          spacing: 0
+          Repeater {
+            model: root.labels
+            delegate: Small.ReferenceRow {
+              required property var modelData
+              Layout.fillWidth: true
+              keyRow: true
+              required property int index
+              glyph: modelData.replace(/\+/g, "+\u200b")
+              description: actions.label(index)
+            }
+          }
+        }
+        Tile.Label { Layout.fillWidth: true; text: root.tr("Super is the Windows key. Hold the shortcut to record, then release it to ask. If another application uses a shortcut, Suflyor leaves it unchanged; see Diagnostics.") }
+        Item { implicitHeight: Commons.Style.spacing.lg }
         // On Omarchy Suflyor lives in the bar: the widget replaces the floating bar,
         // so its grip and hide-to-tray rows of help.slint do not apply here.
         Tile.Label { Layout.fillWidth: true; text: root.tr("Suflyor in the Omarchy bar"); font.bold: true; color: Commons.Color.accent; }
@@ -95,21 +120,6 @@ Item {
             Layout.fillWidth: true
             glyph: modelData.glyph
             description: modelData.description
-          }
-        }
-        Item { implicitHeight: Commons.Style.spacing.lg }
-        Tile.Label { Layout.fillWidth: true; text: root.tr("Hotkeys"); color: Commons.Color.accent; font.bold: true }
-        Tile.Label { Layout.fillWidth: true; text: root.tr("Super is the Windows key. Hold the shortcut to record, then release it to ask. If another application uses a shortcut, Suflyor leaves it unchanged; see Diagnostics.") }
-        Small.ReferenceRow { Layout.fillWidth: true; header: true; glyph: root.tr("Key"); description: root.tr("Action") }
-        Repeater {
-          model: root.labels
-          delegate: Small.ReferenceRow {
-            required property var modelData
-            Layout.fillWidth: true
-            keyRow: true
-            required property int index
-            glyph: modelData.replace(/\+/g, "+\u200b")
-            description: actions.label(index)
           }
         }
         Item { implicitHeight: Commons.Style.spacing.lg }
