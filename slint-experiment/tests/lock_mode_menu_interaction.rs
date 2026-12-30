@@ -2,7 +2,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 use i_slint_backend_testing::ElementHandle;
-use slint::ComponentHandle;
+use slint::{ComponentHandle, LogicalSize};
 use slint_replay::ui;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -12,6 +12,8 @@ fn lock_chip_opens_visible_menu_and_unlocked_row_selects() {
     i_slint_backend_testing::init_no_event_loop();
 
     let bar = ui::OverlayBarWindow::new().expect("create bar");
+    // A clipped action row needs an actual viewport in the headless backend.
+    bar.window().set_size(LogicalSize::new(1280.0, 64.0));
     let menu = Rc::new(ui::LockModeMenuWindow::new().expect("create lock menu"));
     bar.set_lock_a11y("Lock mode".into());
     assert!(bar.get_lock_icon_unlocked());
@@ -50,4 +52,31 @@ fn lock_chip_opens_visible_menu_and_unlocked_row_selects() {
         !menu.window().is_visible(),
         "selection must dismiss the menu"
     );
+}
+
+#[test]
+fn narrow_bar_can_page_to_the_lock_chip() {
+    i_slint_backend_testing::init_no_event_loop();
+    let bar = ui::OverlayBarWindow::new().expect("create bar");
+    bar.window().set_size(LogicalSize::new(512.0, 64.0));
+    bar.set_lock_a11y("Lock mode".into());
+    let back = ElementHandle::find_by_accessible_label(&bar, "Back")
+        .next()
+        .expect("find page button");
+    let opened = Rc::new(Cell::new(false));
+    let flag = opened.clone();
+    bar.on_lock_menu_opened(move |_, _| flag.set(true));
+
+    for _ in 0..=4 {
+        for chip in ElementHandle::find_by_accessible_label(&bar, "Lock mode") {
+            let x = chip.absolute_position().x;
+            if x >= 38.0 && x + chip.size().width <= 512.0 - 38.0 {
+                chip.invoke_accessible_default_action();
+                assert!(opened.get());
+                return;
+            }
+        }
+        back.invoke_accessible_default_action();
+    }
+    panic!("lock chip is never fully visible between the page buttons");
 }
