@@ -6,15 +6,15 @@ real time and answers technical questions through an LLM, cloud or fully local,
 in small floating windows ("tiles") beside the meeting window.
 
 <!-- latest-release:start -->
-Latest published build: [v0.40.0](https://github.com/PavelLizunov/suflyor/releases/tag/v0.40.0).
+Latest published build: [v0.42.0](https://github.com/PavelLizunov/suflyor/releases/tag/v0.42.0).
 <!-- latest-release:end -->
 The link above tracks the latest stable release. For platform-specific
 downloads, see [Install](#install). The `master` branch may contain unreleased
 work.
 
 Windows 10/11 and Apple Silicon macOS 14.2+. Single user, no telemetry.
-Interface in English and Russian, switchable at runtime. Built in pure Rust and
-[Slint](https://slint.dev): no browser engine, no Node.
+Interface in English and Russian, switchable at runtime. Windows and Mac use Rust and
+[Slint](https://slint.dev). The Omarchy shell uses a QML plugin and a Rust host.
 
 ![Overlay bar, Glacier theme](docs/showcase/overlay-bar-glacier.png)
 
@@ -28,8 +28,8 @@ More screenshots: [docs/showcase/](docs/showcase/).
   managed llama.cpp with Gemma profiles (CUDA or CPU), or managed MLX on Apple
   Silicon.
 - **Speech-to-text.** Groq Whisper in the cloud, a local whisper.cpp server, or
-  in-process GigaAM. Version 0.41 adds v4 INT8 and INT4 for Russian and
-  English alongside v3 INT8 for Russian.
+  in-process GigaAM. GigaAM v4 INT8 and INT4 support Russian and
+  English. GigaAM v3 INT8 supports Russian.
 - **Overlay bar.** Always on top: session status, live transcript, microphone
   and system-audio toggles, timer.
 - **AI tiles.** Markdown answers with pin, maximize, copy and follow-up.
@@ -40,12 +40,14 @@ More screenshots: [docs/showcase/](docs/showcase/).
   Open **Questions** to inspect the original transcript or request an answer
   in a new tile or an existing text conversation.
 - **Meeting summary.** One click; long sessions are processed in chunks.
-- **Recording and archive (F7).** Microphone and system audio as separate WAV
-  files, full-text search over past sessions, a player with click-to-seek.
+- **Recording and archive (F7).** New sessions use separate Opus tracks
+  for the microphone and system audio. Search transcripts and jump to a
+  phrase in the player. Existing WAV recordings remain available.
 - **Personal memory.** Your terms and names are injected into answers.
   Candidates found in sessions wait for your review.
 - **Vision (F8).** Analyse, translate or read aloud a screen region.
-- **Read-aloud and speaker diarization** in a separate sidecar process.
+- **Read-aloud and speaker diarization.** Download a local voice or choose
+  a subscription voice if available. Online voices send the text to the service.
 - **Knowledge base (F4).** A built-in glossary, commands and patterns; no AI
   call.
 - **Stealth mode.** Asks Windows to exclude the overlay from screen capture.
@@ -57,12 +59,13 @@ More screenshots: [docs/showcase/](docs/showcase/).
 
 | Channel | Windows x64 | macOS (Apple Silicon) | Omarchy x86_64 (experimental) |
 |---|---|---|---|
-| [Latest stable](https://github.com/PavelLizunov/suflyor/releases/latest) | Installer | DMG from 0.41.0 | Archive |
-| [Preview v0.41.0-rc.5](https://github.com/PavelLizunov/suflyor/releases/tag/v0.41.0-rc.5) | Installer | DMG | Archive |
+| [Latest stable](https://github.com/PavelLizunov/suflyor/releases/latest) | Installer | DMG | Archive |
+| [Previews](https://github.com/PavelLizunov/suflyor/releases) | Installer | DMG | Archive |
 
-The [manual + answer fix](https://github.com/PavelLizunov/suflyor/issues/366)
-is included in 0.41. With Fast answers off, a manual tile requests up to
-4096 tokens and marks answers cut short by the provider's token limit.
+**[0.43.0-rc.2 preview notes](docs/release-notes-v0.43.0-rc.2.md)** cover the
+new recording indicator in Omarchy, how to try early local answers and how
+to go back to stable. Choose the same release tag for all devices and check
+each download against its `SHA256SUMS.txt`. Preview updates are manual.
 
 ### Local speech recognition
 
@@ -109,9 +112,8 @@ The current Omarchy shell, an AVX2 CPU and native audio/capture tools are needed
 Existing settings, models, recordings and bar placement are retained.
 
 The main panel offers quick tile timeouts and tenths-of-a-second countdowns.
-See [plugin behavior and capture limitations](omarchy-plugin/README.md) and
-[0.39.0 release notes](docs/release-notes-v0.39.0.md). Linux remains an
-experimental product target, not a claim of Windows-equivalent capture privacy.
+See [plugin behavior and capture limitations](omarchy-plugin/README.md) for
+details. Check screen-sharing behavior with your own meeting software.
 
 ### Local AI (optional)
 
@@ -153,13 +155,15 @@ Windows setup script, see [scripts/README.md](scripts/README.md).
 | **Shift+Alt+2** | Read an OCR region aloud |
 | **Shift+Alt+3** | Pause or resume read-aloud |
 
-All of them are listed in **Settings, Hotkeys**.
+These are the default shortcuts. Open **Settings → Hotkeys** to check
+availability, change a binding or restore the defaults.
 
 ## Privacy
 
-- **No telemetry.** Nothing is collected or reported.
-- **Local-first option.** With local AI and local speech recognition, audio,
-  transcripts and prompts stay on your machine.
+- **No usage telemetry.** Downloads and update checks use the network.
+- **Local processing.** Select local speech recognition and local AI. Check
+  the routes for screenshots, read-aloud, web tools and cloud escalation
+  separately before using sensitive material.
 - **Secrets stay local.** API keys are stored in `config.json` and sent only to
   the services you configure.
 - **Updates are verified** against GitHub release metadata. The installer is

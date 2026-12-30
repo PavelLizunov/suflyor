@@ -2,10 +2,10 @@
 
 **Audience:** developer forking or auditing the codebase.
 
-**Stack:** pure **Rust + Slint** (the original Tauri 2 + React 19 + WebView2
-surface was removed in the historical Phase 7 cut, 2026-05-28 — see
-`docs/PHASE-7-CUT-PLAN.md`). No browser engine, no Node, no TypeScript. Five
-standalone Rust crates plus one native Swift/Metal sidecar package:
+**Stack:** Rust with Slint on Windows and macOS. On Omarchy, a QML
+plugin in the shell communicates with the Rust host through a local socket.
+See the [plugin guide](../omarchy-plugin/README.md). The project uses five
+standalone Rust crates and a Swift/Metal sidecar package:
 
 - **`slint-experiment/`** — the `overlay-host` binary. Declarative UI in
   `ui/*.slint` (compiled into the binary at build time via `build.rs` +
@@ -28,13 +28,21 @@ standalone Rust crates plus one native Swift/Metal sidecar package:
 
 ## Data flow
 
+The optional [early-answer path](goal-live-answer.md) runs alongside this
+pipeline. `stt/overlap.rs` handles tentative recognition, `slint_session/draft.rs`
+tracks session and question state, and `ai/stream/preview.rs` isolates local
+inference. Only the final transcript consumer can adopt a matching draft.
+The normal speech boundary still controls transcript publication.
+
+
 ```
-System audio capture (WASAPI loopback on Windows / Core Audio Tap on macOS) + mic
-  (overlay-backend/src/audio.rs + audio_macos.rs)
+System audio capture (WASAPI / Core Audio Tap / PipeWire via PulseAudio) + mic
+  (overlay-backend/src/audio.rs + audio_macos.rs + audio_linux.rs)
         │  tokio::mpsc — audio chunks @ 16 kHz mono i16
         ▼
 STT (overlay-backend/src/stt.rs) — backend chosen by config `stt_provider`:
   · Cloud   → Groq /openai/v1/audio/transcriptions (Whisper)
+  · Subscription → configured speech service
   · Whisper → local whisper.cpp server (OpenAI-compatible endpoint)
   · GigaAM  → local, in-process (transcribe-rs / ort), CPU / DirectML / Core ML
   + noise gate, retry on 5xx/429, artefact/repetition post-filter

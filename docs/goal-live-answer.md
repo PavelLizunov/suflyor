@@ -1,18 +1,37 @@
-# Первый полезный ответ после вопроса
+# Time to the first useful answer
 
-Исходная версия `d01f3e51bf5b5b6fed9cd3589b393dcc0641018f`. Цель — сократить время от последнего звука собеседника до первого видимого совета, с которого можно начать правильный ответ. Не менять выбор карточек, модель, её маршрутизацию, запуск приложения и данные владельца. Пробная сборка остаётся локальной.
+The original experiment used d01f3e51bf5b5b6fed9cd3589b393dcc0641018f.
+The 0.43.0-rc.2 preview keeps the experimental path opt-in. See the
+[release notes](release-notes-v0.43.0-rc.2.md) for eligibility and rollback.
+Keep existing tile selection, routing, models, startup and profile data intact.
 
-## Как сравнивать
+## Measurement
 
-* На одних и тех же записях с сохранёнными паузами воспроизвести обычную сессию, включая захват, разделение на реплики, распознавание, детектор, контекст, модель и кадр с ответом. Сначала различить «можно» и «нельзя» на общей записи начала. Полезность оценивать по смыслу видимых слов. Засекать первую осмысленную часть совета без заголовка, повтора вопроса, вводных слов или незаконченного отрицания. Ошибки и отсутствие фразы считать отдельно.
-* Сохранить границы кадра, образцы самой речи и след работы. Отметку `speech_end_ts_ms` конца звукового блока, статистику модели и `SUFLYOR_QA_TRANSCRIPT` использовать для проверки отдельных этапов. Отсчёт полного пути привязать к звуку. Отдельно проверить вопрос сразу следом, перебивание, смену языка, поправку числа, паузы, отказ, запоздалый ответ, остановку и новую сессию.
-* Сопоставить исходный режим, подготовку без предположений об окончании реплики и изолированный местный черновик по устойчивой части вопроса. Не уменьшать защитную паузу. Отклонять черновик до любого видимого события, записи в память, историю, кэш и озвучки, если не подтвердились исходные данные. Не использовать облако и платные запросы для подготовки. Если безопасно опередить итоговую работу нельзя, сохранить обычное поведение.
-* На отложенных записях измерить типичную и худшую задержку, содержание первых фраз, ошибки, число обращений, процессор и видеопамять, в том числе без ускорителя. Проверить, не мешает ли подготовка распознаванию. Сохранить в пробном варианте только подтверждённое ускорение, предусмотреть быстрый откат. Сопоставить независимые выводы Астры и Neon с результатами проверок.
-* Применимость подготовки определять по возможностям распознавания, подтверждённому местному запуску и поддержке потока ответа. Не привязывать её к названию модели, файлу весов или одному серверу. Сравнить разные модели на тех же записях с одним правилом допуска.
-* На общей машине разделять тяжёлые задачи блокировкой `$HOME/.cache/t3-heavy-20261229.lock`, на других стендах соблюдать очередь. Сохранять результаты по мере работы. Проверить затронутые модули и сессию на точной ревизии.
+- Replay identical recordings with their pauses through capture, segmentation,
+  recognition, detection, context, inference and display. Use pairs whose final
+  condition changes the answer. Count from the last sound to the first useful
+  phrase in a rendered frame. Exclude headings, repeated questions, filler and
+  unfinished negations. Count wrong or missing answers separately.
+- Keep timestamps for audio and frames. Use speech_end_ts_ms, model statistics
+  and SUFLYOR_QA_TRANSCRIPT to isolate stages. Check follow-ups, interruptions,
+  language switches, numerical corrections, pauses, withdrawals, late results,
+  stop and session replacement.
+- Compare normal processing, preparation without a prediction, and private
+  local preparation during a pause. Preserve the 800 ms silence gate and
+  forced segment boundaries. Reject unconfirmed work before output, history,
+  memory, caching or speech. Never use paid or cloud services for drafts.
+- For held-out recordings, report typical and worst delays, first-phrase
+  accuracy, errors, request count, CPU and GPU memory, including CPU-only
+  runs. Check whether preparation slows recognition or the next question.
+  Keep an immediate way to disable it. Compare independent review findings
+  with the measurements before extending the default behavior.
+- Base eligibility on recognizer capabilities, verified local ownership and
+  streaming support. Compare multiple models under the same conditions.
+  Serialize shared machine workloads with the existing heavy-job lock,
+  save intermediate results and verify the exact candidate.
 
-## Что уже есть
+## Approach
 
-Общий буфер живой сессии накапливает 800 мс тишины для системного звука и микрофона до вызова GigaAM, Whisper, Groq либо подписки. Возможен и принудительный срез на 10 с. Разовый вызов и воспроизведение текста идут в обход этого буфера. Быстрый режим уже прогревает начало запроса локальной модели. Нужны замеры того, что дополнительно можно перекрыть с тишиной без изменения смысла и задержки следующей реплики.
-
-Verdict: Extend — stt::spawn, Slint, PipeWire, llama.cpp — сохраняем рабочий тракт и кеширование общего начала. Для независимого измерения пригодны изолированные аудиоустройства и кадры композитора. Одних событий потока текста недостаточно.
+Reuse the session audio buffer, local recognizer, Slint host and existing
+prompt warm-up. Keep one-shot transcription and read-aloud independent.
+Use isolated audio devices and compositor frames for end-to-end timing.

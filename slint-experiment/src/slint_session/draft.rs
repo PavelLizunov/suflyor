@@ -74,8 +74,8 @@ pub(super) fn withdrawn(text: &str) -> bool {
 
 fn replaces_question(lower: &str) -> bool {
     // At a capture boundary GigaAM can lose a consonant or repeat
-    // sounds in "стоп". Only accept observed spellings in this command.
-    // Fuzzy matching would also cancel e.g. "стол" or "сто".
+    // sounds in the Russian word for "stop". Only accept observed spellings in this command.
+    // Fuzzy matching could also cancel the Russian words for table or a hundred.
     let uncertain = |word: &str| matches!(word, "топ" | "ттоп" | "стооп" | "ттооп" | "соп");
     // Only the stop command may lose its comma. Keep "no new question"
     // and similar statements distinct from "no, new question".
@@ -131,7 +131,7 @@ fn corrects_previous(text: &str) -> bool {
         return true;
     }
     // A pause may put the corrected value on a separate line. Require the
-    // whole cue and its replacement to distinguish "Ой, точнее можно?".
+    // whole cue and its replacement to distinguish a request for precision.
     if lower
         .strip_prefix("ой, точнее,")
         .or_else(|| lower.strip_prefix("ой точнее,"))

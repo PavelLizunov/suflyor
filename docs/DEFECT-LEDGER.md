@@ -54,10 +54,10 @@ The same Russian overflow and unaffected English layout were reproduced on 49e20
 
 ## Entries
 
-### D-247 A separate "ой, точнее" correction leaves the previous answer active   Severity: P2   Status: Candidate
+### D-247 A separate spoken correction leaves the previous answer active   Severity: P2   Status: Candidate
 
 On f08d51d7 an isolated test of the actual correction predicate returned
-false for "Ой, точнее, в семи минутах." when received as a new transcript
+false for the Russian equivalent of "Actually, seven minutes away." when received as a new transcript
 line. Revoke the pending system answer on that explicit cue with a
 replacement. A request for precision and quoted examples must survive.
 This concerns cancellation only. Reconstructing a complete question from
@@ -83,8 +83,8 @@ two transcripts cannot detect a word omitted by both recognitions.
 
 ### D-244 A clipped stop word leaves a replaced question active   Severity: P2   Status: Candidate
 
-The same audio (“Стоп, другой вопрос. Какая столица Италии?”) produced
-“Стоп, другой вопрос” on 8220efdd but “Топ, другой вопрос” on 5547ec63.
+The same Russian recording of “Stop, another question. What is the capital
+of Italy?” preserved “stop” on 8220efdd but lost its first sound on 5547ec63.
 With the initial model calculation delayed 6.6 s, both questions had been
 transcribed when the old “300 seconds” reached the screen on 5547ec63.
 Recognize the clipped word only in an initial replacement command followed
@@ -94,9 +94,9 @@ queued frame must expire together, while the replacement remains valid.
 The first fix (99eaba16) missed three of 21 acoustic alignments of that same
 utterance. GigaAM doubled a consonant twice and a vowel once. Both control
 utterances were identical across all 21 alignments.
-At half-millisecond spacing the same recording also produced "Соп" and
-"Ттооп". Restrict the observed spellings to the full command and an explicit
-question. A general edit-distance check could also accept "сто" and "стол".
+At half-millisecond spacing the same recording also produced the variants
+“sop” and “ttoop”. Restrict the observed spellings to the full command and an explicit
+question. A general edit-distance check could also accept the Russian words for a hundred or a table.
 
 ### D-243 A delayed local answer surfaces after a spoken retraction   Severity: P2   Status: Candidate
 

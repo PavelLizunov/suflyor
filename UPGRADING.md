@@ -1,8 +1,11 @@
 # Upgrading
 
-Suflyor has no migration tool and needs none: `config.json` is forward
-compatible. A field added by a newer version takes its default value on the
-next launch, and a field an older version does not know is ignored.
+Use the [stable release](https://github.com/PavelLizunov/suflyor/releases/latest)
+for normal updates. To test a preview, choose the matching package on its
+[release page](https://github.com/PavelLizunov/suflyor/releases) and install
+it manually. End the current meeting and quit Suflyor first. Keep a copy
+of the data directory and any recordings stored elsewhere before changing
+channels.
 
 ## Where your data lives
 
@@ -10,6 +13,7 @@ next launch, and a field an older version does not know is ignored.
 |---|---|
 | Windows | `%APPDATA%\suflyor\` |
 | macOS | `~/Library/Application Support/suflyor/` |
+| Omarchy | `$XDG_CONFIG_HOME/suflyor/` (usually `~/.config/suflyor/`) |
 
 It holds `config.json`, `sessions/`, `recordings/`, `catalog.sqlite` and
 `overlay-host.log`. Installing and updating leave this directory untouched. The
@@ -36,8 +40,7 @@ with a DMG, then replace the app in Applications. See
 [docs/macos-install.md](docs/macos-install.md).
 
 **Omarchy.** Use the archive listed under [Install](README.md#install), extract
-it and rerun `./install.sh`. A Windows or macOS prerelease does not necessarily
-have a matching Omarchy archive.
+it and rerun `./install.sh`. The installer retains your bar placement.
 
 ## Before you update
 
@@ -47,7 +50,13 @@ settings..." restores it.
 
 ## Going back to an older version
 
-If you use GigaAM v4, select **GigaAM v3 INT8** in **Settings → STT**
+For 0.43.0-rc.2, remove `SUFLYOR_LIVE_OVERLAP` from the launch environment
+and restart to disable early answers. To return to [0.42.0](https://github.com/PavelLizunov/suflyor/releases/tag/v0.42.0),
+use its installer, DMG or plugin archive as described above. Both versions
+support GigaAM v4 and Opus recordings. Earlier builds can lack playback for
+new recordings. Keep the originals.
+
+If returning to a release before 0.41 with GigaAM v4, select **GigaAM v3 INT8** in **Settings → STT**
 before returning to an older build. Choose **Use this model** or
 **Download / Resume** and wait until v3 is selected. Older builds cannot
 load the v4 package.
