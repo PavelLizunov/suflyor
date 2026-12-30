@@ -41,6 +41,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod draft;
+
 const SESSION_SYSTEM_COLLECTOR_MAX_SAMPLES: usize = audio::TARGET_SAMPLE_RATE as usize * 30;
 const AUTO_TILE_MAX_TOKENS: u32 = 4096;
 const AUTO_TILE_MAX_TOKENS_MLX: u32 = 384;
@@ -65,7 +67,8 @@ fn prime_live_prompt(cfg: &SharedConfig) {
             return;
         }
         let endpoint = c.ai_endpoint(false);
-        let (system, _) = backend_runtime::build_fast_auto_tile_prompts(
+        let (system, _) = backend_runtime::build_fast_auto_tile_prompts_with_format(
+            draft::format(&c),
             &backend_runtime::Trigger::Question(String::new()),
             &[],
             "",
@@ -112,6 +115,58 @@ struct AutoTileAsk {
     messages: Vec<ai::ChatMessage>,
     max_tokens: u32,
     no_think: bool,
+    prepared: Option<tokio::sync::mpsc::Receiver<ai::AiEvent>>,
+    turn: Option<draft::Turn>,
+}
+
+const NEXT_QUESTION: &str = "next_question";
+
+/// A slower local model can spend several seconds on extra bullets while
+/// another confirmed question is waiting. Finish only on a complete line.
+/// Never snip a sentence, a code example or previously displayed words.
+fn answer_boundary(answer: &str, delta: &str) -> Option<usize> {
+    let (end, _) = delta.split_once('\n')?;
+    let len = answer.strip_suffix(delta)?.len() + end.len();
+    let prefix = answer.get(..len)?.trim_end();
+    let line = prefix
+        .lines()
+        .last()?
+        .trim_end_matches(['*', '_', '”', '»']);
+    (!prefix.contains("```")
+        && line.ends_with(['.', '!'])
+        && !line.ends_with("...")
+        && line.chars().any(char::is_alphanumeric))
+    .then_some(len)
+}
+
+/// A queued local request must not cover an earlier answer with an empty
+/// window. Keep the existing event sequence once there is text to show.
+#[derive(Default)]
+struct StreamTile<'a> {
+    label: Option<String>,
+    pending: Option<&'a (dyn Fn() -> Option<String> + Sync)>,
+}
+
+impl StreamTile<'_> {
+    fn open(&mut self) {
+        if let Some(spawn) = self.pending.take() {
+            self.label = spawn();
+        }
+    }
+
+    fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+
+    fn reveal(&mut self, answer: &str) {
+        if self.pending.is_some()
+            && backend_runtime::streaming_answer_text(answer)
+                .chars()
+                .any(char::is_alphanumeric)
+        {
+            self.open();
+        }
+    }
 }
 
 /// Stream an auto-tile answer, pushing the text so far into the tile `label`.
@@ -120,20 +175,25 @@ struct AutoTileAsk {
 /// replaced; a stopped or restarted session ends the stream early.
 async fn stream_auto_tile_answer(
     endpoint: &ai::AiEndpoint,
-    ask: &AutoTileAsk,
+    mut ask: AutoTileAsk,
     events: &Arc<dyn RuntimeEvents>,
-    label: Option<&str>,
+    tile: &mut StreamTile<'_>,
     rt: &SharedSlintRuntime,
     session_gen: u64,
 ) -> Result<(String, String)> {
     let mut attempt = 1;
     loop {
         if !lock(rt).accepts_request(session_gen)
-            || label.is_some_and(|label| !events.tile_request_open(label))
+            || tile
+                .label()
+                .is_some_and(|label| !events.tile_request_open(label))
         {
             return Ok((String::new(), "cancelled".into()));
         }
-        let rx = if ai::tools::web_enabled() {
+        let from_preview = ask.prepared.is_some();
+        let rx = if let Some(rx) = ask.prepared.take() {
+            rx
+        } else if ai::tools::web_enabled() {
             ai::stream_live_chat_endpoint(
                 endpoint.clone(),
                 ask.messages.clone(),
@@ -151,18 +211,36 @@ async fn stream_auto_tile_answer(
         let mut answer = String::new();
         let mut frames = backend_runtime::StreamFrames::new(rx, AUTO_TILE_STREAM_PUSH);
         let outcome = loop {
-            if label.is_some_and(|label| !events.tile_request_open(label)) {
+            if tile
+                .label()
+                .is_some_and(|label| !events.tile_request_open(label))
+            {
                 return Ok((String::new(), "cancelled".into()));
             }
             // Wake up now and then so a stopped session closes the tile even
             // while the request still waits for its first token.
-            let next = match tokio::time::timeout(AUTO_TILE_STREAM_PUSH * 5, frames.recv()).await {
+            let received = tokio::time::timeout(AUTO_TILE_STREAM_PUSH * 5, frames.recv()).await;
+            // Stop can race with a word, a redraw or even the final buffered
+            // event. Never hand stale text back to the caller in any of them.
+            let yield_after_line = {
+                let state = lock(rt);
+                if !state.accepts_request(session_gen) {
+                    return Ok((String::new(), "cancelled".into()));
+                }
+                if draft::retracted(ask.turn.as_ref()) {
+                    return Ok((String::new(), "cancelled".into()));
+                }
+                ask.turn
+                    .as_ref()
+                    .is_some_and(|turn| turn.has_changed().unwrap_or_default())
+            };
+            let next = match received {
                 Ok(Some(backend_runtime::StreamUpdate::Event(event))) => Some(event),
                 Ok(Some(backend_runtime::StreamUpdate::Repaint)) => {
-                    if !lock(rt).accepts_request(session_gen) {
-                        break Ok("cancelled".to_string());
-                    }
-                    if let Some(label) = label.filter(|label| events.tile_request_open(label)) {
+                    tile.reveal(&answer);
+                    if let Some(label) =
+                        tile.label().filter(|label| events.tile_request_open(label))
+                    {
                         events.emit(
                             AUTO_TILE_STREAM_CHANNEL,
                             serde_json::json!({ "label": label, "text": answer }),
@@ -171,20 +249,20 @@ async fn stream_auto_tile_answer(
                     continue;
                 }
                 Ok(None) => None,
-                Err(_) if !lock(rt).accepts_request(session_gen) => {
-                    break Ok("cancelled".to_string());
-                }
                 Err(_) => continue,
             };
             match next {
                 Some(ai::AiEvent::Delta { text }) => {
                     answer.push_str(&text);
-                    if !lock(rt).accepts_request(session_gen) {
-                        break Ok("cancelled".to_string());
+                    if yield_after_line {
+                        if let Some(len) = answer_boundary(&answer, &text) {
+                            answer.truncate(len);
+                            return Ok((answer, NEXT_QUESTION.into()));
+                        }
                     }
                 }
                 Some(ai::AiEvent::Tool { name, detail }) => {
-                    if let Some(label) = label {
+                    if let Some(label) = tile.label() {
                         events.emit(
                             AUTO_TILE_STREAM_CHANNEL,
                             serde_json::json!({ "label": label, "text": answer, "tool": name, "detail": detail }),
@@ -212,6 +290,11 @@ async fn stream_auto_tile_answer(
                 None => break Err("AI stream ended without an answer".to_string()),
             }
         };
+        // A revoked/failed local preparation isn't a real provider attempt.
+        // Fall through immediately without consuming a retry or its backoff.
+        if from_preview && answer.is_empty() {
+            continue;
+        }
         match outcome {
             Ok(reason) => return Ok((answer, reason)),
             Err(message) => {
@@ -219,7 +302,9 @@ async fn stream_auto_tile_answer(
                     && attempt < AUTO_TILE_AI_ATTEMPTS
                     && !ai::is_permanent_ai_error(&message)
                     && lock(rt).accepts_request(session_gen)
-                    && label.is_none_or(|label| events.tile_request_open(label));
+                    && tile
+                        .label()
+                        .is_none_or(|label| events.tile_request_open(label));
                 if !retry {
                     return Err(anyhow::anyhow!(message));
                 }
@@ -757,12 +842,15 @@ fn start_session_inner(
             let stt_audio_rx = forward_audio_chunks(audio_rx, rt.clone(), recorder);
 
             // ===== 5. Spawn STT pipeline =====
-            let stt_rx = stt::spawn(
+            let offer = (stt::overlap::enabled() && draft::allowed(&cfg.read()))
+                .then(|| draft::make_offer(&rt, &cfg));
+            let stt_rx = stt::spawn_live(
                 stt_audio_rx,
                 stt_backend,
                 language,
                 whisper_prompt,
                 health.clone(),
+                offer,
             );
             lock(&rt).capture = Some(capture_handle);
             stt_rx
@@ -1020,6 +1108,9 @@ fn forward_audio_chunks(
                 // A probe or push-to-talk hold is separate from continuous recognition.
                 collect_system_audio(&mut state, &chunk);
                 if !state.accepts_audio(chunk.source) {
+                    if chunk.source == AudioSource::System {
+                        state.pending_preview = None;
+                    }
                     continue;
                 }
                 if let Some(recorder) = recorder.as_ref() {
@@ -1099,30 +1190,35 @@ async fn transcript_forwarder(
                 if automatic {
                     for text in result.ready {
                         tokio::spawn(maybe_spawn_auto_tile(events.clone(), cfg.clone(), rt.clone(),
-                            journal.clone(), AutoInput { text, source, epoch: Some(result.epoch) }, session_gen));
+                            journal.clone(), AutoInput { text, source, epoch: Some(result.epoch), proposal: None, revision: None }, session_gen));
                     }
                 }
                 continue;
             }
         };
+        let segment_id = ev.segment_id;
         let line = TranscriptLine {
             source: ev.source,
             text: ev.text.clone(),
             timestamp_ms: ev.timestamp_ms,
         };
-        let legacy_detect = {
+        let (legacy_detect, proposal, revision) = {
             let c = cfg.read();
+            let local_trial = line.source == AudioSource::System
+                && draft::format(&c) == backend_runtime::FastAnswerFormat::Concise;
             let mut s = lock(&rt);
             if s.session_gen != session_gen {
                 break;
             }
+            let proposal = draft::take(&mut s, line.source, segment_id);
             if !s.accepts_audio(line.source) {
                 continue;
             }
+            draft::revise_pending(&mut s, &line);
             let detect = detector_allows(line.source, c.detector_skip_mic);
             s.update_semantic_mic_gate(c.detector_skip_mic);
             push_transcript_line(&mut s, line.clone());
-            if let Some(queue) = &s.semantic_session {
+            let legacy = if let Some(queue) = &s.semantic_session {
                 queue.submit(ev, detect);
                 false
             } else if let Some(auto) = &s.auto_semantic {
@@ -1141,7 +1237,9 @@ async fn transcript_forwarder(
                 }
             } else {
                 detect
-            }
+            };
+            let revision = (legacy && local_trial).then(|| draft::revision(&mut s));
+            (legacy, proposal, revision)
         };
         // v0.22.0 — drive the background session-namer: first-shot once enough
         // transcript lands, then throttled re-gen as the topic grows (local-only;
@@ -1231,6 +1329,8 @@ async fn transcript_forwarder(
                     text: line.text,
                     source: line.source,
                     epoch: None,
+                    proposal,
+                    revision,
                 },
                 session_gen,
             ));
@@ -1362,7 +1462,35 @@ fn live_result_allowed(s: &SlintRuntime, generation: u64, source: AudioSource, e
             .is_some_and(|session| session.is_current(epoch))
 }
 
+fn recent_for_auto(history: &std::collections::VecDeque<TranscriptLine>) -> Vec<String> {
+    backend_runtime::select_conversation_lines(history, 8)
+        .into_iter()
+        .map(|line| {
+            let source = match line.source {
+                AudioSource::System => "СОБЕСЕДНИК",
+                AudioSource::Mic => "ПОЛЬЗОВАТЕЛЬ",
+            };
+            format!("[{source}] {}", line.text)
+        })
+        .collect()
+}
+
+fn auto_messages(system_prompt: String, prompt: String) -> Vec<ai::ChatMessage> {
+    vec![
+        ai::ChatMessage {
+            role: "system".into(),
+            content: ai::MessageContent::Text(system_prompt),
+        },
+        ai::ChatMessage {
+            role: "user".into(),
+            content: ai::MessageContent::Text(prompt),
+        },
+    ]
+}
+
 struct AutoInput {
+    proposal: Option<ai::PreparedLiveRequest>,
+    revision: Option<draft::Turn>,
     text: String,
     source: AudioSource,
     // Some only for a ready, already classified question.
@@ -1377,7 +1505,15 @@ enum Admission {
 }
 
 fn admit_question(state: &mut SlintRuntime, key: &str, now: Instant, cap: usize) -> Admission {
-    let recent = &mut state.recent_questions;
+    admit_in_window(&mut state.recent_questions, key, now, cap)
+}
+
+fn admit_in_window(
+    recent: &mut std::collections::VecDeque<(String, Instant)>,
+    key: &str,
+    now: Instant,
+    cap: usize,
+) -> Admission {
     while recent
         .front()
         .is_some_and(|(_, ts)| now.saturating_duration_since(*ts) >= Duration::from_secs(60))
@@ -1412,6 +1548,8 @@ async fn maybe_spawn_auto_tile(
     session_gen: u64,
 ) {
     let AutoInput {
+        proposal,
+        revision,
         text,
         source,
         epoch,
@@ -1443,6 +1581,7 @@ async fn maybe_spawn_auto_tile(
         stealth,
         is_mlx,
         fast,
+        format,
     ) = {
         let c = cfg.read();
         (
@@ -1456,6 +1595,11 @@ async fn maybe_spawn_auto_tile(
             c.stealth_enabled,
             c.ai_provider == "mlx",
             auto_tile_fast(&c),
+            if revision.is_some() && source == AudioSource::System && epoch.is_none() {
+                draft::format(&c)
+            } else {
+                backend_runtime::FastAnswerFormat::Standard
+            },
         )
     };
     if endpoint.requires_bearer() && endpoint.bearer.trim().is_empty() {
@@ -1503,13 +1647,23 @@ async fn maybe_spawn_auto_tile(
         MAX_TILES_PER_MIN
     };
     let normalized_full = overlay_backend::text::collapse_ws(&text.to_lowercase());
-    let admission = {
+    let concise = format == backend_runtime::FastAnswerFormat::Concise;
+    // Keep the confirmed transcript and detector decision. Never start or
+    // promote an answer that the speaker explicitly withdrew in that line.
+    if concise && draft::withdrawn(&text) {
+        return;
+    }
+    let (admission, turn) = {
         let mut state = lock(&rt);
-        if state.session_gen != session_gen || state.paused {
+        if state.session_gen != session_gen || state.paused || draft::retracted(revision.as_ref()) {
             return;
         }
-        admit_question(&mut state, &normalized_full, Instant::now(), cap)
+        let admission = admit_question(&mut state, &normalized_full, Instant::now(), cap);
+        let turn =
+            (concise && admission == Admission::Accepted).then(|| draft::begin_turn(&mut state));
+        (admission, turn)
     };
+    let allowed = || allowed() && !draft::retracted(turn.as_ref());
     match admission {
         Admission::Duplicate => return,
         Admission::Limited => {
@@ -1527,19 +1681,7 @@ async fn maybe_spawn_auto_tile(
     // ===== Prompt inputs + QA cache key =====
     // Collect every prompt-affecting input before lookup so a cached answer cannot
     // outlive transcript grounding, approved memory, coaching, or provider profile.
-    let recent_transcript: Vec<String> = {
-        let s = lock(&rt);
-        backend_runtime::select_conversation_lines(&s.transcript, 8)
-            .into_iter()
-            .map(|line| {
-                let source = match line.source {
-                    AudioSource::System => "СОБЕСЕДНИК",
-                    AudioSource::Mic => "ПОЛЬЗОВАТЕЛЬ",
-                };
-                format!("[{source}] {}", line.text)
-            })
-            .collect()
-    };
+    let recent_transcript = recent_for_auto(&lock(&rt).transcript);
     let live_coaching = cfg.read().live_coaching_tiles_enabled;
     let effective_context =
         overlay_backend::memory::context_for_meeting(&meeting_context, Some(text.as_str()));
@@ -1552,6 +1694,9 @@ async fn maybe_spawn_auto_tile(
     use std::hash::{Hash, Hasher};
     let mut keyword_hasher = std::collections::hash_map::DefaultHasher::new();
     trigger_keywords.hash(&mut keyword_hasher);
+    if concise {
+        format.hash(&mut keyword_hasher);
+    }
     let kw_hash = keyword_hasher.finish();
     let cache_key: String = format!(
         "m={model};l={response_language};p={is_mlx};f={fast};h={prompt_hash:x};k={kw_hash:x};q={}",
@@ -1574,11 +1719,15 @@ async fn maybe_spawn_auto_tile(
 
     let tile_scope = {
         let mut state = lock(&rt);
-        if !state.accepts_request(session_gen) {
+        if !state.accepts_request(session_gen) || draft::retracted(turn.as_ref()) {
             return;
         }
         overlay_backend::events::TileScope {
-            session: state.session_request_scope(),
+            // This scope closes on a retraction as well as Stop/Start. A
+            // normal second question keeps the first queued frame valid.
+            session: revision
+                .filter(|_| concise)
+                .unwrap_or_else(|| state.session_request_scope()),
             fast,
         }
     };
@@ -1597,7 +1746,10 @@ async fn maybe_spawn_auto_tile(
         }
         {
             let mut s = lock(&rt);
-            if s.session_gen != session_gen || !s.accepts_audio(source) {
+            if s.session_gen != session_gen
+                || !s.accepts_audio(source)
+                || draft::retracted(turn.as_ref())
+            {
                 return;
             }
             s.last_question = Some(question_label.clone());
@@ -1652,7 +1804,8 @@ async fn maybe_spawn_auto_tile(
 
     // ===== Build prompts + AI call =====
     let (system_prompt, prompt) = if fast {
-        backend_runtime::build_fast_auto_tile_prompts(
+        backend_runtime::build_fast_auto_tile_prompts_with_format(
+            format,
             &trigger,
             &recent_transcript,
             &effective_context,
@@ -1704,37 +1857,57 @@ async fn maybe_spawn_auto_tile(
     } else {
         ai::local_server::clear_hot_prompt();
     }
-    let messages = vec![
-        ai::ChatMessage {
-            role: "system".into(),
-            content: ai::MessageContent::Text(system_prompt),
-        },
-        ai::ChatMessage {
-            role: "user".into(),
-            content: ai::MessageContent::Text(prompt),
-        },
-    ];
-    // Open the tile now and stream the answer into it: on a call the first
-    // words must show in a second or two, not after the whole answer is
-    // written (about 10 s for 500 tokens on a local model).
-    let stream_label = match spawn(
-        TileSpec {
-            question: question_label.clone(),
-            answer: String::new(),
-            source: AUTO_TILE_STREAM_SOURCE.into(),
-            is_translation: false,
-            highlights: highlights_for_spec.clone(),
-            summary_session: None,
-        },
-        monitor_hint.clone(),
-        TileKind::Auto,
-    ) {
-        Ok(label) => Some(label),
-        Err(e) => {
-            log_warn(&format!("auto-tile placeholder spawn failed: {e}"));
-            None
+    let messages = auto_messages(system_prompt, prompt);
+    let prepared = proposal.and_then(|p| {
+        (fast && draft::allowed(&cfg.read()))
+            .then(|| p.confirm(&endpoint, &messages, max_tokens))
+            .flatten()
+    });
+    let open = || {
+        if !allowed() {
+            return None;
+        }
+        match spawn(
+            TileSpec {
+                question: question_label.clone(),
+                answer: String::new(),
+                source: AUTO_TILE_STREAM_SOURCE.into(),
+                is_translation: false,
+                highlights: highlights_for_spec.clone(),
+                summary_session: None,
+            },
+            monitor_hint.clone(),
+            TileKind::Auto,
+        ) {
+            Ok(label) => Some(label),
+            Err(e) => {
+                log_warn(&format!("auto-tile placeholder spawn failed: {e}"));
+                None
+            }
         }
     };
+    let mut tile = StreamTile {
+        label: None,
+        pending: Some(&open),
+    };
+    if !concise {
+        tile.open();
+    }
+    let ask = AutoTileAsk {
+        messages,
+        max_tokens,
+        no_think: fast,
+        prepared,
+        turn: turn.clone(),
+    };
+    // Background work in the AI queue: a wanted question goes first, and a
+    // newer auto-tile question replaces this one while it waits.
+    let stream = ai::with_priority(
+        ai::AiPriority::AutoTile,
+        stream_auto_tile_answer(&endpoint, ask, &events, &mut tile, &rt, session_gen),
+    );
+    let streamed = draft::until_retracted(turn.as_ref(), stream).await;
+    let stream_label = tile.label;
     let drop_placeholder = |events: &Arc<dyn RuntimeEvents>| {
         if let Some(label) = &stream_label {
             events.emit(
@@ -1743,25 +1916,10 @@ async fn maybe_spawn_auto_tile(
             );
         }
     };
-    let ask = AutoTileAsk {
-        messages,
-        max_tokens,
-        no_think: fast,
+    let Some(streamed) = streamed else {
+        drop_placeholder(&events);
+        return;
     };
-    // Background work in the AI queue: a wanted question goes first, and a
-    // newer auto-tile question replaces this one while it waits.
-    let streamed = ai::with_priority(
-        ai::AiPriority::AutoTile,
-        stream_auto_tile_answer(
-            &endpoint,
-            &ask,
-            &events,
-            stream_label.as_deref(),
-            &rt,
-            session_gen,
-        ),
-    )
-    .await;
     let (answer, finish_reason) = match streamed {
         Ok((_, reason))
             if reason == "cancelled"
@@ -1895,7 +2053,7 @@ async fn maybe_spawn_auto_tile(
     let visible = visible_auto_answer(&answer, fast);
     let (total_usd, show_answer) = {
         let mut s = lock(&rt);
-        if !s.accepts_request(session_gen) {
+        if !s.accepts_request(session_gen) || draft::retracted(turn.as_ref()) {
             drop(s);
             drop_placeholder(&events);
             return;
@@ -1909,7 +2067,7 @@ async fn maybe_spawn_auto_tile(
             s.last_question = Some(question_label.clone());
             s.last_answer = Some(visible.into_owned());
         }
-        if show_answer && finish_reason != "eof" {
+        if show_answer && finish_reason != "eof" && finish_reason != NEXT_QUESTION {
             if s.qa_cache.len() >= QA_CACHE_MAX_ENTRIES {
                 let now = Instant::now();
                 let mut by_age: Vec<(String, Duration)> = s
@@ -1941,8 +2099,8 @@ async fn maybe_spawn_auto_tile(
         purpose: "auto_tile",
         model,
         latency_ms,
-        // The provider's real reason ("stop", "length" = truncated, …) from
-        // the stream's Done event (audit D4; previously hardcoded).
+        // Provider finish reason, or "next_question" for a completed
+        // local line handed off early. Partial replies are never cached.
         finish_reason: &finish_reason,
         text: &answer,
         output_tokens_est,
@@ -2663,6 +2821,8 @@ mod tests {
                     text: text.into(),
                     source: AudioSource::System,
                     epoch: Some(0),
+                    proposal: None,
+                    revision: None,
                 },
                 generation,
             )
@@ -3347,7 +3507,15 @@ mod tests {
         let events: Arc<dyn RuntimeEvents> = Arc::new(ClosableEvents(open.clone()));
         let rt: SharedSlintRuntime = Arc::default();
         let task = tokio::spawn(async move {
-            stream_auto_tile_answer(&endpoint, &test_ask(), &events, Some("tile"), &rt, 0).await
+            stream_auto_tile_answer(
+                &endpoint,
+                test_ask(),
+                &events,
+                &mut open_tile("tile"),
+                &rt,
+                0,
+            )
+            .await
         });
         tokio::time::timeout(Duration::from_secs(5), ready)
             .await
@@ -3402,12 +3570,151 @@ data: [DONE]\n\n";
         assert_eq!(shown_question(&kw, "у нас etcd"), "etcd");
     }
 
+    fn open_tile(label: &str) -> StreamTile<'static> {
+        StreamTile {
+            label: Some(label.into()),
+            pending: None,
+        }
+    }
+
+    #[test]
+    fn auto_tile_answer_does_not_cover_a_previous_answer_with_empty_markup() {
+        let started = AtomicU64::new(0);
+        let spawn = || {
+            started.fetch_add(1, Ordering::SeqCst);
+            Some("second".into())
+        };
+        let mut tile = StreamTile {
+            label: None,
+            pending: Some(&spawn),
+        };
+        for s in ["", " ", "—", "**", "**—**", "Термины: сеть, очередь"] {
+            tile.reveal(s);
+            assert!(tile.label().is_none());
+        }
+        tile.reveal("**420");
+        tile.reveal("**420 секунд.");
+        assert_eq!(tile.label(), Some("second"));
+        assert_eq!(started.load(Ordering::SeqCst), 1);
+    }
+
     fn test_ask() -> AutoTileAsk {
         AutoTileAsk {
             messages: Vec::new(),
             max_tokens: 64,
             no_think: false,
+            prepared: None,
+            turn: None,
         }
+    }
+
+    #[tokio::test]
+    async fn auto_tile_answer_releases_the_next_question_only_after_a_finished_line() {
+        let rt: SharedSlintRuntime = Arc::default();
+        let first = draft::begin_turn(&mut lock(&rt));
+        let second = draft::begin_turn(&mut lock(&rt));
+        let endpoint = sse_endpoint("http://127.0.0.1:0".into());
+        let events: Arc<dyn RuntimeEvents> = Arc::new(RecordingEvents::default());
+        for (turn, handed_off) in [(Some(first), true), (Some(second), false), (None, false)] {
+            let (tx, rx) = tokio::sync::mpsc::channel(8);
+            for part in ["**4", "20 секунд", ".**\n\n-", " Пояснение."] {
+                tx.try_send(ai::AiEvent::Delta { text: part.into() })
+                    .unwrap();
+            }
+            tx.try_send(ai::AiEvent::Done {
+                reason: "stop".into(),
+            })
+            .unwrap();
+            let ask = AutoTileAsk {
+                turn,
+                prepared: Some(rx),
+                ..test_ask()
+            };
+            let (answer, reason) =
+                stream_auto_tile_answer(&endpoint, ask, &events, &mut open_tile("first"), &rt, 0)
+                    .await
+                    .unwrap();
+            if handed_off {
+                assert_eq!(answer, "**420 секунд.**");
+                assert_eq!(reason, NEXT_QUESTION);
+            } else {
+                assert_eq!(answer, "**420 секунд.**\n\n- Пояснение.");
+                assert_eq!(reason, "stop");
+            }
+            assert!(tx.is_closed());
+        }
+        for part in [
+            "Подробности:\n",
+            "Что такое SQL?\n",
+            "420\n",
+            "SQL...\n",
+            "```\nкод.\n",
+        ] {
+            assert_eq!(answer_boundary(part, part), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn closed_local_preparation_without_text_uses_the_ordinary_answer() {
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        drop(tx);
+        let mut ask = test_ask();
+        ask.prepared = Some(rx);
+        let endpoint = sse_endpoint(serve_sse(vec![(200, SSE_ANSWER)]));
+        let events: Arc<dyn RuntimeEvents> = Arc::new(RecordingEvents::default());
+        let rt: SharedSlintRuntime = Arc::default();
+        let (text, reason) =
+            stream_auto_tile_answer(&endpoint, ask, &events, &mut open_tile("current"), &rt, 0)
+                .await
+                .unwrap();
+        assert_eq!(text, "first answer");
+        assert_eq!(reason, "stop");
+    }
+
+    #[tokio::test]
+    async fn stopped_session_discards_buffered_local_words_even_after_restart() {
+        check_stopped_stream(open_tile("old")).await;
+        check_stopped_stream(StreamTile {
+            label: None,
+            pending: Some(&|| panic!("a stopped session revealed an answer")),
+        })
+        .await;
+    }
+
+    async fn check_stopped_stream(mut old_tile: StreamTile<'_>) {
+        let recorder = Arc::new(RecordingEvents::default());
+        let events: Arc<dyn RuntimeEvents> = recorder.clone();
+        let rt: SharedSlintRuntime = Arc::default();
+        let endpoint = sse_endpoint("http://127.0.0.1:0".into());
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        let mut ask = test_ask();
+        ask.prepared = Some(rx);
+        let stream = stream_auto_tile_answer(&endpoint, ask, &events, &mut old_tile, &rt, 0);
+        tokio::pin!(stream);
+        tokio::select! {
+            biased;
+            _ = &mut stream => panic!("answer before the first word"),
+            _ = std::future::ready(()) => {}
+        }
+        tx.try_send(ai::AiEvent::Delta {
+            text: "stale".into(),
+        })
+        .unwrap();
+        tx.try_send(ai::AiEvent::Done {
+            reason: "stop".into(),
+        })
+        .unwrap();
+        {
+            let mut state = lock(&rt);
+            state.begin_stop();
+            state.session_gen += 1;
+            state.capture_stopping = false;
+        }
+        assert_eq!(stream.await.unwrap(), (String::new(), "cancelled".into()));
+        assert!(recorder.0.lock().unwrap().is_empty());
+        assert!(tx.is_closed());
+        let state = lock(&rt);
+        assert!(state.last_answer.is_none() && state.qa_cache.is_empty());
     }
 
     /// The auto tile shows the answer while it is written, not after it.
@@ -3419,9 +3726,9 @@ data: [DONE]\n\n";
         let rt: SharedSlintRuntime = Arc::default();
         let (answer, reason) = stream_auto_tile_answer(
             &sse_endpoint(url),
-            &test_ask(),
+            test_ask(),
             &events,
-            Some("tile-7"),
+            &mut open_tile("tile-7"),
             &rt,
             0,
         )
@@ -3444,10 +3751,16 @@ data: [DONE]\n\n";
         let url = serve_sse(vec![(200, ""), (200, SSE_ANSWER)]);
         let events: Arc<dyn RuntimeEvents> = Arc::new(RecordingEvents::default());
         let rt: SharedSlintRuntime = Arc::default();
-        let (answer, reason) =
-            stream_auto_tile_answer(&sse_endpoint(url), &test_ask(), &events, None, &rt, 0)
-                .await
-                .unwrap();
+        let (answer, reason) = stream_auto_tile_answer(
+            &sse_endpoint(url),
+            test_ask(),
+            &events,
+            &mut StreamTile::default(),
+            &rt,
+            0,
+        )
+        .await
+        .unwrap();
         assert_eq!(answer, "first answer");
         assert_eq!(reason, "stop");
     }
@@ -3458,10 +3771,16 @@ data: [DONE]\n\n";
         let url = serve_sse(vec![(503, "busy"), (200, SSE_ANSWER)]);
         let events: Arc<dyn RuntimeEvents> = Arc::new(RecordingEvents::default());
         let rt: SharedSlintRuntime = Arc::default();
-        let (answer, _) =
-            stream_auto_tile_answer(&sse_endpoint(url), &test_ask(), &events, None, &rt, 0)
-                .await
-                .unwrap();
+        let (answer, _) = stream_auto_tile_answer(
+            &sse_endpoint(url),
+            test_ask(),
+            &events,
+            &mut StreamTile::default(),
+            &rt,
+            0,
+        )
+        .await
+        .unwrap();
         assert_eq!(answer, "first answer");
     }
 
@@ -3470,9 +3789,16 @@ data: [DONE]\n\n";
         let url = serve_sse(vec![(429, "busy"), (200, SSE_ANSWER)]);
         let events: Arc<dyn RuntimeEvents> = Arc::new(RecordingEvents::default());
         let rt: SharedSlintRuntime = Arc::default();
-        let error = stream_auto_tile_answer(&sse_endpoint(url), &test_ask(), &events, None, &rt, 0)
-            .await
-            .unwrap_err();
+        let error = stream_auto_tile_answer(
+            &sse_endpoint(url),
+            test_ask(),
+            &events,
+            &mut StreamTile::default(),
+            &rt,
+            0,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(
             error
                 .downcast_ref::<overlay_backend::RateLimit>()

@@ -8,6 +8,84 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-247 A separate "ой, точнее" correction leaves the previous answer active   Severity: P2   Status: Candidate
+
+On f08d51d7 an isolated test of the actual correction predicate returned
+false for "Ой, точнее, в семи минутах." when received as a new transcript
+line. Revoke the pending system answer on that explicit cue with a
+replacement. A request for precision and quoted examples must survive.
+This concerns cancellation only. Reconstructing a complete question from
+two separate lines is outside this check.
+
+### D-246 Live preparation depends on a model filename   Severity: P2   Status: Candidate
+
+On 5ee960b2 two checks require the exact 12B file and one requires one
+specific server type. Even another model loaded by the same process loses
+the early start. Base private work on a verified local launch, a compatible
+request and available capacity. The final model, settings and complete
+request must still match. Never opt an attached service or proxy into
+receiving tentative speech.
+
+### D-245 A language change can hide the last spoken question   Severity: P2   Status: Open
+
+In a Russian question about Italy followed after 200 ms by an English
+question about Spain, the recorded signal contained both parts. On
+5ee960b2 a direct decode of the entire recording without overlap lost Spain
+on both GigaAM versions at all 20 alignments. The v4 recognizer got Spain
+in isolation each time. Keep this case in the live comparison. Matching
+two transcripts cannot detect a word omitted by both recognitions.
+
+### D-244 A clipped stop word leaves a replaced question active   Severity: P2   Status: Candidate
+
+The same audio (“Стоп, другой вопрос. Какая столица Италии?”) produced
+“Стоп, другой вопрос” on 8220efdd but “Топ, другой вопрос” on 5547ec63.
+With the initial model calculation delayed 6.6 s, both questions had been
+transcribed when the old “300 seconds” reached the screen on 5547ec63.
+Recognize the clipped word only in an initial replacement command followed
+by the new question. Check several capture alignments, ordinary follow-ups,
+quoted phrases and questions about a ranking. The delayed request and any
+queued frame must expire together, while the replacement remains valid.
+The first fix (99eaba16) missed three of 21 acoustic alignments of that same
+utterance. GigaAM doubled a consonant twice and a vowel once. Both control
+utterances were identical across all 21 alignments.
+At half-millisecond spacing the same recording also produced "Соп" and
+"Ттооп". Restrict the observed spellings to the full command and an explicit
+question. A general edit-distance check could also accept "сто" and "стол".
+
+### D-243 A delayed local answer surfaces after a spoken retraction   Severity: P2   Status: Candidate
+
+On 8220efdd the first calculation was held for 6.6 s. After a 1.2 s pause
+the speaker explicitly stopped the question and asked for Italy's capital.
+Both transcripts had been accepted when the old “300 seconds” reached the
+screen, followed by Rome. A correction can also overtake the task before
+admission or its queued window after inference. Check all three handoffs,
+plus a control where the next question is independent and both answers matter.
+
+### D-242 A second question can hide the first answer before it is readable   Severity: P2   Status: Candidate
+
+On d3272e11 a corrected question followed by another question after 1.15 s
+produced the right two journal entries on CPU. The second waiting window
+covered the first during generation, before the number and unit appeared in a
+composed frame. The same immediate placeholder on d01f3e51 briefly opens for
+a retracted question even when the model eventually declines to answer.
+Check both the frontmost window and the journal with a delayed local server.
+
+### D-241 An unfinished condition triggers a premature answer   Severity: P2   Status: Candidate
+
+On d01f3e51 a 3.2 s pause after “if it” split the question about keeping an
+application in memory. An auto tile appeared 3.75 s before the final sound.
+On the same recording d3272e11 retained the second half including the
+negation. Check shorter pauses with an audible background and a genuine new
+question after a complete sentence as separate controls.
+
+### D-240 Several seconds of silence cause the next short question to be lost   Severity: P2   Status: Candidate
+
+After a session restart on d01f3e51, the speech gate rejected 6.2 seconds
+including the question about Germany's capital as noise. No transcript or
+answer followed. On d3272e11, keeping only the last 800 ms of leading digital
+silence before voice produced one correct answer. Keep the click filter,
+actual recording and original speech timestamps intact.
+
 ### D-239 Native test cannot resolve Get-FileHash   Severity: P2   Status: Candidate
 
 On 5ab5b82c the Windows backend job failed before Cargo. The DirectML

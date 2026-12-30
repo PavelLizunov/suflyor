@@ -39,6 +39,8 @@ parking_lot = "0.12"
 url = "2.5.9"
 reqwest = { version = "0.13", features = ["json", "multipart", "native-tls"], default-features = false }
 httpdate = "1"
+# Check the owner after the loopback connection opens, before sending the body.
+tower = { version = "0.5", features = ["util"] }
 
 # Neural TTS (read-aloud) runs in the `suflyor-tts` SIDECAR process — sherpa-onnx
 # is deliberately NOT linked here. It bundles its own onnxruntime, which crashes

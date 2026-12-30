@@ -28,6 +28,14 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Instant;
 
+/// Only used by the local live-answer trial. A new accepted question lets
+/// the old one finish a line. An explicit retraction closes *both* channels,
+/// including the one still held by tasks and windows waiting to be shown.
+pub(crate) struct LiveAnswers {
+    pub admitted: tokio::sync::watch::Sender<()>,
+    pub revision: tokio::sync::watch::Sender<()>,
+}
+
 /// Slint-binary equivalent of src-tauri's `RuntimeState`. Owns the
 /// rolling transcript + the active session's journal + the audio
 /// capture handle + tokio JoinHandles for cancellation.
@@ -177,6 +185,8 @@ pub struct SlintRuntime {
     /// AI call if it changed, so a call that outlives its session can't
     /// spawn a stray tile or bill its cost onto the next session.
     pub session_gen: u64,
+    pub(crate) pending_preview: Option<overlay_backend::ai::PreparedLiveRequest>,
+    pub(crate) live_answers: Option<LiveAnswers>,
 
     /// V0.8.0 (Поток A) — unix-ms of the last AI-error notice tile spawned by
     /// the auto-tile path. Debounce: during a sustained AI outage the detector
@@ -251,6 +261,8 @@ impl SlintRuntime {
     }
 
     pub fn cancel_session_requests(&mut self) {
+        self.pending_preview = None;
+        self.live_answers = None;
         self.session_requests = None;
     }
 }
@@ -313,9 +325,13 @@ pub fn push_transcript_line(rt: &mut SlintRuntime, line: TranscriptLine) {
         rt.session_name_at_len = rt.session_name_at_len.saturating_sub(1);
         rt.full_transcript_truncated = true;
     }
-    rt.transcript.push_back(line);
-    while rt.transcript.len() > TRANSCRIPT_MAX_LINES {
-        rt.transcript.pop_front();
+    push_rolling_line(&mut rt.transcript, line);
+}
+
+pub(crate) fn push_rolling_line(history: &mut VecDeque<TranscriptLine>, line: TranscriptLine) {
+    history.push_back(line);
+    while history.len() > TRANSCRIPT_MAX_LINES {
+        history.pop_front();
     }
 }
 

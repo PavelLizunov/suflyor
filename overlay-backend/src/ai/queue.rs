@@ -75,6 +75,7 @@ struct State {
     exclusive: bool,
     next_id: u64,
     waiting: VecDeque<Waiter>,
+    cancel_preview: Option<oneshot::Sender<()>>,
 }
 
 pub(crate) struct Queue {
@@ -101,6 +102,7 @@ impl Queue {
                 exclusive: false,
                 next_id: 0,
                 waiting: VecDeque::new(),
+                cancel_preview: None,
             }),
         }
     }
@@ -117,6 +119,11 @@ impl Queue {
         let (granted, receiver) = oneshot::channel();
         let id = {
             let mut state = self.state();
+            // Unconfirmed work yields even to background and server changes.
+            // There is one background slot, so this can never cancel a later job.
+            if let Some(cancel) = state.cancel_preview.take() {
+                let _ = cancel.send(());
+            }
             if auto_tile {
                 let mut kept = VecDeque::with_capacity(state.waiting.len());
                 for waiter in std::mem::take(&mut state.waiting) {
@@ -172,16 +179,28 @@ impl Queue {
     }
 
     pub(crate) fn try_acquire_idle(&'static self) -> Option<AiPermit> {
+        self.try_idle(None)
+    }
+
+    fn try_preview(&'static self) -> Option<(AiPermit, oneshot::Receiver<()>)> {
+        let (cancel, cancelled) = oneshot::channel();
+        Some((self.try_idle(Some(cancel))?, cancelled))
+    }
+
+    fn try_idle(&'static self, cancel: Option<oneshot::Sender<()>>) -> Option<AiPermit> {
         let mut state = self.state();
         let active = state.interactive + state.background + state.idle;
         if state.exclusive || active > 0 || !state.waiting.is_empty() {
             return None;
         }
-        state.hold(Kind::Idle);
-        Some(AiPermit {
-            queue: self,
-            kind: Kind::Idle,
-        })
+        let kind = if cancel.is_some() {
+            Kind::Background
+        } else {
+            Kind::Idle
+        };
+        state.cancel_preview = cancel;
+        state.hold(kind);
+        Some(AiPermit { queue: self, kind })
     }
 
     #[cfg(test)]
@@ -209,7 +228,10 @@ impl State {
     fn release(&mut self, kind: Kind) {
         match kind {
             Kind::Interactive => self.interactive = self.interactive.saturating_sub(1),
-            Kind::Background => self.background = self.background.saturating_sub(1),
+            Kind::Background => {
+                self.cancel_preview = None;
+                self.background = self.background.saturating_sub(1);
+            }
             Kind::Exclusive => self.exclusive = false,
             Kind::Idle => self.idle = self.idle.saturating_sub(1),
         }
@@ -257,6 +279,14 @@ pub struct AiPermit {
     kind: Kind,
 }
 
+impl AiPermit {
+    /// Atomic with admission of a competing request. If that request got here
+    /// first, the preview is gone and must not be published.
+    pub(super) fn confirm_preview(&self) -> bool {
+        self.kind == Kind::Background && self.queue.state().cancel_preview.take().is_some()
+    }
+}
+
 impl Drop for AiPermit {
     fn drop(&mut self) {
         self.queue.state().release(self.kind);
@@ -301,6 +331,10 @@ pub(crate) async fn acquire() -> Result<AiPermit, Superseded> {
 /// Wait until no request runs and hold every slot.
 pub(crate) async fn acquire_exclusive() -> Result<AiPermit, Superseded> {
     QUEUE.acquire_exclusive().await
+}
+
+pub(super) fn try_preview() -> Option<(AiPermit, oneshot::Receiver<()>)> {
+    QUEUE.try_preview()
 }
 
 /// A background slot now, only if nothing runs or waits.
@@ -451,6 +485,53 @@ mod tests {
             .unwrap();
         drop((running, wanted));
         assert_eq!(q.snapshot(), (0, 0, false, 0));
+    }
+
+    #[tokio::test]
+    async fn ordinary_requests_preempt_only_unconfirmed_work() {
+        let q = queue();
+        let idle = q.try_acquire_idle().unwrap();
+        assert!(q.try_preview().is_none());
+        drop(idle);
+        for priority in [
+            AiPriority::Interactive,
+            AiPriority::AutoTile,
+            AiPriority::Background,
+        ] {
+            let (preview, cancelled) = q.try_preview().unwrap();
+            assert!(q.try_preview().is_none());
+            let next = wait(q, priority);
+            tokio::time::timeout(Duration::from_secs(1), cancelled)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!preview.confirm_preview());
+            drop(preview);
+            drop(next.await.unwrap().unwrap());
+        }
+        let (preview, _) = q.try_preview().unwrap();
+        assert!(preview.confirm_preview());
+        let next = wait(q, AiPriority::AutoTile);
+        settle().await;
+        assert!(!next.is_finished());
+        drop(preview);
+        drop(next.await.unwrap().unwrap());
+        assert_eq!(q.snapshot(), (0, 0, false, 0));
+    }
+
+    #[tokio::test]
+    async fn server_switch_revokes_unconfirmed_work_and_drains_it() {
+        let q = queue();
+        let (preview, cancelled) = q.try_preview().unwrap();
+        let switch = tokio::spawn(q.acquire_exclusive());
+        cancelled.await.unwrap();
+        assert!(!preview.confirm_preview());
+        assert!(!switch.is_finished());
+        drop(preview);
+        let held = switch.await.unwrap().unwrap();
+        assert!(q.try_preview().is_none());
+        drop(held);
+        assert!(q.try_preview().is_some());
     }
 
     #[tokio::test]
