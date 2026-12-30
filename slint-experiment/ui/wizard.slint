@@ -154,7 +154,7 @@ export component WizardWindow inherits Window {
     in-out property <bool> automatic-available;
     in-out property <int> strata-tune-minutes;
     in-out property <bool> automatic-tune;
-    private property <bool> automatic-page: (root.automatic-available || root.p100-mode) && root.step == 0 && !root.manual-mode;
+    private property <bool> automatic-page: root.step == 0 && (root.p100-mode || (root.automatic-available && !root.manual-mode));
     private property <string> setup-goal;
 
     // "Connect P100" mode: one subscription field, automatic check after a
@@ -174,6 +174,10 @@ export component WizardWindow inherits Window {
     in-out property <bool> p100-busy;
     in-out property <bool> p100-waiting;
     in-out property <int> p100-phase;
+    private property <bool> subscription-ready: (root.p100-phase >= 6 && root.p100-phase <= 9) || root.p100-phase == 11;
+    private property <bool> editing-link;
+    private property <bool> show-link: root.editing-link || (!root.subscription-ready && !root.p100-busy);
+    changed p100-phase => { root.editing-link = false; }
     in-out property <string> p100-detail;
     in-out property <string> p100-speech-detail;
     in-out property <string> p100-model;
@@ -396,9 +400,10 @@ export component WizardWindow inherits Window {
                                 VerticalLayout {
                                     spacing: Metrics.space-sm;
                                     padding-right: 14px;
-                                    Text { text: @tr("Set up with my subscription"); font-size: Metrics.font-heading; font-weight: 700; color: Theme.text-primary; }
-                                    Text { text: @tr("Suflyor looks for VPNRouter on this PC. If no subscription is found, paste your personal link once. The public Boosty page is not a sign-in link."); wrap: word-wrap; color: Theme.text-secondary; }
-                                    p100-field := LineEdit {
+                                    Text { text: root.subscription-ready ? @tr("Subscription connected") : @tr("Set up with my subscription"); font-size: Metrics.font-heading; font-weight: 700; color: Theme.text-primary; }
+                                    if root.subscription-ready && !root.p100-speech-busy && !root.subscription-voice-busy && !root.p100-busy: Button { text: root.editing-link ? @tr("Keep current link") : @tr("Change subscription link"); clicked => { root.editing-link = !root.editing-link; } }
+                                    if root.show-link: Text { text: @tr("Suflyor looks for VPNRouter on this PC. If no subscription is found, paste your personal link once. The public Boosty page is not a sign-in link."); wrap: word-wrap; color: Theme.text-secondary; }
+                                    if root.show-link: LineEdit {
                                         text <=> root.p100-link;
                                         placeholder-text: @tr("Ninitux subscription link");
                                         input-type: password;
@@ -406,7 +411,7 @@ export component WizardWindow inherits Window {
                                         edited(text) => { root.p100-link-edited(text); }
                                         accepted => { root.p100-check(); }
                                     }
-                                    Text {
+                                    if root.show-link && !root.subscription-ready: Text {
                                         text: @tr("Get a subscription on Boosty");
                                         color: Theme.accent;
                                         font-size: Metrics.font-caption;
@@ -437,7 +442,11 @@ export component WizardWindow inherits Window {
                                     }
                                     if root.subscription-voice-status != "": Text { text: root.subscription-voice-status; wrap: word-wrap; color: Theme.text-secondary; }
                                     Button { text: @tr("Use my own speech recognition"); enabled: !root.p100-busy; clicked => { root.open-setup-settings(12); } }
-                                    if root.p100-phase == 6 && root.p100-text-only-option: Button { text: @tr("Continue without speech setup"); clicked => { root.p100-text-only(); } }
+                                    if root.p100-phase == 6 && root.p100-text-only-option: Button {
+                                        text: @tr("Start working"); primary: true;
+                                        enabled: !root.subscription-voice-busy && !root.p100-busy;
+                                        clicked => { root.p100-text-only(); }
+                                    }
                                     if root.p100-phase == 9 || root.p100-phase == 11: Button { text: @tr("Start working"); primary: true; clicked => { root.finished(); } }
                                     if root.p100-phase == 8: VerticalLayout {
                                         spacing: Metrics.space-sm;
@@ -471,7 +480,7 @@ export component WizardWindow inherits Window {
                             if root.setup-action == 4: Button { text: @tr("Connect a model server"); enabled: !root.setup-busy; clicked => { root.open-model-server(); } }
                             Button { text: @tr("Choose providers manually"); enabled: !root.setup-busy; clicked => { root.manual-mode = true; root.manual-mode-chosen(); } }
                         }
-                        if root.step == 0 && root.manual-mode: VerticalLayout {
+                        if root.step == 0 && root.manual-mode && !root.automatic-page: VerticalLayout {
                             spacing: Metrics.space-sm;
                             Text {
                                 text: @tr("Choose how Suflyor works");

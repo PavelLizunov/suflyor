@@ -181,9 +181,9 @@ pub(crate) fn superseded_label(is_ru: bool) -> &'static str {
 /// The state pill already says "error", so the body names the cause and where to look.
 pub(crate) fn error_body(safe: &str, is_ru: bool) -> String {
     if is_ru {
-        format!("{safe}. Проверьте Настройки → AI-провайдеры.")
+        format!("{safe}. Проверьте Настройки → Модели ИИ.")
     } else {
-        format!("{safe}. Check Settings → AI providers.")
+        format!("{safe}. Check Settings → AI models.")
     }
 }
 
@@ -280,10 +280,7 @@ mod tests {
             assert!(!en.chars().any(|c| ('а'..='я').contains(&c)), "{en}");
             assert!(ru.chars().any(|c| ('а'..='я').contains(&c)), "{ru}");
         }
-        assert_eq!(error_body("x", false), "x. Check Settings → AI providers.");
-        assert_eq!(
-            error_body("x", true),
-            "x. Проверьте Настройки → AI-провайдеры."
-        );
+        assert_eq!(error_body("x", false), "x. Check Settings → AI models.");
+        assert_eq!(error_body("x", true), "x. Проверьте Настройки → Модели ИИ.");
     }
 }

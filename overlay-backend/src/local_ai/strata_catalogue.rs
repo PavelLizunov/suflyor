@@ -116,11 +116,13 @@ pub fn tuning_minutes(
     result.pointer("/plan/budget_minutes")?.as_u64()
 }
 
-fn read_catalogue(dir: &Path) -> anyhow::Result<StrataCatalogue> {
+fn read_catalogue(
+    dir: &Path,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> anyhow::Result<StrataCatalogue> {
     let mut command = catalogue_command(dir);
     command.arg("list");
-    let mut result: StrataCatalogue =
-        command_json(&mut command, &std::sync::atomic::AtomicBool::new(false))?;
+    let mut result: StrataCatalogue = command_json(&mut command, cancel)?;
     anyhow::ensure!(
         !result.rows.is_empty(),
         "Strata returned an empty catalogue"
@@ -135,18 +137,49 @@ fn cache_name(source: &Path) -> String {
     format!("strata-catalogue-hub-{STRATA_VERSION}-{key}.json")
 }
 
+// A catalogue-only installation has no run configuration. Keep the active
+// server on its selected version and use the managed tools for checks only.
+fn catalogue_source(root: &Path, selected: Option<&Path>) -> PathBuf {
+    let source = selected
+        .map(Path::to_owned)
+        .unwrap_or_else(|| strata_dir(root));
+    let managed = super::strata_install_dir(root);
+    if source != managed
+        && !supported_runtime(&strata_runtime_dir(&source))
+        && supported_runtime(&strata_runtime_dir(&managed))
+    {
+        return managed;
+    }
+    source
+}
+
 /// Only a selected or managed Terminal is executed. Storage selection is
 /// independent, and scanning a disk for run configs cannot authorize code.
 pub fn strata_catalogue(root: &Path, selected: Option<&Path>, force: bool) -> StrataCatalogue {
+    strata_catalogue_cancellable(
+        root,
+        selected,
+        force,
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+}
+
+pub fn strata_catalogue_cancellable(
+    root: &Path,
+    selected: Option<&Path>,
+    force: bool,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> StrataCatalogue {
     use std::io::Read;
     use std::time::Duration;
     // Opening a source page while Settings is still discovering it must not
     // launch simultaneous copies of the signed-feed and hardware checks.
     static READ_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _read_guard = READ_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let source = selected
-        .map(Path::to_owned)
-        .unwrap_or_else(|| strata_dir(root));
+    if cancel.load(std::sync::atomic::Ordering::Acquire) {
+        return StrataCatalogue::default();
+    }
+    let source = catalogue_source(root, selected);
     let runtime = strata_runtime_dir(&source);
     let cache = crate::paths::data_root().map(|data| data.join(cache_name(&source)));
     let mut cached = cache
@@ -169,7 +202,10 @@ pub fn strata_catalogue(root: &Path, selected: Option<&Path>, force: bool) -> St
                 return list;
             }
         }
-        if let Ok(result) = read_catalogue(&runtime) {
+        if let Ok(result) = read_catalogue(&runtime, cancel) {
+            if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                return StrataCatalogue::default();
+            }
             if let Some((path, bytes)) = cache.as_ref().zip(serde_json::to_vec(&result).ok()) {
                 let _ = crate::paths::replace_private(path, &bytes);
             }
@@ -220,6 +256,35 @@ pub fn install_strata_variant(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn prepared_tools_do_not_replace_an_older_selected_server() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let selected = root.join("old");
+        assert_eq!(catalogue_source(root, Some(&selected)), selected);
+        let managed = super::super::strata_install_dir(root);
+        let runtime = managed.join("terminal");
+        for file in [
+            "setup.py",
+            "tools/strata_mcp.py",
+            "strata_cli/__init__.py",
+            if cfg!(windows) {
+                ".venv/Scripts/python.exe"
+            } else {
+                ".venv/bin/python"
+            },
+        ] {
+            let path = runtime.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, format!("PRODUCT_VERSION = \"{STRATA_VERSION}\"")).unwrap();
+        }
+        assert_eq!(catalogue_source(root, Some(&selected)), managed);
+        let cancelled = std::sync::atomic::AtomicBool::new(true);
+        let list = strata_catalogue_cancellable(root, Some(&selected), true, &cancelled);
+        assert!(list.rows.is_empty() && list.runtime.is_none());
+    }
+
     #[test]
     fn cached_catalogues_are_specific_to_the_terminal_and_release() {
         let first = cache_name(Path::new("drive-one/Strata"));

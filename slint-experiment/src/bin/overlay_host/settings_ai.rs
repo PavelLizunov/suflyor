@@ -1,4 +1,4 @@
-//! AI providers, model selection and connection checks in Settings.
+//! AI models, model selection and connection checks in Settings.
 #[cfg(not(target_os = "macos"))]
 use super::refresh_local_engine_state;
 use super::{

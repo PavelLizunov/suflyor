@@ -295,7 +295,7 @@ fn windows_can_download_local_assets_without_selecting_local_answers() {
     for provider in ["cfg.ai_provider", "cfg.stt_provider", "cfg.vision_provider"] {
         assert!(!apply.contains(provider));
     }
-    assert!(controller.contains("Optional: download ahead of time in AI providers"));
+    assert!(controller.contains("Optional: download ahead of time in AI models"));
     let needed = controller
         .split_once("let needed = match c.kind")
         .unwrap()

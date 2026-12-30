@@ -113,17 +113,19 @@ model tool-call quality or latency acceptance is implied by installation.
 
 ## Answer models
 
-Settings > AI providers starts with the current model and its status.
+Settings > AI models starts with the current model and its status.
 **On this PC** shows local answer models. **Servers** lists one entry per
 connection. Open it to pick a model ID, or use **Connect by address**.
 For a server, **Test and apply** saves the connection after an answer.
-**Download model** shows installation options. **Cloud services** edits a
+**Download models** shows installation options. Use **Check compatibility**
+to prepare the Strata tools and check the catalogue without fetching weights. **Cloud services** edits a
 draft. Browsing these pages keeps the current answer and screenshot routes.
-The Ninitux AI button opens guided setup.
+The Ninitux AI button opens guided setup. A verified connection shows the
+current model. Use **Change subscription link** only to replace the saved link.
 
 ## Model speed
 
-Settings > AI providers > Advanced > Model speed measures the already loaded local model.
+Settings > AI models > Advanced > Model speed measures the already loaded local model.
 Choose a short, medium or long synthetic input, then Measure model speed. It makes
 one streamed request with at most 128 output tokens and a three-minute limit,
 without tools, reasoning, conversation data, engine startup or configuration changes. End
@@ -141,7 +143,7 @@ also leaves engine updating and model downloading running in their own workers.
 
 ## Model disk
 
-Settings > AI providers > Advanced > Model storage accepts an existing absolute directory
+Settings > AI models > Advanced > Model storage accepts an existing absolute directory
 on a mounted disk, by typing the path or choosing a folder. Saving only records
 the choice; restart Suflyor to apply it. No existing files are moved or deleted.
 The machine-local choice is `models-dir` beside Suflyor's `config.json`; it is

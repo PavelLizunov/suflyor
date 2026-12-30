@@ -2670,10 +2670,11 @@ fn discover_models(
             if cancel_upstream.load(Ordering::Relaxed) {
                 return;
             }
-            let list = overlay_backend::local_ai::strata_catalogue(
+            let list = overlay_backend::local_ai::strata_catalogue_cancellable(
                 &overlay_backend::local_ai::default_root(),
                 trusted_runtime.as_deref(),
                 force,
+                &cancel_upstream,
             );
             let cancel_ui = cancel_upstream.clone();
             let _ = slint::invoke_from_event_loop(move || {

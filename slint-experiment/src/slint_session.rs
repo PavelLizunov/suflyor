@@ -2040,11 +2040,11 @@ async fn maybe_spawn_auto_tile(
                         .into(),
                         answer: if ui_is_ru {
                             format!(
-                                    "**Не получаю ответ от AI:** {reason}\n\nАвто-подсказки приостановлены, пока AI не ответит. Проверьте локальный AI-сервер или AI-мост (Настройки -> AI-провайдеры). Можно перезапустить приложение значком «Аварийный перезапуск» на панели."
+                                    "**Не получаю ответ от AI:** {reason}\n\nАвто-подсказки приостановлены, пока AI не ответит. Проверьте локальный AI-сервер или AI-мост (Настройки -> Модели ИИ). Можно перезапустить приложение значком «Аварийный перезапуск» на панели."
                                 )
                         } else {
                             format!(
-                                    "**No answer from the AI:** {reason}\n\nAuto hints are paused until the AI answers. Check the local AI server or the AI bridge (Settings -> AI providers). You can restart the app using the 'Emergency restart' icon on the bar."
+                                    "**No answer from the AI:** {reason}\n\nAuto hints are paused until the AI answers. Check the local AI server or the AI bridge (Settings -> AI models). You can restart the app using the 'Emergency restart' icon on the bar."
                                 )
                         },
                         source: "ai_error".into(),
@@ -2378,7 +2378,7 @@ const DEBRIEF_MIN_MIC_LINES: usize = 5;
 /// the wording changes. The other reasons (disabled / too-short / no-speech) stay
 /// silent and need no constant.
 const SKIP_AI_NOT_CONFIGURED: &str =
-    "AI not configured — enable a provider in Settings → AI providers";
+    "AI not configured — enable a provider in Settings → AI models";
 const SKIP_NOT_ENOUGH_MIC: &str = "not enough mic lines for meaningful debrief";
 
 /// Phase E5 — gate the debrief call. `Ok(())` means the debrief
@@ -2450,10 +2450,10 @@ pub fn maybe_run_debrief(
                 .count();
             let notice: Option<String> = if reason == SKIP_AI_NOT_CONFIGURED {
                 Some(if is_ru {
-                    "Коучинг включён, но AI не настроен — откройте Настройки → AI-провайдеры."
+                    "Коучинг включён, но AI не настроен — откройте Настройки → Модели ИИ."
                         .to_string()
                 } else {
-                    "Coaching is on, but no AI provider is configured — open Settings → AI providers."
+                    "Coaching is on, but no AI provider is configured — open Settings → AI models."
                         .to_string()
                 })
             } else if reason == SKIP_NOT_ENOUGH_MIC && mic_lines >= 1 {

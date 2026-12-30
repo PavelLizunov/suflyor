@@ -47,12 +47,7 @@ pub(crate) fn ai_provider_index(provider: &str, is_macos: bool) -> i32 {
         ("codex", false) => 4,
         ("codex", true) => -1,
         ("mlx", true) => 4,
-        // Windows appends "Ninitux P100" after the four existing cloud-service
-        // entries (index 4 -> provider index 5), so the active P100 route is
-        // named instead of appearing as the selected bridge. The macOS provider
-        // combo has no P100 entry yet, so keep its legacy selection.
-        ("p100", false) => 5,
-        ("p100", true) => 0,
+        ("p100", _) => 5,
         ("subscription", true) => -2,
         ("subscription", false) => -1,
         // "cloud" and unknown providers both use the legacy bridge page.
@@ -451,8 +446,28 @@ pub(crate) fn open_settings(
         let state_w = state.clone();
         let ow = overlay_weak.clone();
         let registry_w = registry.clone();
+        let settings = win.as_weak();
         win.on_open_wizard_clicked(move || {
+            let subscription = settings.upgrade().is_some_and(|w| {
+                w.get_active_tab() == 11
+                    && if cfg!(target_os = "macos") {
+                        w.get_ai_provider_index() == 5
+                    } else {
+                        w.get_model_source_page() == 2 && w.get_cloud_service_index() >= 4
+                    }
+            });
             open_wizard(&wz, &cfg_w, &state_w, &ow, &st, &registry_w);
+            if subscription {
+                if let Some(w) = wz.borrow().as_ref() {
+                    if w.get_p100_available() && !w.get_setup_busy() && w.get_automatic_phase() == 0
+                    {
+                        w.set_step(0);
+                        if !w.get_p100_mode() {
+                            w.invoke_p100_open();
+                        }
+                    }
+                }
+            }
         });
     }
 
@@ -1161,23 +1176,20 @@ pub(crate) fn component_row_copy(
             if ru {
                 (
                     "Движок (llama.cpp)",
-                    "Настройки → AI-провайдеры → Тонкая настройка",
+                    "Настройки → Модели ИИ → Тонкая настройка",
                 )
             } else {
-                (
-                    "Engine (llama.cpp)",
-                    "Settings → AI providers → Fine tuning",
-                )
+                ("Engine (llama.cpp)", "Settings → AI models → Fine tuning")
             }
         }
         ComponentKind::LocalModel => {
             if ru {
                 (
                     "Локальная модель AI",
-                    "Настройки → AI-провайдеры → Выберите модель",
+                    "Настройки → Модели ИИ → Выберите модель",
                 )
             } else {
-                ("Local AI model", "Settings → AI providers → Choose a model")
+                ("Local AI model", "Settings → AI models → Choose a model")
             }
         }
         ComponentKind::Stt => {
@@ -1270,7 +1282,7 @@ pub(crate) fn populate_component_rows(
             // «Открыть» jump target for the heavy components (their full installer
             // with progress + cancel lives in a dedicated panel); -1 = inline.
             let jump_tab: i32 = match c.kind {
-                ComponentKind::Engine | ComponentKind::LocalModel => 11, // AI providers
+                ComponentKind::Engine | ComponentKind::LocalModel => 11, // AI models
                 ComponentKind::Stt => 12,                                // STT
                 ComponentKind::Voices | ComponentKind::Ocr => -1,
             };
@@ -1289,7 +1301,7 @@ pub(crate) fn populate_component_rows(
             } else {
                 component_row_copy(c.kind, ru)
             };
-            // Local assets can be downloaded ahead of time from AI providers;
+            // Local assets can be downloaded ahead of time from AI models;
             // keep their Open action available even while answers use the cloud.
             let optional_local =
                 matches!(c.kind, ComponentKind::Engine | ComponentKind::LocalModel)
@@ -1301,9 +1313,9 @@ pub(crate) fn populate_component_rows(
             };
             let hint = if optional_local {
                 if ru {
-                    "Необязательно: можно скачать заранее в AI-провайдерах".to_string()
+                    "Необязательно: можно скачать заранее в разделе «Модели ИИ»".to_string()
                 } else {
-                    "Optional: download ahead of time in AI providers".to_string()
+                    "Optional: download ahead of time in AI models".to_string()
                 }
             } else if needed {
                 hint.to_string()
@@ -1445,9 +1457,9 @@ pub(crate) fn active_rows(snap: &overlay_backend::config::Config) -> Vec<Compone
                 endpoint_ready(&answers, snap.endpoint_has_auth(&answers)),
                 endpoint_detail(&snap.ai_provider, &answers, ru),
                 if ru {
-                    "Не настроено: укажите ключ и модель в AI-провайдерах"
+                    "Не настроено: укажите ключ и модель в разделе «Модели ИИ»"
                 } else {
-                    "Not set up: enter the key and model in AI providers"
+                    "Not set up: enter the key and model in AI models"
                 },
             )
         };
@@ -2515,11 +2527,11 @@ mod tests {
         // Spot-check the wording the tester sees.
         assert_eq!(
             component_row_copy(ComponentKind::LocalModel, true).1,
-            "Настройки → AI-провайдеры → Выберите модель"
+            "Настройки → Модели ИИ → Выберите модель"
         );
         assert_eq!(
             component_row_copy(ComponentKind::LocalModel, false).1,
-            "Settings → AI providers → Choose a model"
+            "Settings → AI models → Choose a model"
         );
         assert_eq!(
             component_row_copy(ComponentKind::Engine, false).0,
@@ -2547,7 +2559,7 @@ mod tests {
         assert_eq!(ai_provider_index("codex", false), 4);
         assert_eq!(ai_provider_index("cloud", true), 0);
         assert_eq!(ai_provider_index("local", true), 1);
-        assert_eq!(ai_provider_index("p100", true), 0);
+        assert_eq!(ai_provider_index("p100", true), 5);
         assert_eq!(ai_provider_index("p100", false), 5);
     }
 

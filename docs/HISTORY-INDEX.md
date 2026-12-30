@@ -244,3 +244,4 @@ commit remains reachable through this closeout branch and its merge ancestry.
 | docs/audit-2026-12-29-perf-all/ | 8b404ee35dfcdcc3ebd0a8c5efa83023ad870426 | Cross-platform performance checks |
 | docs/audit-2026-12-29-ui-04/ | bf6b8c89816a2db521f97e8b3c8bc24ba5f0c810 | UI 04 test conditions and minimum tile regression |
 | docs/audit-2026-12-29-live-answer/ | 6799f6e2ac4ef946f7060d669ece91e95e2b6e3e | Live answer latency experiments |
+| docs/audit-2026-12-31-settings/ | 3f29e3129e5e4d1f1ee92104120a97d03d8c5bcc | Settings and subscription checks |

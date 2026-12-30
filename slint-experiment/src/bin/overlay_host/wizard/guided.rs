@@ -81,7 +81,7 @@ fn caption(choice: Choice, ru: bool) -> &'static str {
         Choice::UseInstalled => text(ru,"Use the local model already on this computer.","Использовать локальную модель, которая уже есть на этом компьютере."),
         Choice::StrataSq10 => text(ru,"Strata · Inkling 2 Mini SQ-10. Model download 10.5 GB plus engine files. Text only, 8K context.","Strata · Inkling 2 Mini SQ-10. Модель 10,5 ГБ плюс файлы движка. Только текст, контекст 8K."),
         Choice::StrataSq15 => text(ru,"Strata · Inkling 2 Mini SQ-15. Model download 14.4 GB plus engine files. Text only, 8K context.","Strata · Inkling 2 Mini SQ-15. Модель 14,4 ГБ плюс файлы движка. Только текст, контекст 8K."),
-        Choice::ConnectServer => text(ru,"Connect a Strata server on another computer in AI providers. No supported local profile was found.","Откройте «Провайдеры AI» и подключите Strata на другом компьютере. Подходящий локальный профиль не найден."),
+        Choice::ConnectServer => text(ru,"Connect a Strata server on another computer in AI models. No supported local profile was found.","Откройте «Провайдеры AI» и подключите Strata на другом компьютере. Подходящий локальный профиль не найден."),
     }
 }
 

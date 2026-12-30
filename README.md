@@ -117,7 +117,14 @@ details. Check screen-sharing behavior with your own meeting software.
 
 ### Local AI (optional)
 
-**Settings, AI providers** separates downloading models from using them.
+Open **Settings → AI models**. On Windows and Omarchy, **On this PC**
+lists installed models, **Servers** lets you choose a server and model ID,
+and **Cloud services** includes Ninitux AI. Open **Download models** to
+browse the catalogue. **Check compatibility** installs the Strata tools
+and checks this computer without downloading model weights. Unchecked
+variants stay separate from incompatible ones. A verified subscription
+reuses the saved link. Use **Change subscription link** to replace it.
+
 Download ahead of time without switching text, screenshot or speech-recognition
 routes. Choose **Use** to start and verify a downloaded local model before it
 becomes the answer provider. On Windows, the built-in engine uses llama.cpp;

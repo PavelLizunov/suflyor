@@ -14,6 +14,11 @@ ColumnLayout {
   readonly property bool subscription: p("p100-mode", false)
   readonly property int phase: p("automatic-phase", 0)
   readonly property int step: p("p100-phase", 0)
+  readonly property bool connected: subscription && [6, 7, 8, 9, 11].includes(step)
+  property bool editingLink: false
+  readonly property bool showLink: editingLink || (!connected && !checking)
+  onStepChanged: editingLink = false
+  onSubscriptionChanged: editingLink = false
   readonly property bool busy: p("setup-busy", false)
   readonly property bool checking: p("p100-busy", false)
   readonly property bool speechBusy: p("p100-speech-busy", false)
@@ -29,7 +34,7 @@ ColumnLayout {
   }
 
   Note {
-    text: root.tr(root.subscription ? "Set up with my subscription" : "Set up this computer")
+    text: root.tr(root.connected ? "Subscription connected" : root.subscription ? "Set up with my subscription" : "Set up this computer")
     font.pixelSize: Commons.Style.font.heading
     font.bold: true
   }
@@ -95,9 +100,15 @@ ColumnLayout {
   ColumnLayout {
     visible: root.subscription
     Layout.fillWidth: true
-    Note { text: root.tr("Suflyor looks for VPNRouter on this PC. If no subscription is found, paste your personal link once. The public Boosty page is not a sign-in link.") }
+    Small.Action {
+      visible: root.connected && !root.speechBusy && !root.voiceBusy && !root.checking
+      text: root.tr(root.editingLink ? "Keep current link" : "Change subscription link")
+      onClicked: root.editingLink = !root.editingLink
+    }
+    Note { visible: root.showLink; text: root.tr("Suflyor looks for VPNRouter on this PC. If no subscription is found, paste your personal link once. The public Boosty page is not a sign-in link.") }
     Small.Input {
       Layout.fillWidth: true
+      visible: root.showLink
       text: root.p("p100-link", "")
       password: true
       enabled: !root.checking
@@ -139,7 +150,12 @@ ColumnLayout {
       }
     }
     Note { text: root.p("subscription-voice-status", "") }
-    Small.Action { visible: root.step === 6 && root.p("p100-text-only-option", false); text: root.tr("Continue without speech setup"); onClicked: root.call("p100-text-only") }
+    Small.Action {
+      visible: root.step === 6 && root.p("p100-text-only-option", false)
+      enabled: !root.checking && !root.voiceBusy
+      text: root.tr("Start working")
+      onClicked: root.call("p100-text-only")
+    }
     Small.Input {
       id: question
       visible: root.step === 8
@@ -152,7 +168,7 @@ ColumnLayout {
     Note { text: root.p("p100-answer", "") }
     Small.Action { visible: [8, 9, 11].includes(root.step); text: root.tr("Start working"); onClicked: root.call("finished") }
     Small.Action { text: root.tr("Use my own speech recognition"); enabled: !root.checking; onClicked: root.view.openSettings(12) }
-    Small.Action { text: root.tr("Get a subscription on Boosty"); onClicked: root.call("p100-open-boosty") }
+    Small.Action { visible: root.showLink && !root.connected; text: root.tr("Get a subscription on Boosty"); onClicked: root.call("p100-open-boosty") }
     Small.Action { text: root.tr("Choose another setup"); enabled: !root.checking; onClicked: { question.clear(); root.call("p100-back") } }
   }
 }

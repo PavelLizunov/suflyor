@@ -202,7 +202,7 @@ Column {
     }
     C.SettingsButtonsRow {
       C.SettingsButton {
-        text: root.tr("Connect Ninitux AI")
+        text: root.tr(root.provider === 5 ? "Manage Ninitux AI" : "Connect Ninitux AI")
         enabled: root.idle && !root.p("server-busy", false)
         onClicked: root.openP100()
       }
@@ -221,7 +221,7 @@ Column {
     width: Math.max(0, root.width - root.padding * 2)
     C.SettingsButton { text: root.tr("On this PC"); selected: !root.advanced && root.page === 0; onClicked: root.browse(0) }
     C.SettingsButton { text: root.tr("Servers"); selected: !root.advanced && (root.page === 4 || root.page === 1); onClicked: root.browse(4) }
-    C.SettingsButton { text: root.tr("Download model"); selected: !root.advanced && root.page === 3; onClicked: root.browse(3) }
+    C.SettingsButton { text: root.tr("Download models"); selected: !root.advanced && root.page === 3; onClicked: root.browse(3) }
     C.SettingsButton { text: root.tr("Cloud services"); selected: !root.advanced && root.page === 2; onClicked: root.browse(2) }
   }
 
@@ -385,7 +385,7 @@ Column {
     }
     C.SettingsCaption {
       visible: root.cloudService >= 4
-      text: root.tr(root.cloudService === 4 ? "Ninitux AI is connected through guided setup. Reconnect it there to change the model or the access link." : "The setup wizard connects text answers through your Ninitux subscription. Set up screenshots separately.")
+      text: root.tr(root.cloudService === 4 ? "View subscription models or change your link. Saved links are checked automatically." : "The setup wizard connects text answers through your Ninitux subscription. Set up screenshots separately.")
     }
     C.SettingsButton {
       visible: root.cloudService >= 4

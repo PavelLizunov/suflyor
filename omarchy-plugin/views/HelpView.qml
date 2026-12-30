@@ -117,7 +117,7 @@ Item {
         Tile.Label { Layout.fillWidth: true; text: root.tr("Hold a record button to record, release to send. While holding, swipe up to lock; releasing keeps recording. Click stop to send."); }
         Item { implicitHeight: Commons.Style.spacing.lg }
         Tile.Label { Layout.fillWidth: true; text: root.tr("Local model and vision"); color: Commons.Color.accent; font.bold: true; }
-        Tile.Label { Layout.fillWidth: true; text: root.tr("The answer model is chosen in Settings → AI providers, the screenshot model in Settings → Screenshots ({}). Speech recognition is set up in Settings → STT.", [root.labels[4]]); }
+        Tile.Label { Layout.fillWidth: true; text: root.tr("The answer model is chosen in Settings → AI models, the screenshot model in Settings → Screenshots ({}). Speech recognition is set up in Settings → STT.", [root.labels[4]]); }
         Item { implicitHeight: Commons.Style.spacing.lg }
         Tile.Label { Layout.fillWidth: true; text: root.tr("Read-aloud · recognition · compact mode"); color: Commons.Color.accent; font.bold: true; }
         Tile.Label {

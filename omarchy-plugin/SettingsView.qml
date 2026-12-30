@@ -68,7 +68,7 @@ Item {
     ["SESSION", 10, "Profile + context", "TabProfile", "user"],
     ["", 1, "Coaching", "TabCoaching", "coach"],
     ["AI", 15, "Components", "TabComponents", "update"],
-    ["", 11, "AI providers", "TabAiProviders", "ai"],
+    ["", 11, "AI models", "TabAiProviders", "ai"],
     ["", 17, "Screenshots", "TabScreenshots", "camera"],
     ["", 12, "STT", "TabStt", "stt"],
     ["", 5, "TTS", "TabTts", "voice"],

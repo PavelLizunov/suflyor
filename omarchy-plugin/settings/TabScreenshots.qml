@@ -61,7 +61,7 @@ Column {
       }
       C.StatusLine {
         text: root.service ? root.service.tr(!root.installable
-          ? "First install or select a compatible Strata folder in AI providers. The image helper must be present."
+          ? "First install or select a compatible Strata folder in AI models. The image helper must be present."
           : root.visionEnabled && root.provider === 1 && root.aiProvider === 1 && root.strataActive ? "Enabled for screenshots"
           : root.downloaded ? "Downloaded. Select Strata for text first, then enable screenshots."
           : "Not downloaded", []) : ""
@@ -195,11 +195,11 @@ Column {
     }
     C.SettingsCaption {
       visible: root.provider === 4
-      text: root.service ? root.service.tr("Screenshots use the OpenAI API model set in AI providers. If you also use the OpenAI API for answers, changing the model affects both.", []) : ""
+      text: root.service ? root.service.tr("Screenshots use the OpenAI API model set in AI models. If you also use the OpenAI API for answers, changing the model affects both.", []) : ""
     }
     C.SettingsCaption {
       visible: root.provider === 5
-      text: root.service ? root.service.tr("Screenshots use the Anthropic API model set in AI providers. If you also use the Anthropic API for answers, changing the model affects both.", []) : ""
+      text: root.service ? root.service.tr("Screenshots use the Anthropic API model set in AI models. If you also use the Anthropic API for answers, changing the model affects both.", []) : ""
     }
     C.WrapBlock {
       visible: root.provider === 6

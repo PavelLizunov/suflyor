@@ -23,7 +23,7 @@ Item {
     root.call("open-setup-settings", [tab])
   }
   Accessible.name: root.tr("Setup wizard")
-  readonly property bool guided: step === 0 && (!manualMode || p("p100-mode", false)) && p("automatic-available", false)
+  readonly property bool guided: step === 0 && (p("p100-mode", false) || (!manualMode && p("automatic-available", false)))
   readonly property int step: p("step", 0)
   onStepChanged: if (cardViewport && cardViewport.contentItem) cardViewport.contentItem.contentY = 0
   readonly property var checks: [
@@ -66,12 +66,13 @@ Item {
     view: root
     closeCallback: "cancelled"
     title: root.tr("Setup wizard")
-    note: root.tr("Step {} of 7", [root.step + 1])
+    note: root.guided ? "" : root.tr("Step {} of 7", [root.step + 1])
     RowLayout {
       anchors.fill: parent
       spacing: Commons.Style.spacing.lg
       Controls.ScrollView {
         id: railViewport
+        visible: !root.guided
         Layout.preferredWidth: Commons.Style.space(164)
         Layout.fillHeight: true
         contentWidth: availableWidth
@@ -142,7 +143,7 @@ Item {
           }
         }
       }
-      Rectangle { Layout.fillHeight: true; Layout.preferredWidth: Commons.Style.space(1); color: Commons.Style.normalBorderColor }
+      Rectangle { visible: !root.guided; Layout.fillHeight: true; Layout.preferredWidth: Commons.Style.space(1); color: Commons.Style.normalBorderColor }
       ColumnLayout {
         Layout.fillWidth: true
         Layout.fillHeight: true
@@ -178,7 +179,7 @@ Item {
                 Small.Action { text: root.tr("Choose providers manually"); enabled: !root.p("setup-busy", false); onClicked: root.manualMode = true }
               }
               ColumnLayout {
-                visible: root.step === 0 && root.manualMode
+                visible: root.step === 0 && root.manualMode && !root.guided
                 Layout.fillWidth: true
                 spacing: Commons.Style.spacing.sm
                 Tile.Label {
