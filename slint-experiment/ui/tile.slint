@@ -276,6 +276,7 @@ export component TileWindow inherits Window {
     in-out property <bool> term-busy: false;
     // A failed request also has text. Only a completed definition is speakable.
     in-out property <bool> term-ready: false;
+    private property <bool> short-tile: root.height <= 240px;
     private property <bool> definition-open: root.term-path.length > 0 && !root.select-mode;
     // A term clicked under the answer (false) or inside the open definition (true).
     callback term-opened(string, bool);
@@ -873,7 +874,7 @@ export component TileWindow inherits Window {
                         wrap: word-wrap;
                         overflow: elide;
                         // Keep at least two answer lines visible in minimum-height tiles (360×200).
-                        max-height: root.height <= 240px ? 2 * 16px : 5 * 16px;
+                        max-height: root.short-tile ? 2 * 16px : 5 * 16px;
                     }
                 }
             }
@@ -883,7 +884,8 @@ export component TileWindow inherits Window {
             // detector trigger spawned this tile (Keyword "docker",
             // Question "...", every-line). Hidden when trigger-label
             // is empty (manual F9 ask or F6 spawn) or just repeats the title.
-            if !root.definition-open && root.trigger-label != ""
+            // In a short tile this row would displace the first answer line.
+            if !root.short-tile && !root.definition-open && root.trigger-label != ""
                 && root.trigger-label.to-lowercase() != root.tile-title.to-lowercase() : Rectangle {
                 height: 22px;
                 horizontal-stretch: 1;
@@ -1023,13 +1025,12 @@ export component TileWindow inherits Window {
                             border-width: 1px;
                             border-color: Theme.accent.with-alpha(0.55);
                             user-layout := VerticalLayout {
-                                private property <bool> compact: root.height <= 240px;
                                 private property <bool> expanded: false;
                                 // SelectableText sizes itself to all wrapped lines. In a short
                                 // tile, preview one line and keep the original text expandable.
-                                padding: user-layout.compact ? Metrics.space-xs : Metrics.space-sm;
+                                padding: root.short-tile ? Metrics.space-xs : Metrics.space-sm;
                                 spacing: Metrics.space-xs;
-                                if user-layout.compact : HorizontalLayout {
+                                if root.short-tile : HorizontalLayout {
                                     spacing: Metrics.space-sm;
                                     Text {
                                         text: user-layout.expanded ? @tr("You") : block.display-text;
@@ -1048,13 +1049,13 @@ export component TileWindow inherits Window {
                                         clicked => { user-layout.expanded = !user-layout.expanded; }
                                     }
                                 }
-                                if !user-layout.compact : Text {
+                                if !root.short-tile : Text {
                                     text: @tr("You");
                                     font-size: Metrics.font-caption;
                                     font-weight: 700;
                                     color: Theme.accent;
                                 }
-                                if !user-layout.compact || user-layout.expanded : SelectableText {
+                                if !root.short-tile || user-layout.expanded : SelectableText {
                                     text: block.display-text;
                                     source-text: block.text;
                                     font-size: Metrics.font-body;

@@ -26,7 +26,7 @@ pub fn clear() {
 // a bitmap from a DIB. Decline any other format we cannot round-trip safely.
 use clipboard_win::{formats::*, raw, Clipboard};
 use windows::Win32::{
-    Foundation::HWND,
+    Foundation::{SetLastError, HWND, WIN32_ERROR},
     UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
 };
 
@@ -67,9 +67,15 @@ fn snapshot_formats(
     Some(data)
 }
 
+// A fresh Windows session can have sequence zero before the first copy.
+// Never treat an unknown sequence as a safe baseline for existing data.
+fn baseline_sequence(sequence: Option<std::num::NonZeroU32>, empty: bool) -> Option<u32> {
+    sequence.map(|n| n.get()).or_else(|| empty.then_some(0))
+}
+
 pub struct SelectionClipboard {
     original: Vec<(u32, Vec<u8>)>,
-    sequence: std::num::NonZeroU32,
+    sequence: u32,
     target: u32,
 }
 
@@ -80,6 +86,8 @@ impl SelectionClipboard {
         let target = process(unsafe { GetForegroundWindow() })?;
         let _clipboard = Clipboard::new_attempts(10).ok()?;
         let formats: Vec<_> = raw::EnumFormats::new().collect();
+        // CountClipboardFormats uses zero for both an empty clipboard and failure.
+        unsafe { SetLastError(WIN32_ERROR(0)) };
         if raw::count_formats()? != formats.len() {
             return None;
         }
@@ -93,7 +101,7 @@ impl SelectionClipboard {
         })?;
         Some(Self {
             original,
-            sequence: raw::seq_num()?,
+            sequence: baseline_sequence(raw::seq_num(), formats.is_empty())?,
             target,
         })
     }
@@ -102,7 +110,7 @@ impl SelectionClipboard {
     /// different application or speaking previous clipboard contents.
     pub fn finish(self) -> Result<Option<String>, &'static str> {
         let _clipboard = Clipboard::new_attempts(20).map_err(|_| "clipboard busy")?;
-        if raw::seq_num().ok_or("clipboard unavailable")? == self.sequence {
+        if raw::seq_num().ok_or("clipboard unavailable")?.get() == self.sequence {
             return Ok(None);
         }
         if let Some(owner) = raw::get_owner().and_then(|h| process(HWND(h.as_ptr()))) {
@@ -126,6 +134,15 @@ impl SelectionClipboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_sequence_is_safe_only_for_an_empty_clipboard() {
+        let known = std::num::NonZeroU32::new(7);
+        assert_eq!(baseline_sequence(None, true), Some(0));
+        assert_eq!(baseline_sequence(None, false), None);
+        assert_eq!(baseline_sequence(known, false), Some(7));
+        assert_eq!(baseline_sequence(known, true), Some(7));
+    }
 
     #[test]
     fn keeps_rich_text_and_images_without_treating_a_gdi_handle_as_bytes() {
