@@ -390,8 +390,8 @@ Column {
     C.SettingsButton {
       visible: root.cloudService >= 4
       enabled: root.idle
-      text: root.tr("Open guided setup")
-      onClicked: root.cloudService === 4 ? root.openP100() : root.call("open-wizard-clicked")
+      text: root.tr("Manage Ninitux AI")
+      onClicked: root.openP100()
     }
     ApiDraft { visible: root.cloudService === 1; api: "openai" }
     ApiDraft { visible: root.cloudService === 2; api: "anthropic" }

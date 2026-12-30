@@ -267,3 +267,36 @@ fn model_sources_keep_a_single_form_and_wrap_errors_in_both_languages() {
         win.hide().expect("hide Settings");
     }
 }
+
+#[test]
+fn subscription_setup_keeps_manual_navigation_and_sign_up_out_of_verified_steps() {
+    i_slint_backend_testing::init_no_event_loop();
+    let win = ui::WizardWindow::new().expect("create setup wizard");
+    win.set_manual_mode(true);
+    win.set_p100_mode(true);
+    win.set_p100_text_only_option(true);
+    win.show().expect("show setup wizard");
+    let visible = |label| {
+        ElementHandle::find_by_accessible_label(&win, label)
+            .next()
+            .is_some()
+    };
+    for phase in [6, 7, 8, 10, 11] {
+        win.set_p100_phase(phase);
+        slint::platform::update_timers_and_animations();
+        assert!(!visible("Next"));
+        assert!(!visible("Get a subscription on Boosty"));
+        assert!(visible("Change subscription link"), "phase {phase}");
+        if phase == 6 {
+            assert!(visible("Start working"));
+        }
+        if phase == 10 {
+            assert!(visible("Use Ninitux AI for answers"));
+            assert!(!visible("Start working"));
+        }
+    }
+    win.set_p100_phase(0);
+    assert!(!visible("Change subscription link"));
+    assert!(visible("Check again"));
+    win.hide().expect("close setup wizard");
+}

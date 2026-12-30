@@ -15,8 +15,9 @@ ColumnLayout {
   readonly property int phase: p("automatic-phase", 0)
   readonly property int step: p("p100-phase", 0)
   readonly property bool connected: subscription && [6, 7, 8, 9, 11].includes(step)
+  readonly property bool subscriptionKnown: connected || step === 10
   property bool editingLink: false
-  readonly property bool showLink: editingLink || (!connected && !checking)
+  readonly property bool showLink: editingLink || (!subscriptionKnown && !checking)
   onStepChanged: editingLink = false
   onSubscriptionChanged: editingLink = false
   readonly property bool busy: p("setup-busy", false)
@@ -34,7 +35,7 @@ ColumnLayout {
   }
 
   Note {
-    text: root.tr(root.connected ? "Subscription connected" : root.subscription ? "Set up with my subscription" : "Set up this computer")
+    text: root.tr(root.connected ? "Subscription connected" : root.step === 10 ? "Ninitux subscription" : root.subscription ? "Set up with my subscription" : "Set up this computer")
     font.pixelSize: Commons.Style.font.heading
     font.bold: true
   }
@@ -101,7 +102,7 @@ ColumnLayout {
     visible: root.subscription
     Layout.fillWidth: true
     Small.Action {
-      visible: root.connected && !root.speechBusy && !root.voiceBusy && !root.checking
+      visible: root.subscriptionKnown && !root.speechBusy && !root.voiceBusy && !root.checking
       text: root.tr(root.editingLink ? "Keep current link" : "Change subscription link")
       onClicked: root.editingLink = !root.editingLink
     }
@@ -168,7 +169,7 @@ ColumnLayout {
     Note { text: root.p("p100-answer", "") }
     Small.Action { visible: [8, 9, 11].includes(root.step); text: root.tr("Start working"); onClicked: root.call("finished") }
     Small.Action { text: root.tr("Use my own speech recognition"); enabled: !root.checking; onClicked: root.view.openSettings(12) }
-    Small.Action { visible: root.showLink && !root.connected; text: root.tr("Get a subscription on Boosty"); onClicked: root.call("p100-open-boosty") }
+    Small.Action { visible: root.showLink && !root.subscriptionKnown; text: root.tr("Get a subscription on Boosty"); onClicked: root.call("p100-open-boosty") }
     Small.Action { text: root.tr("Choose another setup"); enabled: !root.checking; onClicked: { question.clear(); root.call("p100-back") } }
   }
 }

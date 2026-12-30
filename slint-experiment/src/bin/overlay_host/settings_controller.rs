@@ -48,7 +48,7 @@ pub(crate) fn ai_provider_index(provider: &str, is_macos: bool) -> i32 {
         ("codex", true) => -1,
         ("mlx", true) => 4,
         ("p100", _) => 5,
-        ("subscription", true) => -2,
+        ("subscription", true) => 5,
         ("subscription", false) => -1,
         // "cloud" and unknown providers both use the legacy bridge page.
         _ => 0,
@@ -2554,7 +2554,7 @@ mod tests {
     #[test]
     fn codex_has_no_fake_cloud_selection_on_macos() {
         assert_eq!(ai_provider_index("codex", true), -1);
-        assert_eq!(ai_provider_index("subscription", true), -2);
+        assert_eq!(ai_provider_index("subscription", true), 5);
         assert_eq!(ai_provider_index("subscription", false), -1);
         assert_eq!(ai_provider_index("codex", false), 4);
         assert_eq!(ai_provider_index("cloud", true), 0);

@@ -28,6 +28,9 @@ pub(super) fn return_from_setup_settings() {
         .with_borrow_mut(Option::take)
         .and_then(|handle| handle.upgrade())
     {
+        if w.get_p100_mode() {
+            w.invoke_p100_open();
+        }
         present_window_stealth_aware(&w, |hwnd| {
             let _ = slint_replay::win32::set_skip_taskbar(hwnd, true);
             focus_window(hwnd);
@@ -675,6 +678,13 @@ pub(crate) fn open_wizard(
     {
         let slot = slot_ref.borrow();
         if let Some(existing) = slot.as_ref() {
+            #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
+            if !existing.window().is_visible() {
+                RETURN_FROM_SETTINGS.with_borrow_mut(|slot| *slot = None);
+                if existing.get_p100_mode() {
+                    existing.invoke_p100_open();
+                }
+            }
             let _ = existing.show();
             if let Ok(hwnd) = grab_hwnd(existing.window()) {
                 focus_window(hwnd);

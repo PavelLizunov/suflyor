@@ -157,7 +157,7 @@ export component WizardWindow inherits Window {
     private property <bool> automatic-page: root.step == 0 && (root.p100-mode || (root.automatic-available && !root.manual-mode));
     private property <string> setup-goal;
 
-    // "Connect P100" mode: one subscription field, automatic check after a
+    // Subscription mode: one subscription field, automatic check after a
     // complete paste, then a real answer and the same speech verification as
     // the manual wizard. All state is separate from the automatic flow so an
     // asynchronous callback from one mode can never overwrite the other.
@@ -175,8 +175,9 @@ export component WizardWindow inherits Window {
     in-out property <bool> p100-waiting;
     in-out property <int> p100-phase;
     private property <bool> subscription-ready: (root.p100-phase >= 6 && root.p100-phase <= 9) || root.p100-phase == 11;
+    private property <bool> subscription-known: root.subscription-ready || root.p100-phase == 10;
     private property <bool> editing-link;
-    private property <bool> show-link: root.editing-link || (!root.subscription-ready && !root.p100-busy);
+    private property <bool> show-link: root.editing-link || (!root.subscription-known && !root.p100-busy);
     changed p100-phase => { root.editing-link = false; }
     in-out property <string> p100-detail;
     in-out property <string> p100-speech-detail;
@@ -344,7 +345,7 @@ export component WizardWindow inherits Window {
                         // Step 1 — mode
                         if root.automatic-page: VerticalLayout {
                             spacing: Metrics.space-sm;
-                            // P100 owns the whole card so its ScrollView reaches
+                            // The subscription view owns the whole card so its ScrollView reaches
                             // the bottom actions; other automatic phases keep
                             // their content height and the trailing spacer.
                             vertical-stretch: root.p100-mode ? 1 : 0;
@@ -391,7 +392,7 @@ export component WizardWindow inherits Window {
                                 if root.automatic-phase == 2 || root.automatic-phase == 3 || root.automatic-phase == 5: Button { text: @tr("Choose another model"); clicked => { root.find-online-model = true; root.automatic-stop(); } }
                                 if root.automatic-phase == 0 && (!root.p100-available || root.advanced-local): Button { text: @tr("Choose providers manually"); clicked => { root.manual-mode = true; root.manual-mode-chosen(); } }
                             }
-                            // "Connect P100": a single subscription field. The host
+                            // Subscription: a single subscription field. The host
                             // checks a complete paste automatically and keeps the
                             // sign-in after the subscription is recognized.
                             if root.p100-mode: ScrollView {
@@ -400,8 +401,8 @@ export component WizardWindow inherits Window {
                                 VerticalLayout {
                                     spacing: Metrics.space-sm;
                                     padding-right: 14px;
-                                    Text { text: root.subscription-ready ? @tr("Subscription connected") : @tr("Set up with my subscription"); font-size: Metrics.font-heading; font-weight: 700; color: Theme.text-primary; }
-                                    if root.subscription-ready && !root.p100-speech-busy && !root.subscription-voice-busy && !root.p100-busy: Button { text: root.editing-link ? @tr("Keep current link") : @tr("Change subscription link"); clicked => { root.editing-link = !root.editing-link; } }
+                                    Text { text: root.subscription-ready ? @tr("Subscription connected") : root.p100-phase == 10 ? @tr("Ninitux subscription") : @tr("Set up with my subscription"); font-size: Metrics.font-heading; font-weight: 700; color: Theme.text-primary; }
+                                    if root.subscription-known && !root.p100-speech-busy && !root.subscription-voice-busy && !root.p100-busy: Button { text: root.editing-link ? @tr("Keep current link") : @tr("Change subscription link"); clicked => { root.editing-link = !root.editing-link; } }
                                     if root.show-link: Text { text: @tr("Suflyor looks for VPNRouter on this PC. If no subscription is found, paste your personal link once. The public Boosty page is not a sign-in link."); wrap: word-wrap; color: Theme.text-secondary; }
                                     if root.show-link: LineEdit {
                                         text <=> root.p100-link;
@@ -411,7 +412,7 @@ export component WizardWindow inherits Window {
                                         edited(text) => { root.p100-link-edited(text); }
                                         accepted => { root.p100-check(); }
                                     }
-                                    if root.show-link && !root.subscription-ready: Text {
+                                    if root.show-link && !root.subscription-known: Text {
                                         text: @tr("Get a subscription on Boosty");
                                         color: Theme.accent;
                                         font-size: Metrics.font-caption;

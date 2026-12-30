@@ -2388,6 +2388,10 @@ pub(super) fn wire(
             }
             w.set_manual_mode(false);
             w.set_p100_mode(true);
+            w.set_p100_model(SharedString::default());
+            w.set_p100_probe_answer(SharedString::default());
+            w.set_p100_speech_detail(SharedString::default());
+            w.set_p100_answer(SharedString::default());
             w.set_p100_phase(PHASE_FORM);
             w.set_p100_busy(false);
             w.set_p100_waiting(false);
@@ -2487,6 +2491,9 @@ pub(super) fn wire(
             *lock(&rt.link) = None;
             show_grant_choices(&w, &rt);
             set_form(&w);
+            w.set_p100_model(SharedString::default());
+            w.set_p100_probe_answer(SharedString::default());
+            w.set_p100_answer(SharedString::default());
             w.set_p100_speech_detail(SharedString::default());
             w.set_p100_detail(SharedString::default());
             let typed = typed.to_string();
