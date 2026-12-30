@@ -494,6 +494,20 @@ pub struct SystemAudioCollector {
 }
 
 impl SystemAudioCollector {
+    /// A meeting can start on the microphone alone. Only acknowledge
+    /// system audio after this hold has collected a system chunk.
+    #[cfg(target_os = "linux")]
+    pub fn has_samples(&self) -> bool {
+        self.rt.as_ref().is_some_and(|rt| {
+            let state = lock(rt);
+            state.session_gen == self.generation
+                && state
+                    .system_audio_collector
+                    .as_ref()
+                    .is_some_and(|samples| !samples.is_empty())
+        })
+    }
+
     fn take(&mut self) -> Option<Vec<i16>> {
         let rt = self.rt.take()?;
         let mut state = lock(&rt);
@@ -3274,11 +3288,50 @@ mod tests {
             state.system_audio_collector = Some(vec![13, 15]);
         }
         let second = collector(2);
+        #[cfg(target_os = "linux")]
+        {
+            assert!(!first.has_samples());
+            assert!(second.has_samples());
+        }
         assert_eq!(first.finish(), None);
         assert_eq!(second.finish(), Some(vec![13, 15]));
         lock(&rt).system_audio_collector = Some(Vec::new());
-        drop(collector(2));
+        let empty = collector(2);
+        #[cfg(target_os = "linux")]
+        assert!(!empty.has_samples());
+        drop(empty);
         assert!(lock(&rt).system_audio_collector.is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn meeting_hold_only_acknowledges_its_first_complete_system_chunk() {
+        let rt = crate::runtime_state::shared_runtime();
+        lock(&rt).system_audio_collector = Some(Vec::new());
+        let hold = SystemAudioCollector {
+            rt: Some(rt.clone()),
+            generation: lock(&rt).session_gen,
+        };
+        let mut empty = sample(AudioSource::System, 0);
+        empty.pcm_i16.clear();
+        for (chunk, ready) in [
+            (sample(AudioSource::Mic, 42), false),
+            (empty, false),
+            (sample(AudioSource::System, 0), true),
+            (sample(AudioSource::System, 7), true),
+        ] {
+            let (tx, rx) = tokio::sync::mpsc::channel(1);
+            let mut stt = forward_audio_chunks(rx, rt.clone(), None);
+            tx.send(chunk).await.unwrap();
+            drop(tx);
+            while stt.recv().await.is_some() {}
+            assert_eq!(hold.has_samples(), ready);
+        }
+        // Readiness is independent of loudness and must not consume initial silence.
+        assert_eq!(
+            hold.finish().unwrap(),
+            [vec![0; 320], vec![7; 320]].concat()
+        );
     }
 
     #[test]

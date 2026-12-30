@@ -6,6 +6,52 @@ Rules: a severity mark means the defect was confirmed in source; bold P0 or P1 a
 
 Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour in common use; P2 rare cases or degraded behaviour; P3 minor.
 
+## Linux voice startup, 2026-12-29
+
+### D-250 First hold reaches managed llama during its cold start   Severity: **P1**   Status: Candidate
+
+On Linux 49e2028d using the managed 12B QAT model, GigaAM correctly
+transcribed the first arithmetic question at 3.303 s. The answer tile
+reported an HTTP 503 at 3.305 s. The configured model became healthy
+at 15.147 s, but the question never received an answer. The tile
+remained in the failed state until exit. Keep speech capture and
+transcription usable while the app starts the local model. A cancelled
+request or a changed route must not be sent later.
+
+The candidate in #420 keeps capture and recognition available during
+startup. Two cold requests with a managed model received correct answers.
+Closing the tile or changing the selected route produced no submission.
+
+### D-249 Both Linux hold controls indicate recording before the device opens   Severity: **P1**   Status: Candidate
+
+On d01f3e51 the microphone press marks the input as recording before
+the device has opened. A 3 ms lead-in lost the first 12 ms of speech.
+The remaining 1,718.5 ms matched the input byte for byte. On 49e2028d
+all six microphone and six system holds lost the start of the reference
+utterance when playback began on the indicator. The missing intervals
+ranged from 8.25 to 15.75 ms and from 4.5 to 12 ms respectively.
+An unavailable microphone produced one positive recording signal.
+Four quick releases on each working microphone produced eight more,
+without any speech request. The next normal hold succeeded on both.
+
+The first two-input repair still lit the system recording indicator
+in an active meeting with a working microphone and an absent pinned
+output. Attaching a collector does not prove it has received system
+audio. Check for samples from the same meeting and repeat with a
+working output. A microphone chunk must never satisfy this check.
+
+The candidate in #420 waits for the first samples from the selected
+source. A completed hold or a different meeting cannot acknowledge it.
+
+### D-248 Native Russian Linux bar clips the right edge of Quit after an answer   Severity: P3   Status: Reproduced
+
+On d01f3e51 with the native Slint X11 QA build at scale 1, the 1280 × 64
+bar places the 30-pixel Quit control at x=1259 after one tile opens. The
+last nine pixels fall outside the window. Its centre remains visible.
+Idle, recording and English controls fit. This was present before the
+microphone timing work. The Omarchy plugin uses a different bar.
+The same Russian overflow and unaffected English layout were reproduced on 49e2028d.
+
 ## Entries
 
 ### D-247 A separate "ой, точнее" correction leaves the previous answer active   Severity: P2   Status: Candidate
