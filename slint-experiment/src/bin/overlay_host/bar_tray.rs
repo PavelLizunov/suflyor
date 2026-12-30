@@ -202,18 +202,15 @@ pub(super) fn spawn_relaunch() -> bool {
 /// loop cycle — reading the window rect immediately would still see the old
 /// width and mis-center.
 pub(super) fn apply_bar_size(overlay: &OverlayBarWindow, compact: bool) {
-    let (w, h) = if compact {
-        // Narrow SESSION strip (Glacier redesign): status pill + спросить +
-        // захватить + timer + expand in one row, over the live-status footer —
-        // two 22px rows like the full bar, just fewer chips. 680×64 also fits
-        // the explicit deep-lock label without crowding; kept in sync with
-        // overlay_bar.slint's compact min-width (660) + preferred-height (64).
-        (680.0_f32, 64.0_f32)
-    } else {
-        // 64 (was 86) — matches overlay_bar.slint preferred-height; trims the
-        // empty vertical band around the 22px chip row (design review #1).
-        (1280.0_f32, 64.0_f32)
-    };
+    let w = if compact { 680.0_f32 } else { 1280.0_f32 };
+    let h = 64.0_f32;
+    #[cfg(windows)]
+    let w = enum_monitors()
+        .into_iter()
+        .find(|m| m.is_primary)
+        .map(|m| (m.width() as f32 / overlay.window().scale_factor()).floor())
+        .filter(|width| *width > 0.0)
+        .map_or(w, |width| w.min(width));
     overlay.window().set_size(slint::LogicalSize::new(w, h));
     #[cfg(target_os = "linux")]
     resize_wayland_bar(overlay, w as i32, h as i32, None);
@@ -605,13 +602,16 @@ pub(super) fn apply_overlay_hwnd(
             .map(|(_, _, w, _)| w)
             .filter(|w| *w > 0)
             .unwrap_or_else(|| platform_window_width(o.window()));
-        let bar_h = bar_rect.map(|(_, _, _, h)| h).filter(|h| *h > 0).unwrap_or(64);
+        let bar_h = bar_rect
+            .map(|(_, _, _, h)| h)
+            .filter(|h| *h > 0)
+            .unwrap_or(64);
         // If the full bar is wider than the primary monitor's work area (e.g.
         // 1024px display or 150-200% DPI), auto-switch to compact mode for this
         // session without overwriting the saved config, so Compact/Tray/Quit stay
         // reachable on-screen.
         if let Some(p) = primary {
-            if !o.get_compact_bar() && bar_w > p.width() {
+            if bar_w > p.width() {
                 o.set_compact_bar(true);
                 apply_bar_size(o, true);
             }
