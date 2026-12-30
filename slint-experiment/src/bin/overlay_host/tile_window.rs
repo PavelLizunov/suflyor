@@ -470,9 +470,15 @@ pub(crate) fn apply_tile_hwnd_with_monitor(tile: &TileWindow) {
             // exclusion is logged, never silently swallowed — the tile stays
             // capturable and the user must be able to diagnose it.
             if global_stealth() {
-                if let Err(e) = set_stealth(hwnd, global_stealth()) {
-                    diag!("[overlay-host] tile stealth apply failed (tile stays capturable): {e}");
+                match set_stealth(hwnd, global_stealth()) {
+                    Ok(()) => t.set_stealth_state(1),
+                    Err(e) => {
+                        diag!("[overlay-host] tile stealth apply failed (tile stays capturable): {e}");
+                        t.set_stealth_state(2);
+                    }
                 }
+            } else {
+                t.set_stealth_state(0);
             }
         }
 
@@ -494,8 +500,53 @@ pub(crate) fn apply_tile_hwnd_with_monitor(tile: &TileWindow) {
         if let Some(mon) = pinned.or_else(|| pick_monitor(&monitors)) {
             let gap_x: i32 = 12;
             let gap_y: i32 = 12;
-            let top_margin: i32 = 80;
+            let scale = if cfg!(windows) {
+                t.window().scale_factor().max(1.0)
+            } else {
+                1.0
+            };
+            // Reserve space below the actual overlay bar when the bar is on the
+            // same monitor so new tiles never cover the live transcript preview
+            // or stealth warning banner (at 125–200% DPI or on narrow screens).
+            let mut top_margin: i32 = (80.0 * scale).round() as i32;
+            if let Some((bx, by, bw, bh)) = super::bar_tray::recorded_bar_rect() {
+                let bar_center_x = bx + bw / 2;
+                let bar_center_y = by + bh / 2;
+                if bar_center_x >= mon.left
+                    && bar_center_x < mon.right
+                    && bar_center_y >= mon.top
+                    && bar_center_y < mon.bottom
+                {
+                    let bar_clearance = (by + bh - mon.top) + (8.0 * scale).round() as i32;
+                    top_margin = top_margin.max(bar_clearance);
+                }
+            }
             let right_margin: i32 = 20;
+
+            let mut real_w = real_w;
+            let mut real_h = real_h;
+            let max_tile_h = mon.height().saturating_sub(top_margin + 8);
+            let min_tile_h = (200.0 * scale).round() as i32;
+            if max_tile_h >= min_tile_h && real_h > max_tile_h {
+                real_h = max_tile_h;
+                #[cfg(windows)]
+                t.window()
+                    .set_size(slint::PhysicalSize::new(real_w.max(1) as u32, real_h.max(1) as u32));
+                #[cfg(not(windows))]
+                t.window()
+                    .set_size(slint::LogicalSize::new(real_w.max(1) as f32, real_h.max(1) as f32));
+            }
+            let max_tile_w = mon.width().saturating_sub(16);
+            let min_tile_w = (360.0 * scale).round() as i32;
+            if max_tile_w >= min_tile_w && real_w > max_tile_w {
+                real_w = max_tile_w;
+                #[cfg(windows)]
+                t.window()
+                    .set_size(slint::PhysicalSize::new(real_w.max(1) as u32, real_h.max(1) as u32));
+                #[cfg(not(windows))]
+                t.window()
+                    .set_size(slint::LogicalSize::new(real_w.max(1) as f32, real_h.max(1) as f32));
+            }
 
             let usable_h = mon.height().saturating_sub(top_margin + 20);
             let rows = ((usable_h + gap_y) / (real_h + gap_y)).max(1) as usize;
@@ -557,7 +608,11 @@ pub(crate) fn apply_tile_hwnd_with_monitor(tile: &TileWindow) {
             // margin instead of crashing.
             let x_min = mon.left + 8;
             let x_max = (mon.right - real_w - 8).max(x_min);
-            let y_min = mon.top + 8;
+            let y_min = if mon.top + top_margin + real_h + 8 <= mon.bottom {
+                mon.top + top_margin
+            } else {
+                mon.top + 8
+            };
             let y_max = (mon.bottom - real_h - 8).max(y_min);
             let x_clamped = x.clamp(x_min, x_max);
             let y_clamped = y.clamp(y_min, y_max);
@@ -633,15 +688,28 @@ fn place_tile(t: &TileWindow, hwnd: slint_replay::win32::HWND, x: i32, y: i32) -
     #[cfg(target_os = "linux")]
     {
         let stealth = global_stealth();
-        wayland_tile_placed(
+        let mut stealth_ok = !stealth;
+        let placed = wayland_tile_placed(
             slint_replay::native::window::arrange(hwnd.0, x, y, stealth),
             || {
                 grab_hwnd(t.window())
                     .and_then(|fresh| move_window_pos_only(fresh, x, y))
                     .is_ok()
             },
-            || slint_replay::native::window::exclusion(hwnd.0).ok() == Some(stealth),
-        )
+            || {
+                let matched = slint_replay::native::window::exclusion(hwnd.0).ok() == Some(stealth);
+                stealth_ok = matched;
+                matched
+            },
+        );
+        t.set_stealth_state(if !stealth {
+            0
+        } else if stealth_ok {
+            1
+        } else {
+            2
+        });
+        placed
     }
     #[cfg(not(target_os = "linux"))]
     {

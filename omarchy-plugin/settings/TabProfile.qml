@@ -53,26 +53,24 @@ Column {
       enabled: root.ready
       onSelected: function(index) { root.call("profile-selected", [index]) }
     }
-    C.SettingsFieldRow {
-      C.SettingsLineEdit {
-        objectName: "profile-name-field"
-        Layout.fillWidth: true
-        Layout.minimumWidth: 0
-        placeholderText: root.tr("profile name")
-        text: root.profileName
-        onTextEdited: root.set("profile-name-input", text)
-        onAccepted: if (add.enabled) root.addProfile()
-      }
+    // Keep the profile name input on its own full-width row so it never
+    // collapses to zero width on narrow screens or with large fonts.
+    C.SettingsLineEdit {
+      objectName: "profile-name-field"
+      placeholderText: root.tr("profile name")
+      text: root.profileName
+      onTextEdited: root.set("profile-name-input", text)
+      onAccepted: if (add.enabled) root.addProfile()
+    }
+    C.SettingsButtonsRow {
       C.SettingsButton {
         objectName: "profile-rename"
-        compact: true
         text: root.tr("Rename")
         enabled: root.ready && root.profileIndex >= 0 && root.profileName.trim() !== ""
         onClicked: root.call("profile-rename", [root.profileName])
       }
       C.SettingsButton {
         objectName: "profile-delete"
-        compact: true
         iconName: "trash"
         text: root.tr("Move to trash")
         enabled: root.ready && root.profileIndex >= 0

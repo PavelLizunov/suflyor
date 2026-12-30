@@ -38,6 +38,7 @@ Item {
 
   signal invoked(var win, string name, var args)
   signal moveRequested(string winId, real dx, real dy)
+  signal windowClosed(string winId)
 
   function first(type) {
     return client.windowList.find(w => w.type === type) || null
@@ -109,6 +110,7 @@ Item {
         const rest = Object.assign({}, client.windows)
         delete rest[message.win]
         client.windows = rest
+        client.windowClosed(message.win)
         w.destroy()
       }
       break

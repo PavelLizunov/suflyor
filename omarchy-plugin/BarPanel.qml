@@ -28,8 +28,11 @@ Ui.Panel {
   readonly property bool compact: p("compact-bar", false)
   readonly property bool sessionActive: p("timer-active", false)
   readonly property bool recording: p("mic-recording", false) || p("sys-recording", false)
+  readonly property string micHealth: p("mic-health", "idle")
+  readonly property bool micUnavailable: sessionActive && !p("session-paused", false) && !p("mic-muted", false) && micHealth === "down"
+  readonly property bool micChecking: sessionActive && !p("session-paused", false) && !p("mic-muted", false) && micHealth === "degraded"
   readonly property bool micCapturing: p("mic-recording", false)
-    || (sessionActive && !p("session-paused", false) && !p("mic-muted", false))
+    || (sessionActive && !p("session-paused", false) && !p("mic-muted", false) && !micUnavailable && !micChecking)
   readonly property bool confirming: p("quit-armed", false) || p("restart-armed", false)
   readonly property bool stealth: p("stealth-active", false)
   readonly property bool suppress: p("suppress-tiles", false)
@@ -357,9 +360,13 @@ Ui.Panel {
             Readout {
               width: parent.width
               visible: !root.compact
-              text: root.tr("Microphone") + " · " + (root.micCapturing ? root.tr("recording")
+              text: root.tr("Microphone") + " · " + (root.micUnavailable ? root.tr("unavailable")
+                : root.micChecking ? root.tr("checking signal…")
+                : root.micCapturing ? root.tr("recording")
+                : root.sessionActive && root.p("mic-muted", false) ? root.tr("muted")
                 : root.sessionActive && root.p("session-paused", false) ? root.tr("paused") : root.tr("idle"))
-              color: root.micCapturing ? Commons.Color.accent : Commons.Color.muted
+              color: (root.micUnavailable || root.micChecking) ? Commons.Color.urgent
+                : root.micCapturing ? Commons.Color.accent : Commons.Color.muted
               font.pixelSize: Style.font.caption
             }
             Bar.ButtonsRow {

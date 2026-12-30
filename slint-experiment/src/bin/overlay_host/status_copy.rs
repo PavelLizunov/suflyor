@@ -188,17 +188,40 @@ pub(super) fn manual_tile_heading(has_transcript: bool, is_ru: bool) -> &'static
 }
 
 pub(super) fn summary_empty_copy(is_ru: bool) -> (&'static str, &'static str) {
-    if is_ru {
-        (
-            "Сводка встречи",
-            "Стенограммы пока нет. Нажмите «старт» на панели, поговорите, и сводка соберёт итог встречи.",
-        )
+    summary_short_copy(0, false, is_ru)
+}
+
+pub(super) fn summary_short_copy(
+    line_count: usize,
+    session_running: bool,
+    is_ru: bool,
+) -> (&'static str, &'static str) {
+    let title = if is_ru {
+        "Сводка встречи"
     } else {
-        (
-            "Meeting summary",
-            "No transcript yet. Press Start and talk a bit — then Summary will assemble the meeting recap.",
-        )
-    }
+        "Meeting summary"
+    };
+    let msg = match (line_count, session_running, is_ru) {
+        (1, _, true) => {
+            "Есть одна реплика. Дождитесь второй и нажмите «Сводка встречи» ещё раз."
+        }
+        (1, _, false) => {
+            "One line recorded so far. Wait for a second line and press Meeting summary again."
+        }
+        (_, true, true) => {
+            "Реплик пока нет. Дождитесь хотя бы двух распознанных фраз и нажмите «Сводка встречи» ещё раз."
+        }
+        (_, true, false) => {
+            "No transcribed lines yet. Wait for at least two lines and press Meeting summary again."
+        }
+        (_, false, true) => {
+            "Стенограммы пока нет. Нажмите «старт» на панели, поговорите, и сводка соберёт итог встречи."
+        }
+        (_, false, false) => {
+            "No transcript yet. Press Start and talk a bit — then Summary will assemble the meeting recap."
+        }
+    };
+    (title, msg)
 }
 
 #[cfg(target_os = "macos")]
@@ -283,7 +306,7 @@ mod tile_heading_tests {
     use super::{
         active_stack_label, ai_perf_label, gigaam_accelerator_name, manual_tile_failure,
         manual_tile_heading, manual_tile_not_configured, manual_tile_placeholder,
-        memory_size_label, mic_busy_status, summary_empty_copy,
+        memory_size_label, mic_busy_status, summary_empty_copy, summary_short_copy,
     };
 
     #[cfg(target_os = "macos")]
@@ -380,6 +403,11 @@ mod tile_heading_tests {
         assert!(summary_empty_copy(false).1.starts_with("No transcript"));
         assert_eq!(summary_empty_copy(true).0, "Сводка встречи");
         assert!(summary_empty_copy(true).1.starts_with("Стенограммы"));
+
+        assert!(summary_short_copy(1, true, true).1.contains("одна реплика"));
+        assert!(summary_short_copy(1, true, false).1.contains("One line"));
+        assert!(summary_short_copy(0, true, true).1.contains("Реплик пока нет"));
+        assert!(summary_short_copy(0, true, false).1.contains("No transcribed lines"));
     }
 
     #[test]

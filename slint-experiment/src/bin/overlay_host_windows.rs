@@ -2155,9 +2155,12 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             wire_tile_drag(&tile);
             tile.set_source_label(SharedString::from(tile_text::kind_label(
                 req.kind,
-                req.stealth,
+                false,
                 cfg_for_poll.read().ui_is_ru(),
             )));
+            if req.spec.source == "mic_error" {
+                tile_controller::register_mic_error_tile(&tile);
+            }
             tile.set_plain_notice(req.kind == TileKind::Error);
             // Phase E6 v12 — first highlight (if any) becomes the
             // trigger badge. Backend's trigger_highlights() already
@@ -3747,7 +3750,11 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     let c = cfg_for_summary.read();
                     (c.ui_is_ru(), c.stealth_enabled, c.tile_monitor_name.clone())
                 };
-                let (title, msg) = summary_empty_copy(is_ru);
+                let (title, msg) = status_copy::summary_short_copy(
+                    transcript.len(),
+                    o.get_timer_active(),
+                    is_ru,
+                );
                 // Same monitor policy as the real summary tile (and every
                 // other ask path) — Named pin from config, else Auto.
                 let hint = match preferred_monitor.as_deref() {
@@ -4811,17 +4818,18 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             }
         }
         overlay.on_compact_toggle_clicked(move || {
-            let now_compact = {
-                let mut c = cfg_for_compact.write();
-                c.compact_bar = !c.compact_bar;
-                let _ = overlay_backend::config::save(&c);
-                c.compact_bar
+            let Some(o) = weak_for_compact.upgrade() else {
+                return;
             };
-            diag!("[overlay-host] compact bar -> {now_compact}");
-            if let Some(o) = weak_for_compact.upgrade() {
-                o.set_compact_bar(now_compact);
-                apply_bar_size(&o, now_compact);
+            let now_compact = !o.get_compact_bar();
+            {
+                let mut c = cfg_for_compact.write();
+                c.compact_bar = now_compact;
+                let _ = overlay_backend::config::save(&c);
             }
+            diag!("[overlay-host] compact bar -> {now_compact}");
+            o.set_compact_bar(now_compact);
+            apply_bar_size(&o, now_compact);
         });
     }
 
@@ -4863,6 +4871,9 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             if let Some(o) = weak_for_move.upgrade() {
                 if let Ok(hwnd) = grab_hwnd(o.window()) {
                     drag_update(hwnd);
+                    if let Ok(rect) = get_window_rect(hwnd) {
+                        bar_tray::record_bar_rect(rect);
+                    }
                 }
                 #[cfg(target_os = "macos")]
                 let _ = slint_replay::native::window::begin_drag(o.window());

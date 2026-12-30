@@ -101,24 +101,27 @@ export component SettingsCard inherits Rectangle {
 export component SettingsRow inherits Rectangle {
     in property <string> label;
     horizontal-stretch: 1;
+    min-width: 0px;
     min-height: row.preferred-height;
     preferred-height: row.preferred-height;
     row := HorizontalLayout {
         spacing: Metrics.space-sm;
         VerticalLayout {
-            width: 132px;
+            width: 112px;
             horizontal-stretch: 0;
             alignment: start;
             Text {
                 text: root.label;
-                height: 32px;
+                min-height: 32px;
                 font-size: Metrics.font-label;
                 color: Theme.text-secondary;
                 vertical-alignment: center;
+                wrap: word-wrap;
             }
         }
         VerticalLayout {
             horizontal-stretch: 1;
+            min-width: 0px;
             spacing: Metrics.space-xs;
             @children
         }
@@ -233,20 +236,28 @@ export component SettingsDangerButton inherits Rectangle {
     accessible-role: button;
     accessible-label: root.text;
     accessible-action-default => { root.clicked(); }
-    height: 32px;
+    min-width: 0px;
+    horizontal-stretch: 1;
+    min-height: 32px;
+    preferred-height: max(32px, btn-txt.preferred-height + Metrics.space-sm);
     border-radius: Metrics.radius-field;
     border-width: Metrics.border-thin;
     border-color: Theme.danger.with-alpha(ta.has-hover ? 1 : 0.55);
     background: ta.pressed ? Theme.danger.with-alpha(0.18)
         : (ta.has-hover ? Theme.danger.with-alpha(0.10) : Theme.bg-elevated);
-    Text {
-        width: parent.width;
-        height: parent.height;
-        text: root.text;
-        // No font-size: the window default, as the std Button uses.
-        color: Theme.danger;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    HorizontalLayout {
+        padding-left: Metrics.space-sm;
+        padding-right: Metrics.space-sm;
+        padding-top: Metrics.space-xs;
+        padding-bottom: Metrics.space-xs;
+        btn-txt := Text {
+            text: root.text;
+            // No font-size: the window default, as the std Button uses.
+            color: Theme.danger;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
     }
     ta := TouchArea {
         mouse-cursor: pointer;

@@ -90,6 +90,7 @@ component QuestionRow inherits Rectangle {
             text: root.item.answered-number > 0 ? @tr("Answered in Tile #{}", root.item.answered-number)
                 : root.item.target-number > 0 ? @tr("Target: Tile #{} - {}", root.item.target-number, root.item.target-title) : "";
             color: root.item.answered-number > 0 ? Theme.success : Theme.text-muted;
+            font-weight: root.item.answered-number > 0 ? 600 : 400;
             wrap: no-wrap;
             overflow: elide;
         }
@@ -113,7 +114,7 @@ component QuestionRow inherits Rectangle {
             }
             Button {
                 text: @tr("x");
-                accessible-label: @tr("Dismiss");
+                accessible-label: @tr("Remove question from queue");
                 clicked => { root.dismiss(); }
             }
         }

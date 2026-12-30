@@ -24,6 +24,9 @@ Rectangle {
     color: Commons.Color.background
     radius: Commons.Style.cornerRadius
     border.color: Commons.Style.normalBorderColor
+    Accessible.role: Accessible.Dialog
+    Accessible.name: root.subject !== "" ? root.title + " — " + root.subject : root.title
+    Accessible.description: root.explanation
     MouseArea { anchors.fill: parent }
     ColumnLayout {
       id: content

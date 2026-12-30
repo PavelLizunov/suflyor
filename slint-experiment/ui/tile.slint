@@ -276,6 +276,7 @@ export component TileWindow inherits Window {
     in-out property <bool> term-busy: false;
     // A failed request also has text. Only a completed definition is speakable.
     in-out property <bool> term-ready: false;
+    private property <bool> short-tile: root.height <= 240px;
     private property <bool> definition-open: root.term-path.length > 0 && !root.select-mode;
     // A term clicked under the answer (false) or inside the open definition (true).
     callback term-opened(string, bool);
@@ -468,6 +469,9 @@ export component TileWindow inherits Window {
     in-out property <bool> speak-paused: false;
     in-out property <bool> speak-loading: false;
     in-out property <bool> speak-error: false;
+    // Verified per-tile capture exclusion: 0 = off, 1 = verified hidden from
+    // capture, 2 = capture hiding failed (tile may appear in screen capture).
+    in-out property <int> stealth-state: 0;
     // Tile-player speed follows the process-global read speed across tiles.
     in-out property <string> speak-speed-label: "1.0x";
     // Bound to the follow-up LineEdit so do-submit() can read + clear it.
@@ -521,6 +525,10 @@ export component TileWindow inherits Window {
     }
 
     Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
         // Near-opaque (was 0.92): at 8% see-through a tile CASCADED behind this
         // one bled its text through as faint ghosting over the answer (user's
         // screenshot). 0.98 kills the visible bleed but keeps a hint of depth;
@@ -604,6 +612,30 @@ export component TileWindow inherits Window {
                                 text: root.source-label;
                                 font-size: Metrics.font-caption;
                                 color: Theme.text-muted;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+                if root.stealth-state != 0 : VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    max-width: 140px;
+                    Rectangle {
+                        background: root.stealth-state == 2 ? Theme.tint(Theme.warning) : transparent;
+                        border-color: root.stealth-state == 2 ? Theme.on-tint(Theme.warning) : Theme.border-strong;
+                        border-width: 1px;
+                        border-radius: Metrics.radius-field;
+                        height: 20px;
+                        HorizontalLayout {
+                            padding-left: 6px;
+                            padding-right: 6px;
+                            Text {
+                                text: root.stealth-state == 2 ? @tr("visible in capture") : @tr("stealth");
+                                font-size: Metrics.font-caption;
+                                font-weight: root.stealth-state == 2 ? 700 : 400;
+                                color: root.stealth-state == 2 ? Theme.on-tint(Theme.warning) : Theme.text-muted;
                                 vertical-alignment: center;
                                 overflow: elide;
                             }
@@ -841,7 +873,8 @@ export component TileWindow inherits Window {
                         color: Theme.text-primary;
                         wrap: word-wrap;
                         overflow: elide;
-                        max-height: 5 * 16px;
+                        // Keep at least two answer lines visible in minimum-height tiles (360×200).
+                        max-height: root.short-tile ? 2 * 16px : 5 * 16px;
                     }
                 }
             }
@@ -851,7 +884,8 @@ export component TileWindow inherits Window {
             // detector trigger spawned this tile (Keyword "docker",
             // Question "...", every-line). Hidden when trigger-label
             // is empty (manual F9 ask or F6 spawn) or just repeats the title.
-            if !root.definition-open && root.trigger-label != ""
+            // In a short tile this row would displace the first answer line.
+            if !root.short-tile && !root.definition-open && root.trigger-label != ""
                 && root.trigger-label.to-lowercase() != root.tile-title.to-lowercase() : Rectangle {
                 height: 22px;
                 horizontal-stretch: 1;
@@ -991,15 +1025,37 @@ export component TileWindow inherits Window {
                             border-width: 1px;
                             border-color: Theme.accent.with-alpha(0.55);
                             user-layout := VerticalLayout {
-                                padding: Metrics.space-sm;
+                                private property <bool> expanded: false;
+                                // SelectableText sizes itself to all wrapped lines. In a short
+                                // tile, preview one line and keep the original text expandable.
+                                padding: root.short-tile ? Metrics.space-xs : Metrics.space-sm;
                                 spacing: Metrics.space-xs;
-                                Text {
+                                if root.short-tile : HorizontalLayout {
+                                    spacing: Metrics.space-sm;
+                                    Text {
+                                        text: user-layout.expanded ? @tr("You") : block.display-text;
+                                        font-size: Metrics.font-body;
+                                        color: Theme.text-primary;
+                                        vertical-alignment: center;
+                                        wrap: no-wrap;
+                                        overflow: elide;
+                                        min-width: 0px;
+                                        horizontal-stretch: 1;
+                                    }
+                                    Button {
+                                        text: user-layout.expanded ? @tr("Collapse question") : @tr("Show question");
+                                        height: Metrics.control-lg;
+                                        horizontal-stretch: 0;
+                                        clicked => { user-layout.expanded = !user-layout.expanded; }
+                                    }
+                                }
+                                if !root.short-tile : Text {
                                     text: @tr("You");
                                     font-size: Metrics.font-caption;
                                     font-weight: 700;
                                     color: Theme.accent;
                                 }
-                                SelectableText {
+                                if !root.short-tile || user-layout.expanded : SelectableText {
                                     text: block.display-text;
                                     source-text: block.text;
                                     font-size: Metrics.font-body;

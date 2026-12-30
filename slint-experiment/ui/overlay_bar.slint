@@ -130,6 +130,58 @@ component Chip inherits Rectangle {
     }
 }
 
+// Opening the full bar on a small display starts at the window
+// controls. Overlap pages so every chip can be brought fully into view.
+component BarActions inherits Rectangle {
+    height: Metrics.icon-button-size + Metrics.space-xs;
+    vertical-stretch: 0;
+    min-width: 0px;
+    horizontal-stretch: 1;
+    // Do not page through empty space after the last command.
+    private property <bool> paged: self.width < min(1268px, row.preferred-width);
+    private property <length> gutter: self.paged ? 32px : 0px;
+    private property <length> offset: 0px;
+    private property <length> limit: max(0px, row.width - viewport.width);
+    private property <length> step: max(1px, viewport.width - 160px);
+    changed width => { self.offset = 0px; }
+
+    if root.paged : Chip {
+        x: 0px;
+        width: 28px;
+        y: (parent.height - self.height) / 2;
+        height: 24px;
+        label: "<";
+        a11y: @tr("Back");
+        opacity: root.offset < root.limit ? 1 : 0.4;
+        clicked => { root.offset = min(root.limit, root.offset + root.step); }
+    }
+    if root.paged : Chip {
+        x: root.width - self.width;
+        width: 28px;
+        y: (parent.height - self.height) / 2;
+        height: 24px;
+        label: ">";
+        a11y: @tr("Next");
+        opacity: root.offset > 0px ? 1 : 0.4;
+        clicked => { root.offset = max(0px, root.offset - root.step); }
+    }
+    viewport := Rectangle {
+        x: root.gutter;
+        width: parent.width - 2 * root.gutter;
+        height: parent.height;
+        clip: true;
+        row := HorizontalLayout {
+            width: root.paged ? self.preferred-width : viewport.width;
+            x: min(root.offset, root.limit) - root.limit;
+            height: viewport.height;
+            padding: Metrics.border-focus;
+            spacing: 6px;
+            alignment: start;
+            @children
+        }
+    }
+}
+
 component TileIdleMenuChip inherits Chip {
     in property <int> seconds;
     callback menu-opened(length);
@@ -346,6 +398,7 @@ component LiveChip inherits Rectangle {
 // release. Turns red with a filled dot while `recording` (set by Rust);
 // no ⏺ glyph — a Rectangle dot dodges the missing-glyph font issue.
 component RecordBtn inherits Rectangle {
+    in property <bool> icon-only: false;
     in property <string> label;
     // Source icon (mic / speaker), tinted like the label.
     in property <image> icon;
@@ -409,7 +462,7 @@ component RecordBtn inherits Rectangle {
             icon: root.icon;
             tint: root.recording ? Theme.danger : Theme.text-secondary;
         }
-        Text {
+        if !root.icon-only : Text {
             text: root.label;
             font-size: Metrics.font-label;
             color: root.recording ? Theme.danger : Theme.text-secondary;
@@ -517,13 +570,9 @@ export component OverlayBarWindow inherits Window {
     // around one status line (design review #1). Kept in sync with apply_bar_size
     // in overlay_host.rs.
     preferred-height: 64px;
-    // Relax the min-width in compact "narrow session" mode so the runtime
-    // set_size(680) isn't clamped back up (Slint propagates min-width to the OS
-    // as a minimum inner size). Compact still needs room for status + спросить +
-    // захватить + timer + the persistent deep-lock label + expand in one row,
-    // so 660 (not the old 300 reader pill). Full bar keeps 720 so its chip row
-    // never collapses. Kept in sync with apply_bar_size in overlay_host.rs.
-    min-width: root.bootstrap-mode ? 440px : (root.compact-bar ? 660px : 720px);
+    // A 1024px monitor at 200% has only 512 logical pixels.
+    min-width: root.bootstrap-mode ? 440px : 480px;
+    private property <bool> narrow: root.width < 680px;
 
     // Status pill text (idle / recording / etc).
     in-out property <string> status-text: "idle";
@@ -604,6 +653,10 @@ export component OverlayBarWindow inherits Window {
     // apply_bar_stealth); the pill TEXT is translated here so RU follows
     // ui_language (the pill's colour stays Rust-owned — colours don't translate).
     in-out property <bool> stealth-fault: false;
+    // Per-source microphone health ("idle" | "ok" | "degraded" | "down"),
+    // kept in sync with `health:update` so the bar and Omarchy plugin never
+    // claim "recording" after the mic stops delivering frames.
+    in-out property <string> mic-health: "idle";
     property <string> presented-status: root.stealth-fault
         ? @tr("[!] stealth unavailable")
         : root.localized-status(root.status-text);
@@ -615,6 +668,7 @@ export component OverlayBarWindow inherits Window {
                s == "recording" ? @tr("recording") :
                s == "mic only" ? @tr("mic only") :
                s == "mic muted" ? @tr("mic muted") :
+               s == "mic unavailable" ? @tr("mic unavailable") :
                s == "paused" ? @tr("paused") :
                s == "wrapping up" ? @tr("wrapping up") :
                s == "start failed" ? @tr("start failed") :
@@ -771,13 +825,7 @@ export component OverlayBarWindow inherits Window {
             padding: 6px;
             spacing: Metrics.space-xs;
 
-        HorizontalLayout {
-            height: Metrics.icon-button-size + Metrics.space-xs;
-            vertical-stretch: 0;
-            padding: Metrics.border-focus;
-            spacing: 6px;
-            alignment: start;
-
+        BarActions {
             // Status pill (left edge) — DOUBLES AS DRAG HANDLE.
             // It has no click action of its own, so a pointer-event
             // TouchArea here is safe: its bbox is only the pill, so
@@ -924,7 +972,9 @@ export component OverlayBarWindow inherits Window {
             Chip {
                 icon: @image-url("../assets/icons/stealth.svg");
                 has-icon: true;
-                a11y: @tr("Stealth (hide from capture)");
+                a11y: Platform.is-macos
+                    ? @tr("Hide on own screenshots (screen share may still show windows)")
+                    : @tr("Stealth (hide from capture)");
                 active: root.stealth-active;
                 checkable: true;
                 accent: #ec4899;
@@ -1144,6 +1194,8 @@ export component OverlayBarWindow inherits Window {
             // no longer pushes the action chips; a small 10px left anchor with a
             // muted dot before the model-stack readout.
             if root.timer-active && root.session-name != "" : Text {
+                max-width: root.width / 5;
+                overflow: elide;
                 text: root.session-name;
                 font-size: Metrics.font-caption;
                 font-weight: 600;
@@ -1165,13 +1217,15 @@ export component OverlayBarWindow inherits Window {
                 alignment: center;
 
                 Text {
+                    max-width: root.width / 3;
+                    overflow: elide;
                     text: root.active-stack + root.tok-per-sec;
                     font-size: Metrics.font-caption;
                     font-weight: 600;
                     color: Theme.accent;
                     vertical-alignment: center;
                 }
-                if root.app-memory != "" || root.mlx-memory != "" : HorizontalLayout {
+                if !root.narrow && (root.app-memory != "" || root.mlx-memory != "") : HorizontalLayout {
                     spacing: Metrics.space-xs;
 
                     if root.app-memory != "" : Text {
@@ -1265,7 +1319,7 @@ export component OverlayBarWindow inherits Window {
                 height: Metrics.icon-button-size + Metrics.space-xs;
                 vertical-stretch: 0;
                 padding: Metrics.border-focus;
-                spacing: 6px;
+                spacing: root.narrow ? 2px : 6px;
 
                 // Status pill — DOUBLES AS DRAG HANDLE (same pattern as the full
                 // bar: only the pill is the drag zone, so it can't shadow the
@@ -1285,7 +1339,7 @@ export component OverlayBarWindow inherits Window {
                     // clipping the right-edge chips. Short statuses stay well under
                     // this, so the normal look is unchanged (full bar has 1280px,
                     // so it never needs the cap).
-                    max-width: 150px;
+                    max-width: root.narrow ? 84px : 150px;
                     // Same accessibility label as the full bar's pill (status +
                     // drag affordance) — zero layout impact.
                     accessible-role: text;
@@ -1345,6 +1399,7 @@ export component OverlayBarWindow inherits Window {
                 // спросить — hold to record YOUR voice (mic) → STT → AI. Same
                 // callbacks as the full bar's push-to-record button.
                 RecordBtn {
+                    icon-only: root.narrow;
                     icon: @image-url("../assets/icons/mic.svg");
                     has-icon: true;
                     label: @tr("ask");
@@ -1355,6 +1410,7 @@ export component OverlayBarWindow inherits Window {
                 }
                 // захватить — hold to record THEM (system audio) → STT → AI.
                 RecordBtn {
+                    icon-only: root.narrow;
                     icon: @image-url("../assets/icons/system-audio.svg");
                     has-icon: true;
                     label: @tr("grab");
@@ -1405,7 +1461,7 @@ export component OverlayBarWindow inherits Window {
                 }
                 if root.questions-queue-visible : Chip {
                     height: 24px;
-                    label: root.questions-label;
+                    label: root.narrow ? "?" : root.questions-label;
                     a11y: root.questions-label;
                     clicked => { root.questions-queue-clicked(); }
                 }

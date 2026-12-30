@@ -1147,7 +1147,16 @@ mod posix_stubs {
         }
     }
 
-    pub fn force_hide(_window: &slint::Window) {}
+    pub fn force_hide(window: &slint::Window) {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = crate::native::window::hide_window(window);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = window;
+        }
+    }
 
     pub fn make_transparent_overlay(_hwnd: HWND) -> Result<(), Box<dyn std::error::Error>> {
         Ok(())

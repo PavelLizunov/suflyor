@@ -31,6 +31,21 @@ use super::{
 /// NEVER persisted, so every startup is visible. While hidden, everything else
 /// keeps running: recording, hotkeys, TTS, session tasks, tiles, F6/F9.
 pub(super) static BAR_TRAY_HIDDEN: AtomicBool = AtomicBool::new(false);
+/// Last known native bar rectangle `(x, y, width, height)` in platform window units,
+/// used by `tile_window` so new tiles never overlap the bar's bottom edge / status line.
+static BAR_RECT: std::sync::Mutex<Option<(i32, i32, i32, i32)>> = std::sync::Mutex::new(None);
+
+pub(crate) fn record_bar_rect(rect: (i32, i32, i32, i32)) {
+    if rect.2 > 0 && rect.3 > 0 {
+        if let Ok(mut guard) = BAR_RECT.lock() {
+            *guard = Some(rect);
+        }
+    }
+}
+
+pub(crate) fn recorded_bar_rect() -> Option<(i32, i32, i32, i32)> {
+    BAR_RECT.lock().ok().and_then(|g| *g)
+}
 #[cfg(target_os = "linux")]
 thread_local! { static BAR_TRAY_POSITION: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) }; }
 #[cfg(target_os = "macos")]
@@ -187,18 +202,15 @@ pub(super) fn spawn_relaunch() -> bool {
 /// loop cycle — reading the window rect immediately would still see the old
 /// width and mis-center.
 pub(super) fn apply_bar_size(overlay: &OverlayBarWindow, compact: bool) {
-    let (w, h) = if compact {
-        // Narrow SESSION strip (Glacier redesign): status pill + спросить +
-        // захватить + timer + expand in one row, over the live-status footer —
-        // two 22px rows like the full bar, just fewer chips. 680×64 also fits
-        // the explicit deep-lock label without crowding; kept in sync with
-        // overlay_bar.slint's compact min-width (660) + preferred-height (64).
-        (680.0_f32, 64.0_f32)
-    } else {
-        // 64 (was 86) — matches overlay_bar.slint preferred-height; trims the
-        // empty vertical band around the 22px chip row (design review #1).
-        (1280.0_f32, 64.0_f32)
-    };
+    let w = if compact { 680.0_f32 } else { 1280.0_f32 };
+    let h = 64.0_f32;
+    #[cfg(windows)]
+    let w = enum_monitors()
+        .into_iter()
+        .find(|m| m.is_primary)
+        .map(|m| (m.width() as f32 / overlay.window().scale_factor()).floor())
+        .filter(|width| *width > 0.0)
+        .map_or(w, |width| w.min(width));
     overlay.window().set_size(slint::LogicalSize::new(w, h));
     #[cfg(target_os = "linux")]
     resize_wayland_bar(overlay, w as i32, h as i32, None);
@@ -279,6 +291,9 @@ fn recenter_when_sized(weak: slint::Weak<OverlayBarWindow>, target_w_logical: f3
         };
         let _ = move_window_pos_only(hwnd, x, y);
         set_platform_window_position(o.window(), x, y);
+        if let Ok(rect) = get_window_rect(hwnd) {
+            record_bar_rect(rect);
+        }
     });
 }
 
@@ -447,10 +462,11 @@ pub(super) fn restore_bar_from_tray(weak: &slint::Weak<OverlayBarWindow>) {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        // Slint-side show first; the bar was SW_HIDE'd out from under Slint, so
-        // the Win32 re-show below is what actually makes it visible again (same
-        // stale-state reasoning as `win32::reveal_window`).
+        // Slint-side show first; the bar was hidden out from under Slint, so
+        // the native re-show below is what actually makes it visible again.
         let _ = o.show();
+        #[cfg(target_os = "macos")]
+        let _ = slint_replay::native::window::show_window(o.window());
         if let Ok(hwnd) = grab_hwnd(o.window()) {
             #[cfg(windows)]
             let raw_h = hwnd.0 as isize;
@@ -581,23 +597,33 @@ pub(super) fn apply_overlay_hwnd(
         let primary = enum_monitors().into_iter().find(|m| m.is_primary);
         // A failed or not-yet-sized compositor readback falls back to the
         // bar's own size, so the centre never assumes a zero-width bar.
-        let bar_w = get_window_rect(hwnd)
-            .ok()
+        let bar_rect = get_window_rect(hwnd).ok();
+        let bar_w = bar_rect
             .map(|(_, _, w, _)| w)
             .filter(|w| *w > 0)
             .unwrap_or_else(|| platform_window_width(o.window()));
+        let bar_h = bar_rect
+            .map(|(_, _, _, h)| h)
+            .filter(|h| *h > 0)
+            .unwrap_or(64);
+        // If the full bar is wider than the primary monitor's work area (e.g.
+        // 1024px display or 150-200% DPI), auto-switch to compact mode for this
+        // session without overwriting the saved config, so Compact/Tray/Quit stay
+        // reachable on-screen.
+        if let Some(p) = primary {
+            if bar_w > p.width() {
+                o.set_compact_bar(true);
+                apply_bar_size(o, true);
+            }
+        }
         let (x, y) = match primary {
             Some(p) => (p.left + ((p.width() - bar_w) / 2).max(0), p.top + 24),
             None => (60, 24),
         };
         set_platform_window_position(o.window(), x, y);
-        // I3 — success means the bar actually landed on-screen. If BOTH the
-        // computed pin and the hard (60,24) retry fail, report the attempt as
-        // FAILED so realize_with_retries keeps retrying and eventually runs
-        // the Slint fallback below — a parked bar must never stay invisible
-        // at (-32000) behind a claimed success.
         match move_window_pos_only(hwnd, x, y) {
             Ok(()) => {
+                record_bar_rect((x, y, bar_w, bar_h));
                 eprintln!("[overlay-host] bar pinned at ({x}, {y})");
                 true
             }
@@ -608,6 +634,7 @@ pub(super) fn apply_overlay_hwnd(
                 set_platform_window_position(o.window(), 60, 24);
                 match move_window_pos_only(hwnd, 60, 24) {
                     Ok(()) => {
+                        record_bar_rect((60, 24, bar_w, bar_h));
                         eprintln!("[overlay-host] bar pinned at hard fallback (60, 24)");
                         true
                     }

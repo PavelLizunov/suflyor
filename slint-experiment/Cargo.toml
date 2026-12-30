@@ -175,7 +175,7 @@ clipboard-win = "5"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # Exercise the same D-Bus header decoder used by the desktop integrations.
-zbus = { version = "5.19", default-features = false }
+zbus = { version = "5.19.2", default-features = false }
 
 [dev-dependencies]
 # Read Rust calls in the Settings reset guard without counting commented-out code.
@@ -220,7 +220,3 @@ transcribe-rs = { path = "../vendor/transcribe-rs" }
 
 # Retain Slint APIs while replacing its unmaintained calendar dependency.
 i-slint-core = { path = "../vendor/i-slint-core" }
-
-# Slint and AccessKit still require zbus 5. Backport RUSTSEC-2026-0724
-# until their D-Bus stacks can use the fixed 6.x API. See vendor/zbus/PATCHES.md.
-zbus = { path = "../vendor/zbus" }

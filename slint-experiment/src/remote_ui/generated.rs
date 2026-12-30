@@ -2532,6 +2532,7 @@ struct OverlayBarWindowProps {
     status_text: slint::SharedString,
     status_tone: StatusTone,
     stealth_active: bool,
+    mic_health: slint::SharedString,
     stealth_fault: bool,
     summary_busy: bool,
     suppress_tiles: bool,
@@ -2587,6 +2588,8 @@ impl Default for OverlayBarWindowProps {
                 .unwrap_or_default(),
             status_tone: <StatusTone>::from_json(&serde_json::json!("neutral")).unwrap_or_default(),
             stealth_active: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            mic_health: <slint::SharedString>::from_json(&serde_json::json!("idle"))
+                .unwrap_or_default(),
             stealth_fault: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             summary_busy: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             suppress_tiles: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
@@ -2896,6 +2899,13 @@ impl OverlayBarWindow {
     }
     pub fn get_stealth_active(&self) -> bool {
         self.0.props.borrow().stealth_active.clone()
+    }
+    pub fn set_mic_health(&self, value: slint::SharedString) {
+        self.0.base.send_prop("mic-health", value.to_json());
+        self.0.props.borrow_mut().mic_health = value;
+    }
+    pub fn get_mic_health(&self) -> slint::SharedString {
+        self.0.props.borrow().mic_health.clone()
     }
     pub fn set_stealth_fault(&self, value: bool) {
         self.0.base.send_prop("stealth-fault", value.to_json());
@@ -3453,6 +3463,7 @@ impl RemoteObject for OverlayBarWindowInner {
         m.insert("status-text".into(), p.status_text.to_json());
         m.insert("status-tone".into(), p.status_tone.to_json());
         m.insert("stealth-active".into(), p.stealth_active.to_json());
+        m.insert("mic-health".into(), p.mic_health.to_json());
         m.insert("stealth-fault".into(), p.stealth_fault.to_json());
         m.insert("summary-busy".into(), p.summary_busy.to_json());
         m.insert("suppress-tiles".into(), p.suppress_tiles.to_json());
@@ -3526,6 +3537,9 @@ impl RemoteObject for OverlayBarWindowInner {
             }
             "status-tone" => p.status_tone = <StatusTone>::from_json(value).ok_or("bad value")?,
             "stealth-active" => p.stealth_active = <bool>::from_json(value).ok_or("bad value")?,
+            "mic-health" => {
+                p.mic_health = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
             "stealth-fault" => p.stealth_fault = <bool>::from_json(value).ok_or("bad value")?,
             "summary-busy" => p.summary_busy = <bool>::from_json(value).ok_or("bad value")?,
             "suppress-tiles" => p.suppress_tiles = <bool>::from_json(value).ok_or("bad value")?,
@@ -15912,6 +15926,7 @@ struct TileWindowProps {
     source_label: slint::SharedString,
     speak_active: bool,
     speak_error: bool,
+    stealth_state: i32,
     speak_loading: bool,
     speak_paused: bool,
     speak_speed_label: slint::SharedString,
@@ -15964,6 +15979,7 @@ impl Default for TileWindowProps {
                 .unwrap_or_default(),
             speak_active: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             speak_error: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            stealth_state: <i32>::from_json(&serde_json::json!(0)).unwrap_or_default(),
             speak_loading: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             speak_paused: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             speak_speed_label: <slint::SharedString>::from_json(&serde_json::json!("1.0x"))
@@ -16245,6 +16261,13 @@ impl TileWindow {
     }
     pub fn get_speak_error(&self) -> bool {
         self.0.props.borrow().speak_error.clone()
+    }
+    pub fn set_stealth_state(&self, value: i32) {
+        self.0.base.send_prop("stealth-state", value.to_json());
+        self.0.props.borrow_mut().stealth_state = value;
+    }
+    pub fn get_stealth_state(&self) -> i32 {
+        self.0.props.borrow().stealth_state.clone()
     }
     pub fn set_speak_loading(&self, value: bool) {
         self.0.base.send_prop("speak-loading", value.to_json());
@@ -16752,6 +16775,7 @@ impl RemoteObject for TileWindowInner {
         m.insert("source-label".into(), p.source_label.to_json());
         m.insert("speak-active".into(), p.speak_active.to_json());
         m.insert("speak-error".into(), p.speak_error.to_json());
+        m.insert("stealth-state".into(), p.stealth_state.to_json());
         m.insert("speak-loading".into(), p.speak_loading.to_json());
         m.insert("speak-paused".into(), p.speak_paused.to_json());
         m.insert("speak-speed-label".into(), p.speak_speed_label.to_json());
@@ -16827,6 +16851,7 @@ impl RemoteObject for TileWindowInner {
             }
             "speak-active" => p.speak_active = <bool>::from_json(value).ok_or("bad value")?,
             "speak-error" => p.speak_error = <bool>::from_json(value).ok_or("bad value")?,
+            "stealth-state" => p.stealth_state = <i32>::from_json(value).ok_or("bad value")?,
             "speak-loading" => p.speak_loading = <bool>::from_json(value).ok_or("bad value")?,
             "speak-paused" => p.speak_paused = <bool>::from_json(value).ok_or("bad value")?,
             "speak-speed-label" => {

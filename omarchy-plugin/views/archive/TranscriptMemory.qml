@@ -14,8 +14,8 @@ ColumnLayout {
     id: viewport
     visible: root.markedCount === 1 || root.pending
     Layout.fillWidth: true
-    Layout.minimumHeight: Commons.Style.space(44)
-    Layout.preferredHeight: Commons.Style.space(88)
+    Layout.minimumHeight: Commons.Style.space(40)
+    Layout.preferredHeight: Math.min(Commons.Style.space(88), Math.max(Commons.Style.space(40), root.view.height * 0.18))
     Layout.maximumHeight: Commons.Style.space(160)
     contentWidth: availableWidth
     Controls.ScrollBar.horizontal.policy: Controls.ScrollBar.AlwaysOff

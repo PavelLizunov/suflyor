@@ -163,6 +163,14 @@ fn assert_compact_geometry(bar: &ui::OverlayBarWindow, chips: &ChipLabels) {
         );
     }
 
+    bar.set_tray_available(true);
+    bar.set_questions_queue_visible(true);
+    bar.set_questions_ready_count(99);
+    bar.window().set_size(LogicalSize::new(512.0, 64.0));
+    let expand = element(bar, chips.expand);
+    assert!(expand.absolute_position().x + expand.size().width <= 512.0);
+    bar.set_questions_queue_visible(false);
+    bar.set_tray_available(false);
     bar.set_compact_bar(false);
 }
 
