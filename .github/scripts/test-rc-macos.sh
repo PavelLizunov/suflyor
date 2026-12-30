@@ -65,7 +65,7 @@ case "${1:-}" in
         exit 1
       fi
       if grep -Fq "overlay-host $RC_TAG start" "${logs[@]}" &&
-         grep -Fq '[overlay-host] auto-enabling sys capture on startup' "${logs[@]}"; then
+         grep -Fq '[overlay-host] UI event loop ready' "${logs[@]}"; then
         sleep 2
         kill -0 "$app_pid"
         if grep -Fq 'PANIC:' "${logs[@]}"; then exit 1; fi

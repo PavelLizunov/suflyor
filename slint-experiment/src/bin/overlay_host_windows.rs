@@ -5161,6 +5161,9 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     // the UI thread pumping our native tray message window until an explicit
     // Quit action calls `slint::quit_event_loop()`.
     overlay.show()?;
+    Timer::single_shot(Duration::ZERO, || {
+        eprintln!("[overlay-host] UI event loop ready");
+    });
     let result = slint::run_event_loop_until_quit();
     tile_copy::stop_read_aloud();
     // — remove the tray icon on the clean shutdown path (icon gone before
