@@ -104,7 +104,7 @@ wasapi = "0.26"
 transcribe-rs = { version = "=0.3.12", default-features = false, features = ["onnx", "ort-directml"] }
 ort = { version = "=2.0.0-rc.12", default-features = false }
 
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_System_Com",
     "Win32_Media_Audio",

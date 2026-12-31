@@ -425,7 +425,7 @@ fn drain_mlx_stderr(stderr: std::process::ChildStderr) {
 #[cfg(target_os = "macos")]
 fn random_token() -> Result<String> {
     let mut bytes = [0_u8; 32];
-    getrandom::getrandom(&mut bytes).map_err(|_| anyhow::anyhow!("create MLX session token"))?;
+    getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("create MLX session token"))?;
     Ok(crate::download::hex(&bytes))
 }
 

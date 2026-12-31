@@ -400,7 +400,7 @@ fn render_loop(
     };
     let config: cpal::StreamConfig = supported_config.into();
     let channels = config.channels as usize;
-    let device_rate = config.sample_rate.0;
+    let device_rate = config.sample_rate;
 
     let mut timeline = BufferedTimeline::new();
     let mut output: VecDeque<f32> = VecDeque::new();
@@ -418,7 +418,7 @@ fn render_loop(
     let callback_failed = stream_failed.clone();
 
     let stream = match device.build_output_stream(
-        &config,
+        config,
         move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
             let mut guard = match pcm_queue_callback.try_lock() {
                 Ok(guard) => guard,

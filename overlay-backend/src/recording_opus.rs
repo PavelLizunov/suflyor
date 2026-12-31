@@ -35,8 +35,7 @@ impl Writer {
         let delay = usize::try_from(encoder.get_lookahead()?)?;
         let pre_skip = u16::try_from(delay as u64 * SCALE)?;
         let mut serial = [0; 4];
-        getrandom::getrandom(&mut serial)
-            .map_err(|_| anyhow::anyhow!("Ogg stream ID unavailable"))?;
+        getrandom::fill(&mut serial).map_err(|_| anyhow::anyhow!("Ogg stream ID unavailable"))?;
         let serial = u32::from_le_bytes(serial);
 
         // A session owns fresh files only. Never truncate a recording or follow a link.
