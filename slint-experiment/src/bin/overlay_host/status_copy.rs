@@ -187,10 +187,6 @@ pub(super) fn manual_tile_heading(has_transcript: bool, is_ru: bool) -> &'static
     }
 }
 
-pub(super) fn summary_empty_copy(is_ru: bool) -> (&'static str, &'static str) {
-    summary_short_copy(0, false, is_ru)
-}
-
 pub(super) fn summary_short_copy(
     line_count: usize,
     session_running: bool,
@@ -306,7 +302,7 @@ mod tile_heading_tests {
     use super::{
         active_stack_label, ai_perf_label, gigaam_accelerator_name, manual_tile_failure,
         manual_tile_heading, manual_tile_not_configured, manual_tile_placeholder,
-        memory_size_label, mic_busy_status, summary_empty_copy, summary_short_copy,
+        memory_size_label, mic_busy_status, summary_short_copy,
     };
 
     #[cfg(target_os = "macos")]
@@ -399,10 +395,14 @@ mod tile_heading_tests {
 
     #[test]
     fn summary_empty_notice_has_both_ui_languages() {
-        assert_eq!(summary_empty_copy(false).0, "Meeting summary");
-        assert!(summary_empty_copy(false).1.starts_with("No transcript"));
-        assert_eq!(summary_empty_copy(true).0, "Сводка встречи");
-        assert!(summary_empty_copy(true).1.starts_with("Стенограммы"));
+        assert_eq!(summary_short_copy(0, false, false).0, "Meeting summary");
+        assert!(summary_short_copy(0, false, false)
+            .1
+            .starts_with("No transcript"));
+        assert_eq!(summary_short_copy(0, false, true).0, "Сводка встречи");
+        assert!(summary_short_copy(0, false, true)
+            .1
+            .starts_with("Стенограммы"));
 
         assert!(summary_short_copy(1, true, true).1.contains("одна реплика"));
         assert!(summary_short_copy(1, true, false).1.contains("One line"));
