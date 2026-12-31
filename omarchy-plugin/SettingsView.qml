@@ -68,7 +68,7 @@ Item {
     ["SESSION", 10, "Profile + context", "TabProfile", "user"],
     ["", 1, "Coaching", "TabCoaching", "coach"],
     ["AI", 15, "Components", "TabComponents", "update"],
-    ["", 11, "AI providers", "TabAiProviders", "ai"],
+    ["", 11, "AI models", "TabAiProviders", "ai"],
     ["", 17, "Screenshots", "TabScreenshots", "camera"],
     ["", 12, "STT", "TabStt", "stt"],
     ["", 5, "TTS", "TabTts", "voice"],
@@ -161,6 +161,12 @@ Item {
         font.bold: true
         color: Commons.Color.popups.text
         WindowDrag { anchors.fill: parent; win: root.win; service: root.service }
+      }
+      C.SettingsButton {
+        objectName: "settings-wizard"
+        compact: true
+        text: root.tr("Setup wizard")
+        onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "open-wizard-clicked", [])
       }
       C.SettingsButton {
         objectName: "settings-close"

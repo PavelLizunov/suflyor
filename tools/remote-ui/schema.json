@@ -3847,6 +3847,12 @@
             "prim": "void"
           }
         },
+        "open-subscription-wizard": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "open-wizard-clicked": {
           "args": [],
           "ret": {
@@ -8772,6 +8778,12 @@
           }
         },
         "p100-check": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "p100-confirm-model": {
           "args": [],
           "ret": {
             "prim": "void"

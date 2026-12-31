@@ -62,10 +62,10 @@ More screenshots: [docs/showcase/](docs/showcase/).
 | [Latest stable](https://github.com/PavelLizunov/suflyor/releases/latest) | Installer | DMG | Archive |
 | [Previews](https://github.com/PavelLizunov/suflyor/releases) | Installer | DMG | Archive |
 
-**[0.43.0-rc.2 preview notes](docs/release-notes-v0.43.0-rc.2.md)** cover the
-new recording indicator in Omarchy, how to try early local answers and how
-to go back to stable. Choose the same release tag for all devices and check
-each download against its `SHA256SUMS.txt`. Preview updates are manual.
+The **[0.43.0 release notes](docs/release-notes-v0.43.0.md)** explain where to
+find the setup wizard, choose a model, check recording readiness on Omarchy
+and try early local answers. Choose the same release tag for all devices and
+check each download against its `SHA256SUMS.txt`. Preview updates are manual.
 
 ### Local speech recognition
 
@@ -117,7 +117,14 @@ details. Check screen-sharing behavior with your own meeting software.
 
 ### Local AI (optional)
 
-**Settings, AI providers** separates downloading models from using them.
+Open **Settings → AI models**. On Windows and Omarchy, **On this PC**
+lists installed models, **Servers** lets you choose a server and model ID,
+and **Cloud services** includes Ninitux AI. Open **Download models** to
+browse the catalogue. **Check compatibility** installs the Strata tools
+and checks this computer without downloading model weights. Unchecked
+variants stay separate from incompatible ones. A verified subscription
+reuses the saved link. Use **Change subscription link** to replace it.
+
 Download ahead of time without switching text, screenshot or speech-recognition
 routes. Choose **Use** to start and verify a downloaded local model before it
 becomes the answer provider. On Windows, the built-in engine uses llama.cpp;

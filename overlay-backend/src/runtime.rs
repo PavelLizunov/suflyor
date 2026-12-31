@@ -1034,9 +1034,9 @@ fn spawn_summary_error_tile(
     session_id: Option<String>,
 ) {
     let msg = if ui_is_ru {
-        "Не удалось составить сводку. Проверьте подключение к ИИ в Настройках → AI-провайдеры и повторите."
+        "Не удалось составить сводку. Проверьте подключение к ИИ в Настройках → Модели ИИ и повторите."
     } else {
-        "Could not create the summary. Check your AI connection in Settings → AI providers and try again."
+        "Could not create the summary. Check your AI connection in Settings → AI models and try again."
     };
     if let Err(e2) = events.spawn_tile_full(
         TileSpec {
@@ -1267,9 +1267,9 @@ pub async fn reask_last(
                         answer: if crate::deep_lock::is_blocked_error(&format!("{e:#}")) {
                             crate::deep_lock::blocked_notice(ui_is_ru)
                         } else if ui_is_ru {
-                            "Не удалось получить ответ от AI. Проверьте, что выбранный провайдер запущен (Настройки → AI-провайдеры)."
+                            "Не удалось получить ответ от AI. Проверьте, что выбранный провайдер запущен (Настройки → Модели ИИ)."
                         } else {
-                            "Couldn't get a response from AI. Check that the selected provider is running (Settings → AI providers)."
+                            "Couldn't get a response from AI. Check that the selected provider is running (Settings → AI models)."
                         }
                         .into(),
                         source: "reask".into(),
@@ -1561,9 +1561,9 @@ pub async fn manual_spawn_tile(
                         answer: if crate::deep_lock::is_blocked_error(&format!("{e:#}")) {
                             crate::deep_lock::blocked_notice(ui_is_ru)
                         } else if ui_is_ru {
-                            "Не удалось получить ответ от AI. Проверьте, что выбранный провайдер запущен (Настройки → AI-провайдеры)."
+                            "Не удалось получить ответ от AI. Проверьте, что выбранный провайдер запущен (Настройки → Модели ИИ)."
                         } else {
-                            "Couldn't get a response from AI. Check that the selected provider is running (Settings → AI providers)."
+                            "Couldn't get a response from AI. Check that the selected provider is running (Settings → AI models)."
                         }
                         .into(),
                         source: "manual_spawn".into(),

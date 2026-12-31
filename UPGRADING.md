@@ -50,7 +50,7 @@ settings..." restores it.
 
 ## Going back to an older version
 
-For 0.43.0-rc.2, remove `SUFLYOR_LIVE_OVERLAP` from the launch environment
+For 0.43.0, remove `SUFLYOR_LIVE_OVERLAP` from the launch environment
 and restart to disable early answers. To return to [0.42.0](https://github.com/PavelLizunov/suflyor/releases/tag/v0.42.0),
 use its installer, DMG or plugin archive as described above. Both versions
 support GigaAM v4 and Opus recordings. Earlier builds can lack playback for

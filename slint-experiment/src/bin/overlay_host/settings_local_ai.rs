@@ -934,7 +934,7 @@ pub(crate) fn wire_local_ai(
                         &c.ai_local_context,
                     );
                     (
-                        configured_llama(&c),
+                        configured_llama(c),
                         custom_path.map_or_else(
                             || {
                                 overlay_backend::local_ai::ManagedLlamaChoice::for_model(
@@ -1284,7 +1284,7 @@ pub(crate) fn wire_local_ai(
                 let (previous, want_whisper) = {
                     let c = &before_switch;
                     (
-                        configured_llama(&c),
+                        configured_llama(c),
                         overlay_backend::local_ai::is_managed_whisper_config(c),
                     )
                 };
@@ -2670,10 +2670,11 @@ fn discover_models(
             if cancel_upstream.load(Ordering::Relaxed) {
                 return;
             }
-            let list = overlay_backend::local_ai::strata_catalogue(
+            let list = overlay_backend::local_ai::strata_catalogue_cancellable(
                 &overlay_backend::local_ai::default_root(),
                 trusted_runtime.as_deref(),
                 force,
+                &cancel_upstream,
             );
             let cancel_ui = cancel_upstream.clone();
             let _ = slint::invoke_from_event_loop(move || {

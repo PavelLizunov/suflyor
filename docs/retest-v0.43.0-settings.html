@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>suflyor v0.43.0 — settings and speech retest</title>
+<style>
+  :root{--bg:#0f1216;--card:#171c22;--line:#262d36;--txt:#e6eaf0;--mut:#9aa6b2;--acc:#5b9dff;--ok:#3fb950;--fail:#f85149;--na:#8b949e;--warn:#d29922}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.5 -apple-system,Segoe UI,Roboto,sans-serif;padding:24px}
+  h1{font-size:21px;margin:0 0 4px}
+  .sub{color:var(--mut);font-size:13px;margin-bottom:18px}
+  .meta{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin-bottom:20px;font-size:13px}
+  .meta b{color:var(--acc)}
+  .grp{margin:22px 0 8px;font-size:13px;letter-spacing:.04em;text-transform:uppercase;color:var(--acc)}
+  .item{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:12px}
+  .item .id{font-weight:700}
+  .sev{font-size:11px;padding:2px 7px;border-radius:20px;margin-left:8px;vertical-align:middle}
+  .sev.p0{background:#3a1416;color:#ff7b72}.sev.p1{background:#3a2c10;color:#e3b341}.sev.f{background:#16303a;color:#79c0ff}
+  .steps{margin:8px 0}.exp{margin:6px 0 10px;color:var(--mut);font-size:13.5px}.exp b{color:var(--ok)}
+  .lang{display:inline-block;font-size:11px;background:#1f2630;border:1px solid var(--line);border-radius:5px;padding:1px 6px;color:var(--mut);margin-right:6px}
+  .ctl{display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap;margin-top:8px}
+  .seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+  .seg button{background:transparent;color:var(--mut);border:0;padding:6px 14px;cursor:pointer;font:inherit}
+  .seg button.on[data-v=pass]{background:var(--ok);color:#04130a}
+  .seg button.on[data-v=fail]{background:var(--fail);color:#1a0405}
+  .seg button.on[data-v=na]{background:var(--na);color:#0c0f12}
+  textarea{flex:1;min-width:240px;min-height:38px;background:#0d1116;border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:7px 10px;font:inherit;resize:vertical}
+  .bar{position:sticky;bottom:0;margin-top:24px;background:#0d1116ee;backdrop-filter:blur(6px);border-top:1px solid var(--line);padding:14px 0;display:flex;gap:12px;align-items:center}
+  .bar button{background:var(--acc);color:#04122e;border:0;border-radius:8px;padding:10px 18px;font:inherit;font-weight:700;cursor:pointer}
+  .bar button.ghost{background:transparent;color:var(--acc);border:1px solid var(--acc)}
+  .tally{color:var(--mut);font-size:13px}.tally b{color:var(--txt)}
+  .note{color:var(--warn);font-size:12.5px;margin-top:4px}
+  code{background:#0d1116;border:1px solid var(--line);border-radius:4px;padding:1px 5px;font-size:13px}
+</style>
+</head>
+<body>
+<h1>suflyor v0.43.0 — settings and speech retest</h1>
+<div class="sub">Use a disposable profile and the installed 0.43.0 package. Record the platform, language and model. Check both English and Russian.</div>
+<div class="meta">Export results before closing this page. Keep recordings and credentials out of reports.</div>
+
+<div id="items">
+<div class="item" data-id="Setup wizard"><span class="id">Setup wizard</span><div class="steps">Open Settings, scroll through the tabs and launch Setup wizard. Cancel and open it again with a saved test account.</div><div class="exp"><b>Expected</b> The wizard remains accessible. Only one wizard opens. The saved account survives cancellation.</div></div>
+<div class="item" data-id="Model selection"><span class="id">Model selection</span><div class="steps">Choose a local model. Try a test subscription and simulate a failed connection. Reopen Settings.</div><div class="exp"><b>Expected</b> A failed connection leaves the previous selection available. A download is distinguishable from an installed model.</div></div>
+<div class="item" data-id="Shortcut help"><span class="id">Shortcut help</span><div class="steps">Open shortcut help on Omarchy, remap a shortcut and reopen help. Pause and resume a test recording.</div><div class="exp"><b>Expected</b> All 17 actions and the updated binding are readable. The session continues without recording the pause.</div></div>
+  <div class="item" data-id="Record on Omarchy"><span class="id">Record on Omarchy</span><div class="steps">Start the app and immediately hold the mic button. Speak at the recording signal. Repeat after 20 seconds, with a pinned input and with system audio.</div><div class="exp"><b>Expected</b> The signal follows the first samples from the selected source. Compare the first syllable with a simultaneous reference recording. Note startup delays.</div></div>
+<div class="item" data-id="Release early"><span class="id">Release early</span><div class="steps">Release before the input opens. Start a new hold on the other input and start a new session.</div><div class="exp"><b>Expected</b> No delayed recording indicator from the previous hold or session.</div></div>
+<div class="item" data-id="Cold local model"><span class="id">Cold local model</span><div class="steps">Ask while the managed model is loading. Repeat with cancellation and a model change.</div><div class="exp"><b>Expected</b> A valid request waits for readiness. Cancelled or rerouted requests produce no late answer.</div></div>
+<div class="item" data-id="Reconnect"><span class="id">Reconnect</span><div class="steps">Scroll a long tile, reconnect the plugin and then close the tile. Stop the service from the plugin.</div><div class="exp"><b>Expected</b> The same tile keeps its position. A new tile starts fresh. Explicit stop persists.</div></div>
+<div class="item" data-id="Early answers"><span class="id">Early answers</span><div class="steps">Compare default mode with SUFLYOR_LIVE_OVERLAP=1 under the conditions in the release notes. Play two system questions with the same beginning and opposite endings.</div><div class="exp"><b>Expected</b> The first useful phrase matches the final condition. Record elapsed time, accuracy and retries for both.</div></div>
+<div class="item" data-id="Corrections"><span class="id">Corrections</span><div class="steps">Correct a number, withdraw a question and stop a session while an answer is pending. Ask a separate follow-up.</div><div class="exp"><b>Expected</b> Discarded drafts stay out of the screen, history, speech and next session. The independent question still receives an answer.</div></div>
+<div class="item" data-id="External service"><span class="id">External service</span><div class="steps">Repeat with an external test endpoint and an unfinished question.</div><div class="exp"><b>Expected</b> The endpoint receives no speculative request.</div></div>
+<div class="item" data-id="Rollback"><span class="id">Rollback</span><div class="steps">Unset the variable and restart. Open a test recording made before updating.</div><div class="exp"><b>Expected</b> Ordinary processing resumes and the archive remains readable.</div></div>
+</div>
+
+<div class="bar">
+  <button onclick="exportResults()">⬇ Export results</button>
+  <button class="ghost" onclick="copyResults()">⧉ Copy</button>
+  <span class="tally" id="tally"></span>
+</div>
+
+<script>
+  const VERSION = "v0.43.0";
+  const state={};
+  document.querySelectorAll('.item').forEach(it=>{
+    const id=it.dataset.id; state[id]={status:'',comment:''};
+    const ctl=document.createElement('div');ctl.className='ctl';
+    const seg=document.createElement('div');seg.className='seg';
+    [['pass','✓ Pass'],['fail','✗ Fail'],['na','— N/A']].forEach(([v,lbl])=>{
+      const b=document.createElement('button');b.dataset.v=v;b.textContent=lbl;
+      b.onclick=()=>{state[id].status=v;seg.querySelectorAll('button').forEach(x=>x.classList.remove('on'));b.classList.add('on');tally();};
+      seg.appendChild(b);
+    });
+    const ta=document.createElement('textarea');ta.placeholder='What did you observe?';
+    ta.oninput=()=>{state[id].comment=ta.value;};
+    ctl.appendChild(seg);ctl.appendChild(ta);it.appendChild(ctl);
+  });
+  function tally(){
+    const v=Object.values(state),p=v.filter(x=>x.status==='pass').length,f=v.filter(x=>x.status==='fail').length,n=v.filter(x=>x.status==='na').length;
+    document.getElementById('tally').innerHTML=`<b>${p}</b> passed · <b>${f}</b> failed · <b>${n}</b> skipped · <b>${v.length-p-f-n}</b> remaining`;
+  }
+  tally();
+  function build(){
+    let o=`suflyor ${VERSION} — settings and speech retest\nDate: ${new Date().toLocaleString('en-GB')}\n==============================\n\n`;
+    document.querySelectorAll('.item').forEach(it=>{
+      const s=state[it.dataset.id],L={pass:'PASS',fail:'FAIL',na:'N/A','':'(unmarked)'}[s.status];
+      o+=`[${L}] ${it.dataset.id}\n`; if(s.comment.trim())o+=`    ${s.comment.trim().replace(/\n/g,'\n    ')}\n`; o+=`\n`;
+    });
+    const v=Object.values(state);
+    o+=`Total: ${v.filter(x=>x.status==='pass').length} passed, ${v.filter(x=>x.status==='fail').length} failed, ${v.filter(x=>x.status==='na').length} skipped, ${v.filter(x=>!x.status).length} unmarked.\n`;
+    return o;
+  }
+  function exportResults(){const b=new Blob([build()],{type:'text/plain;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=`retest-${VERSION}-results.txt`;a.click();}
+  async function copyResults(){try{await navigator.clipboard.writeText(build());alert('Copied.');}catch(e){exportResults();}}
+</script>
+</body>
+</html>

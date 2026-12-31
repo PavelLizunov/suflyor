@@ -153,7 +153,7 @@ impl Server {
             .build()
             .context("create loopback semantic client")?;
         let mut random = [0; 32];
-        getrandom::getrandom(&mut random)
+        getrandom::fill(&mut random)
             .map_err(|_| anyhow::anyhow!("create private semantic server key"))?;
         let key = crate::download::hex(&random);
         let mut key_file =

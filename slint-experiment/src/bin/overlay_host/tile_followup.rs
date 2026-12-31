@@ -754,6 +754,8 @@ fn start_tile_followup(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     //! The escalate→follow-up fix (v2 — collapse). A multi-turn array let the
     //! model (or the LAN bridge) keep answering the ORIGINAL topic even with a
     //! neutral system + the new question last (live, journal-confirmed). So a TEXT

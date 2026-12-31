@@ -40,7 +40,6 @@ const PHASE_UNAVAILABLE: i32 = 5;
 const PHASE_MODEL_READY: i32 = 6;
 const PHASE_SPEECH: i32 = 7;
 const PHASE_DONE: i32 = 8;
-const PHASE_TEXT_ONLY: i32 = 9;
 const PHASE_CONFIRM_MODEL: i32 = 10;
 
 const BOOSTY_URL: &str = "https://boosty.to/ninitux";
@@ -767,8 +766,8 @@ fn set_model_ready(
     w.set_p100_model(model.into());
     let ready = text(
         ru,
-        "The verified Ninitux AI connection is saved. Record the verification phrase.",
-        "Подключение к Ninitux AI проверено и сохранено. Запишите проверочную фразу.",
+        "Connection verified and saved. Speech setup is optional.",
+        "Подключение проверено и сохранено. Речь можно настроить позже.",
     );
     w.set_p100_detail(ready.into());
     if !answer.is_empty() {
@@ -798,7 +797,9 @@ fn start_status(
     };
     let link = link.trim().to_string();
     if !p100::valid_link(&link) {
-        set_form(&w);
+        if w.get_p100_phase() < PHASE_MODEL_READY {
+            set_form(&w);
+        }
         w.set_p100_detail(
             text(
                 ru,
@@ -2387,9 +2388,12 @@ pub(super) fn wire(
                 );
                 return;
             }
-            #[cfg(target_os = "macos")]
             w.set_manual_mode(false);
             w.set_p100_mode(true);
+            w.set_p100_model(SharedString::default());
+            w.set_p100_probe_answer(SharedString::default());
+            w.set_p100_speech_detail(SharedString::default());
+            w.set_p100_answer(SharedString::default());
             w.set_p100_phase(PHASE_FORM);
             w.set_p100_busy(false);
             w.set_p100_waiting(false);
@@ -2417,14 +2421,22 @@ pub(super) fn wire(
             rt.clone(),
             cancel.clone(),
         );
-        win.on_p100_check(move || {
+        let check = std::rc::Rc::new(move |confirm: bool| {
             let Some(w) = weak.upgrade() else { return };
             if w.get_p100_busy() {
                 return;
             }
             let ru = cfg.read().ui_is_ru();
             let typed = w.get_p100_link().trim().to_string();
-            let link = if typed.is_empty() {
+            let pending = w.get_p100_phase() == PHASE_CONFIRM_MODEL;
+            if confirm && (!pending || !typed.is_empty()) {
+                return;
+            }
+            // Only the explicit model switch may approve a pending change.
+            // Submitting an empty replacement must leave the prior model alone.
+            let link = if !confirm && pending && typed.is_empty() {
+                None
+            } else if typed.is_empty() {
                 lock(&rt.link).clone()
             } else {
                 Some(typed)
@@ -2440,7 +2452,7 @@ pub(super) fn wire(
                 );
                 return;
             };
-            if w.get_p100_phase() == PHASE_CONFIRM_MODEL && w.get_p100_link().trim().is_empty() {
+            if confirm {
                 rt.replace_confirmed.store(true, Ordering::Release);
                 set_busy(&w);
                 connect_now(
@@ -2465,6 +2477,9 @@ pub(super) fn wire(
                 ru,
             );
         });
+        let confirm = check.clone();
+        win.on_p100_confirm_model(move || confirm(true));
+        win.on_p100_check(move || check(false));
     }
     {
         let (weak, cfg, state, rt, global) = (
@@ -2489,6 +2504,9 @@ pub(super) fn wire(
             *lock(&rt.link) = None;
             show_grant_choices(&w, &rt);
             set_form(&w);
+            w.set_p100_model(SharedString::default());
+            w.set_p100_probe_answer(SharedString::default());
+            w.set_p100_answer(SharedString::default());
             w.set_p100_speech_detail(SharedString::default());
             w.set_p100_detail(SharedString::default());
             let typed = typed.to_string();
@@ -2672,25 +2690,10 @@ pub(super) fn wire(
             if !w.get_p100_text_only_option() || !verified_answer_available(&cfg, &rt) {
                 return;
             }
-            let ru = cfg.ui_is_ru();
+            drop(cfg);
             rt.approved.store(false, Ordering::Release);
-            w.set_p100_phase(PHASE_TEXT_ONLY);
-            w.set_p100_busy(false);
-            w.set_p100_waiting(false);
-            w.set_p100_can_request(false);
-            w.set_p100_request_again(false);
-            w.set_p100_can_open_telegram(false);
-            w.set_p100_can_record(true);
             w.set_p100_text_only_option(false);
-            w.set_p100_detail(
-                text(
-                    ru,
-                    "Your answer model is verified. Start with typed questions, or record the phrase to check speech and call audio.",
-                    "Модель для ответов проверена. Начните с текстовых вопросов или запишите фразу для проверки речи и звука созвона.",
-                )
-                .into(),
-            );
-            offer_speech(&w, &rt, &cfg, ru);
+            w.invoke_finished();
         });
     }
     {
@@ -2980,12 +2983,12 @@ mod tests {
     }
 
     #[test]
-    fn text_only_exit_is_visible_only_after_a_failed_speech_check() {
+    fn verified_answers_can_finish_without_reentering_a_subscription() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let ui = std::fs::read_to_string(root.join("ui/wizard.slint")).expect("read wizard");
-        assert!(ui.contains("Continue without speech setup"));
+        assert!(ui.contains("if root.show-link: LineEdit"));
         assert!(ui.contains("root.p100-phase == 6 && root.p100-text-only-option"));
-        assert!(ui.contains("root.p100-phase == 9"));
+        assert!(ui.contains("root.p100-text-only();"));
     }
 
     #[test]

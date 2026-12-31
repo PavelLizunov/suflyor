@@ -242,12 +242,11 @@ fn missing_cloud_auth_copy(is_ru: bool, route: AskRoute, typed: bool) -> (String
         })
     };
     if is_ru {
-        (action, "Проверьте доступ и выбранную модель в разделе «Настройки → AI-провайдеры». Затем повторите вопрос.".into())
+        (action, "Проверьте доступ и выбранную модель в разделе «Настройки → Модели ИИ». Затем повторите вопрос.".into())
     } else {
         (
             action,
-            "Check access and the selected model in Settings → AI providers, then ask again."
-                .into(),
+            "Check access and the selected model in Settings → AI models, then ask again.".into(),
         )
     }
 }

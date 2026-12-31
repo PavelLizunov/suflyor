@@ -72,7 +72,7 @@ pub fn write(slot: SecretSlot, secret: &str) -> Result<()> {
 
 #[cfg(windows)]
 pub fn read(slot: SecretSlot) -> Result<Option<String>> {
-    use windows::core::{HRESULT, PCWSTR};
+    use windows::core::PCWSTR;
     use windows::Win32::Foundation::ERROR_NOT_FOUND;
     use windows::Win32::Security::Credentials::{
         CredFree, CredReadW, CREDENTIALW, CRED_TYPE_GENERIC,
@@ -82,7 +82,7 @@ pub fn read(slot: SecretSlot) -> Result<Option<String>> {
     let mut raw: *mut CREDENTIALW = std::ptr::null_mut();
     let result = unsafe { CredReadW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None, &mut raw) };
     if let Err(error) = result {
-        if error.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0) {
+        if error.code() == ERROR_NOT_FOUND.to_hresult() {
             return Ok(None);
         }
         return Err(error).context("read protected credential");
@@ -108,14 +108,14 @@ pub fn read(slot: SecretSlot) -> Result<Option<String>> {
 
 #[cfg(windows)]
 pub fn delete(slot: SecretSlot) -> Result<()> {
-    use windows::core::{HRESULT, PCWSTR};
+    use windows::core::PCWSTR;
     use windows::Win32::Foundation::ERROR_NOT_FOUND;
     use windows::Win32::Security::Credentials::{CredDeleteW, CRED_TYPE_GENERIC};
 
     let target = wide(slot.target());
     match unsafe { CredDeleteW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None) } {
         Ok(()) => Ok(()),
-        Err(error) if error.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0) => Ok(()),
+        Err(error) if error.code() == ERROR_NOT_FOUND.to_hresult() => Ok(()),
         Err(error) => Err(error).context("delete protected credential"),
     }
 }

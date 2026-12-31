@@ -920,7 +920,6 @@ pub(crate) struct SpawnTileRequest {
     /// New tile, or the end of a streaming auto tile with this label.
     pub(crate) action: SpawnAction,
     pub(crate) spec: TileSpec,
-    pub(crate) stealth: bool,
     pub(crate) kind: TileKind,
 }
 
@@ -953,16 +952,11 @@ impl RuntimeEvents for ManualEvents {
         &self,
         spec: TileSpec,
         _monitor: MonitorHint,
-        stealth: bool,
+        _stealth: bool,
         kind: TileKind,
     ) -> Result<String, String> {
-        self.bridge.enqueue_tile(
-            spec,
-            stealth,
-            kind,
-            Some(self.generation),
-            Some(self.scope.clone()),
-        )
+        self.bridge
+            .enqueue_tile(spec, kind, Some(self.generation), Some(self.scope.clone()))
     }
 }
 
@@ -1167,10 +1161,6 @@ impl OverlayBarBridge {
                 highlights,
                 summary_session: None,
             },
-            stealth: payload
-                .get("stealth")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false),
             kind: TileKind::Auto,
         };
         if let Err(e) = self.spawn_tx.send(req) {
@@ -1364,7 +1354,10 @@ impl SlintUiBridge for OverlayBarBridge {
                     close_mic_error_tile();
                 }
                 "mic:recovered" => {
-                    let is_ru = payload.get("ru").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                    let is_ru = payload
+                        .get("ru")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
                     update_mic_error_tile_recovered(is_ru);
                 }
                 "health:update" => {
@@ -1425,29 +1418,29 @@ impl SlintUiBridge for OverlayBarBridge {
         &self,
         spec: TileSpec,
         _monitor: MonitorHint,
-        stealth: bool,
+        _stealth: bool,
         kind: TileKind,
     ) -> Result<String, String> {
-        self.enqueue_tile(spec, stealth, kind, None, None)
+        self.enqueue_tile(spec, kind, None, None)
     }
 
     fn schedule_session_tile(
         &self,
         spec: TileSpec,
         _monitor: MonitorHint,
-        stealth: bool,
+        _stealth: bool,
         kind: TileKind,
         scope: TileScope,
     ) -> Result<String, String> {
-        self.enqueue_tile(spec, stealth, kind, None, Some(scope))
+        self.enqueue_tile(spec, kind, None, Some(scope))
     }
 }
 
 impl OverlayBarBridge {
+    // Apply the current visibility policy when the UI presents the tile.
     fn enqueue_tile(
         &self,
         spec: TileSpec,
-        stealth: bool,
         kind: TileKind,
         generation: Option<u64>,
         scope: Option<TileScope>,
@@ -1481,7 +1474,6 @@ impl OverlayBarBridge {
             scope,
             action: SpawnAction::New,
             spec,
-            stealth,
             kind,
         };
         self.spawn_tx
@@ -1559,7 +1551,6 @@ mod tests {
             }),
             action: SpawnAction::New,
             spec: TileSpec::default(),
-            stealth: true,
             kind: TileKind::Manual,
         };
         assert!(request.is_current(7));
@@ -1589,7 +1580,6 @@ mod tests {
                 answer: "Short.\nTerms: DDL".into(),
                 ..TileSpec::default()
             },
-            stealth: true,
             kind: TileKind::Auto,
         };
         assert!(stream.is_current());

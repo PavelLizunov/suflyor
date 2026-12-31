@@ -99,7 +99,7 @@ pub fn is_loopback_host(host: &str) -> bool {
 #[must_use]
 pub fn generate_token() -> String {
     let mut bytes = [0u8; 16];
-    if getrandom::getrandom(&mut bytes).is_err() {
+    if getrandom::fill(&mut bytes).is_err() {
         let t = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())

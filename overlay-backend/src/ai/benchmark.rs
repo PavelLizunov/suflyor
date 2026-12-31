@@ -85,7 +85,7 @@ async fn measure(
             .context("local AI lifecycle unavailable")?;
         let size = sample_size.min(2);
         let mut nonce = [0u8; 8];
-        getrandom::getrandom(&mut nonce).map_err(|_| anyhow::anyhow!("sample ID unavailable"))?;
+        getrandom::fill(&mut nonce).map_err(|_| anyhow::anyhow!("sample ID unavailable"))?;
         // Change the very first user tokens between runs so a repeated sample
         // cannot silently turn a cached prefix into a claimed prefill speed.
         let mut input = format!("Sample {:016x}.\n", u64::from_le_bytes(nonce));

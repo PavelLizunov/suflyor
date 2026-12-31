@@ -1406,12 +1406,12 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                                 }
                                                 let label = {
                                                     let mut c = cfg_w.write();
-                                                    if !c.deep_lock && same_model_selection(&c, &before) {
-                                                        if serving.as_ref().is_some_and(|model| sync_serving_model(&mut c, &root, model))
-                                                            && config::save(&c).is_err()
-                                                        {
-                                                            eprintln!("[overlay-host] could not save the restarted model");
-                                                        }
+                                                    if !c.deep_lock
+                                                        && same_model_selection(&c, &before)
+                                                        && serving.as_ref().is_some_and(|model| sync_serving_model(&mut c, &root, model))
+                                                        && config::save(&c).is_err()
+                                                    {
+                                                        eprintln!("[overlay-host] could not save the restarted model");
                                                     }
                                                     active_stack_label(&c)
                                                 };
@@ -5054,7 +5054,15 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         // window through this registry clone (no per-window forwarding).
         let registry_w = registry.clone();
         Timer::single_shot(Duration::from_millis(2200), move || {
-            open_wizard(&wz, &cfg_w, &state_w, &ow, &st, &registry_w);
+            open_wizard(
+                &wz,
+                &cfg_w,
+                &state_w,
+                &ow,
+                &st,
+                &registry_w,
+                WizardEntry::Resume,
+            );
             #[cfg(all(windows, not(feature = "remote-ui")))]
             {
                 let wizard = wz.borrow().as_ref().map(ComponentHandle::clone_strong);

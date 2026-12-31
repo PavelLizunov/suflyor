@@ -77,7 +77,7 @@ ogg = "0.9.2"
 opus = "0.4"
 hound = "3"
 tiny_http = "0.12.2"
-getrandom = "0.2"
+getrandom = "0.4"
 
 # Windows uses WASAPI and Win32. macOS and Linux have separate capture backends.
 [target.'cfg(windows)'.dependencies]
@@ -104,7 +104,7 @@ wasapi = "0.26"
 transcribe-rs = { version = "=0.3.12", default-features = false, features = ["onnx", "ort-directml"] }
 ort = { version = "=2.0.0-rc.12", default-features = false }
 
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_System_Com",
     "Win32_Media_Audio",
@@ -127,7 +127,7 @@ windows = { version = "0.62", features = [
 ] }
 # The `#[implement(IMMNotificationClient)]` macro expands against the direct
 # crate name even though `windows` re-exports its public types.
-windows-core = "0.62"
+windows-core = "0.101"
 
 # The same in-process GigaAM-v3 model runs on Apple Silicon through ONNX
 # Runtime's Core ML execution provider, with CPU as the built-in fallback.

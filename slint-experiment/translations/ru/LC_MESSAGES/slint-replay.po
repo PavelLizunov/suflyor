@@ -1423,8 +1423,8 @@ msgid "Prompt caching"
 msgstr "Кэширование промпта"
 
 # RC14 — official Codex app-server subscription sign-in.
-msgid "AI providers"
-msgstr "AI-провайдеры"
+msgid "AI models"
+msgstr "Модели ИИ"
 
 msgid "Codex safe models (ChatGPT subscription)"
 msgstr "Безопасные модели Codex (подписка ChatGPT)"
@@ -1874,10 +1874,10 @@ msgstr "Та же, что отвечает (недоступно)"
 msgid "Which model looks at F8 screenshots. It is separate from the answer model: a local model can keep answering while images go to a model that understands them."
 msgstr "Какая модель смотрит скриншоты F8. Она отдельная от модели ответов: локальная модель продолжает отвечать, а картинки уходят в модель, которая их понимает."
 
-msgid "Screenshots use the OpenAI API model set in AI providers. If you also use the OpenAI API for answers, changing the model affects both."
+msgid "Screenshots use the OpenAI API model set in AI models. If you also use the OpenAI API for answers, changing the model affects both."
 msgstr "Для снимков экрана используется модель OpenAI API из настроек ИИ. Если вы используете OpenAI API и для ответов, смена модели повлияет на обе задачи."
 
-msgid "Screenshots use the Anthropic API model set in AI providers. If you also use the Anthropic API for answers, changing the model affects both."
+msgid "Screenshots use the Anthropic API model set in AI models. If you also use the Anthropic API for answers, changing the model affects both."
 msgstr "Для снимков экрана используется модель Anthropic API из настроек ИИ. Если вы используете Anthropic API и для ответов, смена модели повлияет на обе задачи."
 
 msgid "Speaker detection"
@@ -2161,8 +2161,8 @@ msgstr "Компактный режим: только главные кнопк�
 msgid "Quit (two clicks)"
 msgstr "Выйти (два нажатия)"
 
-msgid "The answer model is chosen in Settings → AI providers, the screenshot model in Settings → Screenshots (F8). Speech recognition is set up in Settings → STT."
-msgstr "Модель для ответов выбирается в Настройках → AI-провайдеры, модель для скриншотов — в Настройках → Скриншоты (F8). Распознавание речи настраивается в Настройках → STT."
+msgid "The answer model is chosen in Settings → AI models, the screenshot model in Settings → Screenshots (F8). Speech recognition is set up in Settings → STT."
+msgstr "Модель для ответов выбирается в Настройках → Модели ИИ, модель для скриншотов — в Настройках → Скриншоты (F8). Распознавание речи настраивается в Настройках → STT."
 
 msgid "Shift+Alt+1 — read the selected text aloud; Shift+Alt+2 — recognize text in a screen region and read it; Shift+Alt+3 — pause or resume. Voices are set up in Settings → TTS, text recognition is installed in Settings → Components. Compact mode keeps only the main buttons on the bar. Listening mode (the lock on the bar or Settings → Auto-tiles) keeps recording without opening tiles."
 msgstr "Shift+Alt+1 — прочитать выделенный текст вслух; Shift+Alt+2 — распознать текст в области экрана и прочитать; Shift+Alt+3 — пауза или продолжение. Голоса настраиваются в Настройках → TTS, распознавание текста ставится в Настройках → Компоненты. Компактный режим оставляет на панели только главные кнопки. Режим прослушивания (замок на панели или Настройки → Авто-тайлы) записывает, не открывая тайлов."
@@ -2194,8 +2194,8 @@ msgstr "Распознавание речи и AI в облаке: быстры�
 msgid "For example, speech on this PC and AI in the cloud; set up in Settings."
 msgstr "Например, речь на этом ПК, а AI в облаке; настраивается в Настройках."
 
-msgid "The AI is chosen in Settings → AI providers. Here we only check that it answers."
-msgstr "AI выбирается в Настройках → AI-провайдеры. Здесь только проверяем, что он отвечает."
+msgid "The AI is chosen in Settings → AI models. Here we only check that it answers."
+msgstr "AI выбирается в Настройках → Модели ИИ. Здесь только проверяем, что он отвечает."
 
 msgid "Speech recognition is set up in Settings → STT. Here we only check the connection."
 msgstr "Распознавание речи настраивается в Настройках → STT. Здесь только проверяем подключение."
@@ -2338,8 +2338,8 @@ msgstr "Добавить Vision в Strata"
 msgid "Optional 907 MB encoder for Qwen3.8-Flash-Next. CUDA builds prefer the GPU when supported, with CPU fallback. No second language model. Downloading does not change F8."
 msgstr "Необязательный энкодер на 907 МБ для Qwen3.8-Flash-Next. Сборка с CUDA использует видеокарту, если движок это поддерживает, иначе — CPU. Вторая языковая модель не нужна. Загрузка не меняет F8."
 
-msgid "First install or select a compatible Strata folder in AI providers. The image helper must be present."
-msgstr "Сначала установите или выберите совместимую папку Strata в AI-провайдерах. Нужна утилита обработки изображений."
+msgid "First install or select a compatible Strata folder in AI models. The image helper must be present."
+msgstr "Сначала установите или выберите совместимую папку Strata в разделе «Модели ИИ». Нужна утилита обработки изображений."
 
 msgid "Enabled for F8"
 msgstr "Включено для F8"
@@ -3256,8 +3256,8 @@ msgstr "{} — прочитать выделенный текст вслух; {}
 msgid "{} — read the selected text aloud; {} — recognize a screen region with Apple Vision and read it; {} — pause/resume. Voices are configured in Settings → TTS; Apple Vision is built into macOS. Compact reader mode uses the collapse chip on the bar. Listening mode in Settings → Auto-tiles mutes automatic tiles."
 msgstr "{} — озвучить выделенный текст; {} — распознать область экрана через Apple Vision и озвучить её; {} — пауза или продолжение. Голоса настраиваются в разделе «Настройки → TTS»; Apple Vision встроен в macOS. Компактный режим чтения включается кнопкой сворачивания на панели. Режим прослушивания в разделе «Настройки → Авто-тайлы» отключает автоматические тайлы."
 
-msgid "The answer model is chosen in Settings → AI providers, the screenshot model in Settings → Screenshots ({}). Speech recognition is set up in Settings → STT."
-msgstr "Модель для ответов выбирается в Настройках → AI-провайдеры, модель для скриншотов — в Настройках → Скриншоты ({}). Распознавание речи настраивается в Настройках → STT."
+msgid "The answer model is chosen in Settings → AI models, the screenshot model in Settings → Screenshots ({}). Speech recognition is set up in Settings → STT."
+msgstr "Модель для ответов выбирается в Настройках → Модели ИИ, модель для скриншотов — в Настройках → Скриншоты ({}). Распознавание речи настраивается в Настройках → STT."
 
 msgid "This help (also {})"
 msgstr "Эта справка (также {})"
@@ -3342,3 +3342,21 @@ msgstr "скрыт от захвата"
 
 msgid "Remove question from queue"
 msgstr "Убрать вопрос из очереди"
+
+msgid "Subscription connected"
+msgstr "Подписка подключена"
+
+msgid "Change subscription link"
+msgstr "Изменить ссылку подписки"
+
+msgid "Keep current link"
+msgstr "Оставить текущую ссылку"
+
+msgid "Manage Ninitux AI"
+msgstr "Настроить Ninitux AI"
+
+msgid "Choose answer model"
+msgstr "Выбрать модель для ответов"
+
+msgid "View subscription models or change your link. Saved links are checked automatically."
+msgstr "Здесь можно выбрать модель по подписке или изменить ссылку. Сохранённая ссылка проверяется автоматически."

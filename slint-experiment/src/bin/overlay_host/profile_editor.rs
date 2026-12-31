@@ -305,7 +305,7 @@ fn wire_structuring(win: &SettingsWindow, cfg: &config::SharedConfig, runtime: &
             return;
         }
         if !ready {
-            w.set_meeting_context_result(if ru { "Сначала настройте AI в разделе «AI-провайдеры»." } else { "Set up AI under AI providers first." }.into());
+            w.set_meeting_context_result(if ru { "Сначала настройте AI в разделе «Модели ИИ»." } else { "Set up AI under AI models first." }.into());
             return;
         }
         w.set_profile_task(ProfileTask::Structuring);

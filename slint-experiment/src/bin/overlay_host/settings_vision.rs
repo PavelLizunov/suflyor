@@ -17,7 +17,7 @@ use slint::Model;
 
 /// The direct API profile that "Same as the answer model" stands for when the
 /// answers go through OpenAI or Anthropic. The Vision entries for those APIs
-/// already reuse the key, address and model from AI providers, so choosing
+/// already reuse the key, address and model from AI models, so choosing
 /// "same" saves that entry instead of asking for the connection again.
 pub(crate) fn same_choice_direct_provider(
     c: &overlay_backend::config::Config,

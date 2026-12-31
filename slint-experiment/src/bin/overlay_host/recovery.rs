@@ -193,6 +193,8 @@ pub(crate) fn open_recover_offer(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::panic, clippy::unwrap_used)]
+
     //! Locks the strip-on-reseed guard (NIGHT_RUN_PLAN Phase 2): repeated
     //! crash→recover cycles must NOT stack recovery blocks in
     //! `meeting_context` (otherwise the live AI system prompt accretes ever-

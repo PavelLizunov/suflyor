@@ -104,7 +104,7 @@ export struct MemoryRow {
 // Onboarding «Компоненты» hub — one row per on-demand component (engine /
 // local model / STT / voices / OCR). Built in Rust from
 // `overlay_backend::components::status`.
-// A model already on this PC (Settings > AI providers > Local model): a
+// A model already on this PC (Settings > AI models > Local model): a
 // running server (kind 0, "Connect") or a Strata folder (kind 1, "Use").
 export struct FoundModel {
     title: string,
@@ -694,6 +694,7 @@ export component SettingsWindow inherits Window {
     callback stealth-changed(bool);
     callback tile-monitor-changed(int);
     callback open-wizard-clicked();
+    callback open-subscription-wizard();
     in property <bool> hub-search-available;
     callback open-model-search(string);
     callback close-clicked();
@@ -1076,6 +1077,10 @@ export component SettingsWindow inherits Window {
                     text: root.active-tab == 18 ? @tr("Advanced settings") : @tr("Back to basic settings");
                     clicked => { root.active-tab = root.active-tab == 18 ? 10 : 18; root.tab-selected(root.active-tab); }
                 }
+                Button {
+                    text: @tr("Setup wizard");
+                    clicked => { root.open-wizard-clicked(); }
+                }
                 if root.active-tab == 18: Rectangle { vertical-stretch: 1; }
                 // Scrollable nav so the «X Close» button below ALWAYS stays
                 // visible no matter how many items the sidebar holds. The new
@@ -1104,7 +1109,7 @@ export component SettingsWindow inherits Window {
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
-                    label: @tr("AI providers"); icon: @image-url("../assets/icons/ai.svg"); tab-index: 11;
+                    label: @tr("AI models"); icon: @image-url("../assets/icons/ai.svg"); tab-index: 11;
                     active: root.active-tab == 11;
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
@@ -1275,7 +1280,7 @@ export component SettingsWindow inherits Window {
                             if row.jump-tab == 11 || row.jump-tab == 12: SettingsCard {
                                 title: row.name;
                                 Text { text: row.installed ? row.detail : row.hint; wrap: word-wrap; color: Theme.text-secondary; }
-                                Button { text: row.jump-tab == 11 ? @tr("Answer model") : @tr("Speech recognition"); clicked => { root.active-tab = row.jump-tab; root.tab-selected(row.jump-tab); } }
+                                Button { text: row.jump-tab == 11 ? @tr("Choose answer model") : @tr("Speech recognition"); clicked => { root.active-tab = row.jump-tab; root.tab-selected(row.jump-tab); } }
                             }
                         }
                         SettingsCard {
@@ -1285,7 +1290,6 @@ export component SettingsWindow inherits Window {
                             Button { text: @tr("Voice settings"); clicked => { root.active-tab = 5; root.tab-selected(5); } }
                         }
                         Button { text: @tr("Open audio diagnostics"); clicked => { root.active-tab = 13; root.tab-selected(13); } }
-                        Button { text: @tr("Run setup wizard"); clicked => { root.open-wizard-clicked(); } }
                     }
                     if root.active-tab == 0 : VerticalLayout {
                         spacing: 10px;
@@ -1594,14 +1598,6 @@ export component SettingsWindow inherits Window {
                                     host-index: root.color-scheme-index;
                                     horizontal-stretch: 1;
                                     selected => { root.color-scheme-selected(self.current-index); }
-                                }
-                            }
-                            SettingsRow {
-                                label: @tr("Setup");
-                                Button {
-                                    min-width: 0px;
-                                    text: @tr("Run setup wizard");
-                                    clicked => { root.open-wizard-clicked(); }
                                 }
                             }
                         }
@@ -2994,15 +2990,42 @@ export component SettingsWindow inherits Window {
                             }
                             Button { text: @tr("Cancel"); clicked => { root.cancel-local-ai-clicked(); } }
                         }
-                        if !Platform.is-macos : SettingsComboBox {
-                            accessible-label: @tr("Choose a model source");
-                            model: [@tr("On this PC"), @tr("Servers"), @tr("Cloud services"), @tr("Download models")];
-                            private property <int> page: root.model-source-page == 4 ? 1 : root.model-source-page;
-                            current-index: self.page;
-                            changed page => { self.current-index = self.page; }
-                            selected => {
-                                root.model-advanced-open = false;
-                                root.model-source-browse(self.current-index == 1 ? 4 : self.current-index);
+                        if !Platform.is-macos : VerticalLayout {
+                            spacing: Metrics.space-xs;
+                            Text { text: @tr("Choose a model source"); color: Theme.text-secondary; font-size: Metrics.font-label; }
+                            HorizontalLayout {
+                                spacing: Metrics.space-sm;
+                                Button {
+                                    text: @tr("On this PC");
+                                    primary: !root.model-advanced-open && root.model-source-page == 0;
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    clicked => { root.model-advanced-open = false; root.model-source-browse(0); }
+                                }
+                                Button {
+                                    text: @tr("Download models");
+                                    primary: !root.model-advanced-open && root.model-source-page == 3;
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    clicked => { root.model-advanced-open = false; root.model-source-browse(3); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: Metrics.space-sm;
+                                Button {
+                                    text: @tr("Servers");
+                                    primary: !root.model-advanced-open && (root.model-source-page == 1 || root.model-source-page == 4);
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    clicked => { root.model-advanced-open = false; root.model-source-browse(4); }
+                                }
+                                Button {
+                                    text: @tr("Cloud services");
+                                    primary: !root.model-advanced-open && root.model-source-page == 2;
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    clicked => { root.model-advanced-open = false; root.model-source-browse(2); }
+                                }
                             }
                         }
                         if !Platform.is-macos && root.model-source-page == 1 : Button {
@@ -3131,12 +3154,12 @@ export component SettingsWindow inherits Window {
                         if Platform.is-macos || root.model-source-page == 1 || root.model-source-page == 2 || root.model-advanced-open || root.model-speed-running : SettingsCard {
                         frameless: !Platform.is-macos;
                         if Platform.is-macos : Text {
-                            text: @tr("Where answers come from");
+                            text: @tr("Choose a model source");
                             font-size: Metrics.font-label;
                             color: Theme.text-muted;
                         }
                         if Platform.is-macos : SettingsComboBox {
-                            accessible-label: @tr("Where answers come from");
+                            accessible-label: @tr("Choose a model source");
                             private property <int> configured-index: root.ai-provider-index;
                             changed configured-index => { self.current-index = self.configured-index; }
                             model: [
@@ -3145,6 +3168,7 @@ export component SettingsWindow inherits Window {
                                 @tr("OpenAI API (Responses)"),
                                 @tr("Anthropic API (Messages)"),
                                 @tr("Managed MLX (Apple silicon)"),
+                                @tr("Ninitux AI"),
                             ];
                             current-index: root.ai-provider-index;
                             selected => {
@@ -3173,18 +3197,18 @@ export component SettingsWindow inherits Window {
                                 if self.current-index == 3 { root.codex-models-refresh(); }
                             }
                         }
-                        if !Platform.is-macos && root.model-source-page == 2 && root.cloud-service-index == 4 : SettingsCard {
+                        if (Platform.is-macos && root.ai-provider-index == 5) || (!Platform.is-macos && root.model-source-page == 2 && root.cloud-service-index == 4) : SettingsCard {
                             WrapBlock {
                                 Text {
-                                    text: @tr("Ninitux AI is connected through guided setup. Reconnect it there to change the model or the access link.");
+                                    text: @tr("View subscription models or change your link. Saved links are checked automatically.");
                                     font-size: Metrics.font-label;
                                     color: Theme.text-secondary;
                                     wrap: word-wrap;
                                 }
                                 Button {
                                     primary: true;
-                                    text: @tr("Open guided setup");
-                                    clicked => { root.open-wizard-clicked(); }
+                                    text: @tr("Manage Ninitux AI");
+                                    clicked => { root.open-subscription-wizard(); }
                                 }
                             }
                         }
@@ -3200,8 +3224,8 @@ export component SettingsWindow inherits Window {
                                 }
                                 Button {
                                     primary: true;
-                                    text: @tr("Open guided setup");
-                                    clicked => { root.open-wizard-clicked(); }
+                                    text: @tr("Manage Ninitux AI");
+                                    clicked => { root.open-subscription-wizard(); }
                                 }
                             }
                         }
@@ -4195,7 +4219,7 @@ export component SettingsWindow inherits Window {
                             }
                             Text {
                                 text: !root.strata-vision-installable
-                                    ? @tr("First install or select a compatible Strata folder in AI providers. The image helper must be present.")
+                                    ? @tr("First install or select a compatible Strata folder in AI models. The image helper must be present.")
                                     : root.strata-vision-enabled && root.vision-provider-index == 1 && root.ai-provider-index == 1 && root.strata-active ? @tr("Enabled for screenshots")
                                     : root.strata-vision-downloaded ? @tr("Downloaded. Select Strata for text first, then enable screenshots.")
                                     : @tr("Not downloaded");
@@ -4462,13 +4486,13 @@ export component SettingsWindow inherits Window {
                             }
                         }
                         if root.vision-provider-index == 4 : Text {
-                            text: @tr("Screenshots use the OpenAI API model set in AI providers. If you also use the OpenAI API for answers, changing the model affects both.");
+                            text: @tr("Screenshots use the OpenAI API model set in AI models. If you also use the OpenAI API for answers, changing the model affects both.");
                             font-size: Metrics.font-caption;
                             color: Theme.text-muted;
                             wrap: word-wrap;
                         }
                         if root.vision-provider-index == 5 : Text {
-                            text: @tr("Screenshots use the Anthropic API model set in AI providers. If you also use the Anthropic API for answers, changing the model affects both.");
+                            text: @tr("Screenshots use the Anthropic API model set in AI models. If you also use the Anthropic API for answers, changing the model affects both.");
                             font-size: Metrics.font-caption;
                             color: Theme.text-muted;
                             wrap: word-wrap;
@@ -5393,7 +5417,7 @@ export component SettingsWindow inherits Window {
                idx == 7 ? @tr("Auto-tiles") :
                idx == 9 ? @tr("Knowledge base") :
                idx == 10 ? @tr("Profile + context") :
-               idx == 11 ? @tr("AI providers") :
+               idx == 11 ? @tr("AI models") :
                idx == 12 ? @tr("STT") :
                idx == 13 ? @tr("Diagnostics") :
                idx == 14 ? @tr("Memory") :

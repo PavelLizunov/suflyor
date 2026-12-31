@@ -34,7 +34,7 @@ suflyor-wsola = { path = "../suflyor-wsola" }
 wasapi = "0.25"
 
 [target.'cfg(not(windows))'.dependencies]
-cpal = "0.15"
+cpal = "0.18"
 
 [dev-dependencies]
 tempfile = "3"

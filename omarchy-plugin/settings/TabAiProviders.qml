@@ -85,16 +85,7 @@ Column {
     if (root.win && root.service) root.service.client.call(root.win.winId, name, args || [])
   }
   function openP100() {
-    if (!root.win || !root.service) return
-    const client = root.service.client
-    client.call(root.win.winId, "open-wizard-clicked", [], function(value, error) {
-      const wizard = client.first("WizardWindow")
-      if (!error && wizard && wizard.prop("p100-available", false) && !wizard.prop("setup-busy", false)
-          && !wizard.prop("p100-mode", false) && wizard.prop("automatic-phase", 0) === 0) {
-        client.set(wizard.winId, "step", 0)
-        client.call(wizard.winId, "p100-open", [])
-      }
-    })
+    root.call("open-subscription-wizard")
   }
   function choose(name, value, callback, argument) {
     root.set(name, value)
@@ -202,7 +193,7 @@ Column {
     }
     C.SettingsButtonsRow {
       C.SettingsButton {
-        text: root.tr("Connect Ninitux AI")
+        text: root.tr(root.provider === 5 ? "Manage Ninitux AI" : "Connect Ninitux AI")
         enabled: root.idle && !root.p("server-busy", false)
         onClicked: root.openP100()
       }
@@ -221,7 +212,7 @@ Column {
     width: Math.max(0, root.width - root.padding * 2)
     C.SettingsButton { text: root.tr("On this PC"); selected: !root.advanced && root.page === 0; onClicked: root.browse(0) }
     C.SettingsButton { text: root.tr("Servers"); selected: !root.advanced && (root.page === 4 || root.page === 1); onClicked: root.browse(4) }
-    C.SettingsButton { text: root.tr("Download model"); selected: !root.advanced && root.page === 3; onClicked: root.browse(3) }
+    C.SettingsButton { text: root.tr("Download models"); selected: !root.advanced && root.page === 3; onClicked: root.browse(3) }
     C.SettingsButton { text: root.tr("Cloud services"); selected: !root.advanced && root.page === 2; onClicked: root.browse(2) }
   }
 
@@ -385,13 +376,13 @@ Column {
     }
     C.SettingsCaption {
       visible: root.cloudService >= 4
-      text: root.tr(root.cloudService === 4 ? "Ninitux AI is connected through guided setup. Reconnect it there to change the model or the access link." : "The setup wizard connects text answers through your Ninitux subscription. Set up screenshots separately.")
+      text: root.tr(root.cloudService === 4 ? "View subscription models or change your link. Saved links are checked automatically." : "The setup wizard connects text answers through your Ninitux subscription. Set up screenshots separately.")
     }
     C.SettingsButton {
       visible: root.cloudService >= 4
       enabled: root.idle
-      text: root.tr("Open guided setup")
-      onClicked: root.cloudService === 4 ? root.openP100() : root.call("open-wizard-clicked")
+      text: root.tr("Manage Ninitux AI")
+      onClicked: root.openP100()
     }
     ApiDraft { visible: root.cloudService === 1; api: "openai" }
     ApiDraft { visible: root.cloudService === 2; api: "anthropic" }

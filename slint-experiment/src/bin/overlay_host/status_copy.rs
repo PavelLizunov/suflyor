@@ -187,10 +187,6 @@ pub(super) fn manual_tile_heading(has_transcript: bool, is_ru: bool) -> &'static
     }
 }
 
-pub(super) fn summary_empty_copy(is_ru: bool) -> (&'static str, &'static str) {
-    summary_short_copy(0, false, is_ru)
-}
-
 pub(super) fn summary_short_copy(
     line_count: usize,
     session_running: bool,
@@ -267,17 +263,17 @@ pub(super) fn manual_tile_placeholder(
 
 pub(super) fn manual_tile_not_configured(is_ru: bool) -> &'static str {
     if is_ru {
-        "**AI не настроен.** Откройте Настройки → AI-провайдеры и выберите провайдера (локальный сервер или облачный мост)."
+        "**AI не настроен.** Откройте Настройки → Модели ИИ и выберите провайдера (локальный сервер или облачный мост)."
     } else {
-        "**AI is not configured.** Open Settings → AI providers and choose a provider (local server or cloud bridge)."
+        "**AI is not configured.** Open Settings → AI models and choose a provider (local server or cloud bridge)."
     }
 }
 
 pub(super) fn manual_tile_failure(heading: &str, category: &str, is_ru: bool) -> String {
     if is_ru {
-        format!("# {heading}\n\n**Не удалось получить ответ AI:** {category}\n\nПроверьте локальный AI-сервер или AI-мост (Настройки → AI-провайдеры).")
+        format!("# {heading}\n\n**Не удалось получить ответ AI:** {category}\n\nПроверьте локальный AI-сервер или AI-мост (Настройки → Модели ИИ).")
     } else {
-        format!("# {heading}\n\n**AI could not return an answer:** {category}\n\nCheck the local AI server or AI bridge in Settings → AI providers.")
+        format!("# {heading}\n\n**AI could not return an answer:** {category}\n\nCheck the local AI server or AI bridge in Settings → AI models.")
     }
 }
 
@@ -306,7 +302,7 @@ mod tile_heading_tests {
     use super::{
         active_stack_label, ai_perf_label, gigaam_accelerator_name, manual_tile_failure,
         manual_tile_heading, manual_tile_not_configured, manual_tile_placeholder,
-        memory_size_label, mic_busy_status, summary_empty_copy, summary_short_copy,
+        memory_size_label, mic_busy_status, summary_short_copy,
     };
 
     #[cfg(target_os = "macos")]
@@ -366,15 +362,15 @@ mod tile_heading_tests {
         assert_eq!(manual_tile_heading(false, false), "Tile");
         assert!(manual_tile_placeholder(false, false, false).starts_with("The transcript"));
         assert!(manual_tile_not_configured(false).contains("not configured"));
-        assert!(manual_tile_not_configured(false).contains("Settings → AI providers"));
-        assert!(manual_tile_failure("Tile", "offline", false).contains("Settings → AI providers"));
+        assert!(manual_tile_not_configured(false).contains("Settings → AI models"));
+        assert!(manual_tile_failure("Tile", "offline", false).contains("Settings → AI models"));
         assert!(manual_tile_failure("Tile", "offline", false).contains("could not"));
 
         assert_eq!(manual_tile_heading(false, true), "Тайл");
         assert!(manual_tile_placeholder(false, false, true).starts_with("Стенограмма"));
         assert!(manual_tile_not_configured(true).contains("не настроен"));
-        assert!(manual_tile_not_configured(true).contains("Настройки → AI-провайдеры"));
-        assert!(manual_tile_failure("Тайл", "offline", true).contains("Настройки → AI-провайдеры"));
+        assert!(manual_tile_not_configured(true).contains("Настройки → Модели ИИ"));
+        assert!(manual_tile_failure("Тайл", "offline", true).contains("Настройки → Модели ИИ"));
         assert!(manual_tile_failure("Тайл", "offline", true).contains("Не удалось"));
 
         assert_eq!(
@@ -399,15 +395,23 @@ mod tile_heading_tests {
 
     #[test]
     fn summary_empty_notice_has_both_ui_languages() {
-        assert_eq!(summary_empty_copy(false).0, "Meeting summary");
-        assert!(summary_empty_copy(false).1.starts_with("No transcript"));
-        assert_eq!(summary_empty_copy(true).0, "Сводка встречи");
-        assert!(summary_empty_copy(true).1.starts_with("Стенограммы"));
+        assert_eq!(summary_short_copy(0, false, false).0, "Meeting summary");
+        assert!(summary_short_copy(0, false, false)
+            .1
+            .starts_with("No transcript"));
+        assert_eq!(summary_short_copy(0, false, true).0, "Сводка встречи");
+        assert!(summary_short_copy(0, false, true)
+            .1
+            .starts_with("Стенограммы"));
 
         assert!(summary_short_copy(1, true, true).1.contains("одна реплика"));
         assert!(summary_short_copy(1, true, false).1.contains("One line"));
-        assert!(summary_short_copy(0, true, true).1.contains("Реплик пока нет"));
-        assert!(summary_short_copy(0, true, false).1.contains("No transcribed lines"));
+        assert!(summary_short_copy(0, true, true)
+            .1
+            .contains("Реплик пока нет"));
+        assert!(summary_short_copy(0, true, false)
+            .1
+            .contains("No transcribed lines"));
     }
 
     #[test]

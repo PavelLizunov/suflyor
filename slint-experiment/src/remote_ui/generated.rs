@@ -5909,6 +5909,7 @@ struct SettingsWindowCallbacks {
     open_groq_keys_clicked: Handler<dyn FnMut() -> ()>,
     open_model_search: Handler<dyn FnMut(slint::SharedString) -> ()>,
     open_recordings_clicked: Handler<dyn FnMut() -> ()>,
+    open_subscription_wizard: Handler<dyn FnMut() -> ()>,
     open_wizard_clicked: Handler<dyn FnMut() -> ()>,
     openai_apply_clicked: Handler<dyn FnMut() -> ()>,
     openai_base_url_save: Handler<dyn FnMut(slint::SharedString) -> ()>,
@@ -10751,6 +10752,18 @@ impl SettingsWindow {
         self.0.base.send_invoke("open-recordings-clicked", vec![]);
         Default::default()
     }
+    pub fn on_open_subscription_wizard(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().open_subscription_wizard = Handler(Some(f));
+    }
+    pub fn invoke_open_subscription_wizard(&self) -> () {
+        let handler = self.0.callbacks.borrow().open_subscription_wizard.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("open-subscription-wizard", vec![]);
+        Default::default()
+    }
     pub fn on_open_wizard_clicked(&self, f: impl FnMut() -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().open_wizard_clicked = Handler(Some(f));
@@ -14923,6 +14936,13 @@ impl RemoteObject for SettingsWindowInner {
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
+            "open-subscription-wizard" => {
+                let handler = self.callbacks.borrow().open_subscription_wizard.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
             "open-wizard-clicked" => {
                 let handler = self.callbacks.borrow().open_wizard_clicked.clone();
                 Ok(handler
@@ -18659,6 +18679,7 @@ struct WizardWindowCallbacks {
     p100_back: Handler<dyn FnMut() -> ()>,
     p100_cancel: Handler<dyn FnMut() -> ()>,
     p100_check: Handler<dyn FnMut() -> ()>,
+    p100_confirm_model: Handler<dyn FnMut() -> ()>,
     p100_link_edited: Handler<dyn FnMut(slint::SharedString) -> ()>,
     p100_open: Handler<dyn FnMut() -> ()>,
     p100_open_boosty: Handler<dyn FnMut() -> ()>,
@@ -19360,6 +19381,18 @@ impl WizardWindow {
         self.0.base.send_invoke("p100-check", vec![]);
         Default::default()
     }
+    pub fn on_p100_confirm_model(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().p100_confirm_model = Handler(Some(f));
+    }
+    pub fn invoke_p100_confirm_model(&self) -> () {
+        let handler = self.0.callbacks.borrow().p100_confirm_model.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("p100-confirm-model", vec![]);
+        Default::default()
+    }
     pub fn on_p100_link_edited(&self, f: impl FnMut(slint::SharedString) -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut(slint::SharedString) -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().p100_link_edited = Handler(Some(f));
@@ -19896,6 +19929,13 @@ impl RemoteObject for WizardWindowInner {
             }
             "p100-check" => {
                 let handler = self.callbacks.borrow().p100_check.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "p100-confirm-model" => {
+                let handler = self.callbacks.borrow().p100_confirm_model.clone();
                 Ok(handler
                     .call(|f| f())
                     .map(|v| v.to_json())

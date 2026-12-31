@@ -17,6 +17,7 @@ enum Action {
     Engine,
     Setup,
     Bootstrap,
+    CheckStrata,
     Profile(ManagedModel, bool),
     Vision,
     File(PathBuf),
@@ -365,7 +366,7 @@ fn server_rows(
             }
         };
         let id = selected_id
-            .or_else(|| match ids.as_slice() {
+            .or(match ids.as_slice() {
                 [only] => Some(*only),
                 _ => None,
             })
@@ -753,6 +754,57 @@ fn start_job(
     });
 }
 
+const CHECK_STRATA_JOB: i32 = 5;
+
+fn check_strata(
+    w: &SettingsWindow,
+    cfg: &SharedConfig,
+    state: &slint_replay::app_state::SharedState,
+) {
+    use std::sync::atomic::Ordering;
+    let Some(guard) = super::try_local_operation(state) else {
+        return;
+    };
+    let ru = cfg.read().ui_is_ru();
+    let cancel = super::reset_local_cancel(state);
+    w.set_local_strata_job(CHECK_STRATA_JOB);
+    w.set_strata_busy(true);
+    w.set_strata_status(super::preparing_copy(ru));
+    let weak = w.as_weak();
+    let shared = cfg.clone();
+    std::thread::spawn(move || {
+        let _guard = guard;
+        let root = local_ai::default_root();
+        let on = super::strata_progress(weak.clone(), ru);
+        let result = local_ai::prepare_strata_catalogue(&root, &cancel, &on)
+            .map(|dir| local_ai::strata_catalogue_cancellable(&root, Some(&dir), true, &cancel));
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let tr = |en, russian| if ru { russian } else { en };
+            w.set_strata_busy(false);
+            w.set_local_strata_job(-1);
+            let message = if cancel.load(Ordering::Acquire) {
+                tr("Check cancelled.", "Проверка отменена.").to_string()
+            } else {
+                match result {
+                    Ok(list) if list.runtime.is_some() => {
+                        let count = list.rows.iter().filter(|v| v.compatible).count();
+                        // Invalidate outstanding discovery before publishing the verified list.
+                        w.invoke_found_models_search();
+                        set_upstream(&w, &shared.read(), list);
+                        format!("{} {count}", tr("Compatible Strata models:", "Подходящих моделей Strata:"))
+                    }
+                    Err(e) if e.to_string().contains("not enough free disk space") =>
+                        tr("Free up disk space and retry the check.", "Освободите место на диске и повторите проверку.").to_string(),
+                    _ => tr("Could not check Strata models. Check your connection and try again.",
+                            "Не удалось проверить модели Strata. Проверьте подключение и повторите попытку.").to_string(),
+                }
+            };
+            w.set_strata_status(message.into());
+        });
+    });
+}
+
 pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
     let ru = cfg.ui_is_ru();
     let tr = |en, russian| if ru { russian } else { en };
@@ -842,6 +894,17 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
     }
 
     INVENTORY.with_borrow(|i| {
+        let checking = w.get_strata_busy() && w.get_local_strata_job() == CHECK_STRATA_JOB;
+        if checking || (i.upstream.runtime.is_none() && !i.upstream.rows.is_empty()) {
+            let mut row = Row::new(
+                tr("Check Strata models", "Проверка моделей Strata"),
+                tr("Install Strata tools to check compatibility. No models will be downloaded.",
+                   "Установить инструменты Strata для проверки совместимости. Сами модели не скачаются."),
+                false, Action::CheckStrata);
+            row.button = tr("Check compatibility", "Проверить").into();
+            if checking { row.job = 4; }
+            rows.insert(0, row);
+        }
         let show_bootstrap = !w.get_strata_installed()
             || (w.get_strata_busy() && w.get_local_strata_job() == 0 && i.installing.is_none());
         if show_bootstrap {
@@ -969,7 +1032,7 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
                 .filter(|_| v.compatible)
                 .map_or(Action::None, |dir| Action::Variant(dir.clone(), v.clone()));
             let mut detail = format!("Strata · {:.1} {}", v.gb, tr("GB", "ГБ"));
-            match v.fit.as_str() {
+            match if runtime.is_some() { v.fit.as_str() } else { "" } {
                 "fits" => detail.push_str(tr(" · fits this PC", " · подходит для этого ПК")),
                 "may run slower" => {
                     detail.push_str(tr(" · may run slower", " · может работать медленнее"))
@@ -977,7 +1040,10 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
                 _ => {}
             }
             let mut row = Row::new(format!("{} · {}", v.title, v.model), detail, false, action);
-            if matches!(row.action, Action::None) {
+            if runtime.is_none() {
+                row.group = 5;
+                row.button = tr("Unchecked", "Не проверено").into();
+            } else if matches!(row.action, Action::None) {
                 row.group = 3;
                 row.button = tr("Unavailable", "Недоступно").into();
             }
@@ -991,7 +1057,7 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
                 "Some servers may be missing. You can enter an address manually.",
                 "Найдены не все серверы. Можно указать адрес вручную.",
             ),
-            3 if w.get_show_unavailable_models() && i.upstream.feed == "cache" => tr(
+            3 if i.upstream.feed == "cache" => tr(
                 "Showing the last saved Strata catalogue.",
                 "Показан последний сохранённый каталог Strata.",
             ),
@@ -1020,13 +1086,16 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
         let in_page = match page {
             0 => r.installed,
             3 => {
-                !r.installed && (r.group == 2 || (r.group == 3 && (show_more || !query.is_empty())))
+                !r.installed
+                    && (matches!(r.group, 2 | 5)
+                        || (r.group == 3 && (show_more || !query.is_empty())))
             }
             4 => r.group == 0 || (r.group == 4 && show_more),
             _ => false,
         };
         in_page
-            && (query.is_empty()
+            && (matches!(r.action, Action::CheckStrata)
+                || query.is_empty()
                 || format!("{} {}", r.title, r.detail)
                     .to_lowercase()
                     .contains(&query))
@@ -1055,6 +1124,7 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
             } else {
                 match r.group {
                     0..=2 => "",
+                    5 => tr("Compatibility not checked", "Совместимость не проверена"),
                     3 => tr("Unavailable on this PC", "Недоступно на этом ПК"),
                     _ => tr("Connection templates", "Шаблоны подключения"),
                 }
@@ -1124,6 +1194,7 @@ pub(super) fn wire(
             Action::Catalog(pick) => start_job(&w, &shared, &row_state, &overlay, pick),
             Action::Engine => w.invoke_install_local_ai_clicked(),
             Action::Setup => w.invoke_model_source_browse(3),
+            Action::CheckStrata => check_strata(&w, &shared, &row_state),
             Action::Bootstrap => w.invoke_strata_install_clicked(),
             Action::Vision => w.invoke_download_vision12b_clicked(),
             Action::Profile(model, false) => w.invoke_download_model_clicked(model.index()),
@@ -1537,8 +1608,8 @@ mod tests {
                 .iter()
                 .any(|row| row.title.contains("Catalogue fixture") && !row.enabled)
         };
-        // Both the hardware-gated bootstrap and the upstream fixture.
-        assert_eq!(win.get_unavailable_model_count(), 2);
+        // Only the hardware-gated bootstrap is unavailable.
+        assert_eq!(win.get_unavailable_model_count(), 1);
         assert!(!visible());
         win.set_show_unavailable_models(true);
         render(&win, &cfg);
@@ -1547,7 +1618,42 @@ mod tests {
         render(&win, &cfg);
         assert!(visible());
         win.set_show_unavailable_models(false);
+        render(&win, &cfg);
+        assert!(win
+            .get_catalogue_rows()
+            .iter()
+            .any(|r| r.action == "Unchecked" && !r.enabled));
         win.set_model_search("fixture".into());
+        render(&win, &cfg);
+        assert!(win
+            .get_catalogue_rows()
+            .iter()
+            .any(|r| r.action == "Check compatibility" && r.enabled));
+        win.set_strata_busy(true);
+        win.set_local_strata_job(CHECK_STRATA_JOB);
+        win.set_model_source_page(0);
+        render(&win, &cfg);
+        let jobs = win
+            .get_catalogue_rows()
+            .iter()
+            .filter(|r| r.job == 4)
+            .collect::<Vec<_>>();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].title, "Check Strata models");
+        win.set_strata_busy(false);
+        win.set_local_strata_job(-1);
+        win.set_model_source_page(3);
+        INVENTORY.with_borrow_mut(|i| i.upstream.runtime = Some(PathBuf::from("verified")));
+        render(&win, &cfg);
+        assert_eq!(win.get_unavailable_model_count(), 2);
+        assert!(win
+            .get_catalogue_rows()
+            .iter()
+            .any(|r| r.action == "Unavailable" && !r.enabled));
+        assert!(!win
+            .get_catalogue_rows()
+            .iter()
+            .any(|r| r.action == "Check compatibility"));
         render(&win, &cfg);
         assert!(visible());
         #[cfg(not(feature = "remote-ui"))]

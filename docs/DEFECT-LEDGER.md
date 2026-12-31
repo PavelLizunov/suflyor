@@ -6,6 +6,20 @@ Rules: a severity mark means the defect was confirmed in source; bold P0 or P1 a
 
 Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour in common use; P2 rare cases or degraded behaviour; P3 minor.
 
+## Settings and model discovery, 2026-12-31
+
+### D-251 Unchecked Strata models appear unavailable   Severity: P1   Status: Candidate
+
+On 1d79dec1 the offline catalogue has no machine fit information. Settings
+counts all 40 variants as unavailable. A selected older Terminal also masks
+a prepared current catalogue until the active installation changes.
+
+### D-252 Saved subscriptions still look like first use   Severity: P2   Status: Candidate
+
+The verified subscription view still invites users to enter a link. Omarchy
+also shows an unrelated seven-step navigation rail. The macOS selector
+shows the bridge when Ninitux AI is active.
+
 ## Linux voice startup, 2026-12-29
 
 ### D-250 First hold reaches managed llama during its cold start   Severity: **P1**   Status: Candidate
