@@ -146,7 +146,6 @@ pub fn relevant_items<'a>(items: &'a [MemoryItem], transcript: &str) -> Vec<&'a 
 #[must_use]
 pub fn format_summary_reference(matched: &[&MemoryItem]) -> String {
     let mut out = String::new();
-    let mut used = 0usize;
     for collapsed in matched
         .iter()
         .copied()
@@ -155,11 +154,10 @@ pub fn format_summary_reference(matched: &[&MemoryItem]) -> String {
     {
         let one: String = collapsed.chars().take(MAX_REF_ITEM_CHARS).collect();
         let line = format!("- {one}\n");
-        if used > 0 && out.chars().count() + line.chars().count() > MAX_REF_CHARS {
+        if !out.is_empty() && out.chars().count() + line.chars().count() > MAX_REF_CHARS {
             break;
         }
         out.push_str(&line);
-        used += 1;
     }
     out.trim_end().to_string()
 }
