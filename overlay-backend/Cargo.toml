@@ -77,7 +77,7 @@ ogg = "0.9.2"
 opus = "0.4"
 hound = "3"
 tiny_http = "0.12.2"
-getrandom = "0.2"
+getrandom = "0.4"
 
 # Windows uses WASAPI and Win32. macOS and Linux have separate capture backends.
 [target.'cfg(windows)'.dependencies]
