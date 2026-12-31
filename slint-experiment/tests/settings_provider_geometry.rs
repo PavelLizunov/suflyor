@@ -293,6 +293,20 @@ fn subscription_setup_keeps_manual_navigation_and_sign_up_out_of_verified_steps(
         if phase == 10 {
             assert!(visible("Use Ninitux AI for answers"));
             assert!(!visible("Start working"));
+            let activate = |label: &str| {
+                ElementHandle::find_by_accessible_label(&win, label)
+                    .next()
+                    .expect("reachable subscription action")
+                    .invoke_accessible_default_action();
+                slint::platform::update_timers_and_animations();
+            };
+            activate("Change subscription link");
+            assert!(visible("Check again"));
+            assert!(!visible("Use Ninitux AI for answers"));
+            win.set_p100_link("invalid replacement".into());
+            activate("Keep current link");
+            assert!(win.get_p100_link().is_empty());
+            assert!(visible("Use Ninitux AI for answers"));
         }
     }
     win.set_p100_phase(0);

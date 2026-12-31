@@ -117,6 +117,7 @@ ColumnLayout {
       password: true
       enabled: !root.checking
       placeholderText: root.tr("Ninitux subscription link")
+      onAccepted: root.call("p100-check")
       onTextEdited: {
         root.view.set("p100-link", text)
         if (!root.editingLink) root.call("p100-link-edited", [text])
@@ -126,7 +127,7 @@ ColumnLayout {
     Note { text: root.p("p100-model", "") ? root.tr("Ninitux AI model: {}", [root.p("p100-model", "")]) : "" }
     Note { text: root.p("p100-speech-detail", "") }
     Note { text: root.p("p100-probe-answer", "") }
-    Small.Action { visible: !root.checking; text: root.tr(root.step === 10 && !root.editingLink ? "Use Ninitux AI for answers" : "Check again"); onClicked: root.call("p100-check") }
+    Small.Action { visible: !root.checking; text: root.tr(root.step === 10 && !root.editingLink ? "Use Ninitux AI for answers" : "Check again"); onClicked: root.call(root.step === 10 && !root.editingLink ? "p100-confirm-model" : "p100-check") }
     Small.Action { visible: root.p("p100-can-request", false); text: root.tr(root.p("p100-request-again", false) ? "Request again" : "Request access in Telegram"); onClicked: root.call("p100-request") }
     Small.Action { visible: root.p("p100-can-open-telegram", false); text: root.tr("Open Telegram"); onClicked: root.call("p100-open-telegram") }
     Small.Action { visible: root.p("p100-can-record", false); text: root.tr("Record the verification phrase"); onClicked: root.call("p100-record") }

@@ -686,12 +686,15 @@ pub(crate) fn open_wizard(
     {
         let slot = slot_ref.borrow();
         if let Some(existing) = slot.as_ref() {
+            RETURN_FROM_SETTINGS.with_borrow_mut(|slot| *slot = None);
             if existing.window().is_visible() {
+                if !matches!(entry, WizardEntry::Resume) {
+                    select_entry(existing, entry);
+                }
                 if let Ok(hwnd) = grab_hwnd(existing.window()) {
                     focus_window(hwnd);
                 }
             } else {
-                RETURN_FROM_SETTINGS.with_borrow_mut(|slot| *slot = None);
                 select_entry(existing, entry);
                 present_wizard(existing);
             }
@@ -860,31 +863,37 @@ pub(crate) fn open_wizard(
 }
 
 fn select_entry(w: &WizardWindow, entry: WizardEntry) {
-    if w.get_setup_busy() || w.get_automatic_phase() != 0 {
+    if w.get_setup_busy()
+        || w.get_p100_busy()
+        || w.get_p100_speech_busy()
+        || w.get_subscription_voice_busy()
+    {
         return;
     }
-    match entry {
-        WizardEntry::Resume | WizardEntry::Setup => {
-            if w.get_p100_mode() {
-                w.invoke_p100_open();
-            }
+    if matches!(entry, WizardEntry::Resume) {
+        if w.get_p100_mode() {
+            w.invoke_p100_open();
         }
-        WizardEntry::Subscription => {
-            if w.get_p100_available() {
-                w.set_step(0);
-                w.invoke_p100_open();
-            }
-        }
-        #[cfg(windows)]
-        WizardEntry::Search(query) => {
-            if w.get_p100_mode() {
-                w.invoke_p100_back();
-            }
-            w.set_step(0);
-            w.set_manual_mode(false);
-            w.set_find_online_model(true);
-            w.set_online_model_input(query);
-        }
+        return;
+    }
+    // Leave the pending speech checkpoint on disk. A request to switch pages
+    // must not cancel the whole wizard or an in-flight installation.
+    w.set_automatic_phase(0);
+    w.set_setup_detail(SharedString::default());
+    w.set_step(0);
+    w.set_find_online_model(false);
+    if matches!(entry, WizardEntry::Subscription) && w.get_p100_available() {
+        w.invoke_p100_open();
+        return;
+    }
+    if w.get_p100_mode() {
+        w.invoke_p100_back();
+    }
+    w.set_manual_mode(cfg!(target_os = "macos"));
+    #[cfg(windows)]
+    if let WizardEntry::Search(query) = entry {
+        w.set_find_online_model(true);
+        w.set_online_model_input(query);
     }
 }
 

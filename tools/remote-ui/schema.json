@@ -8783,6 +8783,12 @@
             "prim": "void"
           }
         },
+        "p100-confirm-model": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "p100-link-edited": {
           "args": [
             {

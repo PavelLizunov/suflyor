@@ -797,7 +797,9 @@ fn start_status(
     };
     let link = link.trim().to_string();
     if !p100::valid_link(&link) {
-        set_form(&w);
+        if w.get_p100_phase() < PHASE_MODEL_READY {
+            set_form(&w);
+        }
         w.set_p100_detail(
             text(
                 ru,
@@ -2419,14 +2421,22 @@ pub(super) fn wire(
             rt.clone(),
             cancel.clone(),
         );
-        win.on_p100_check(move || {
+        let check = std::rc::Rc::new(move |confirm: bool| {
             let Some(w) = weak.upgrade() else { return };
             if w.get_p100_busy() {
                 return;
             }
             let ru = cfg.read().ui_is_ru();
             let typed = w.get_p100_link().trim().to_string();
-            let link = if typed.is_empty() {
+            let pending = w.get_p100_phase() == PHASE_CONFIRM_MODEL;
+            if confirm && (!pending || !typed.is_empty()) {
+                return;
+            }
+            // Only the explicit model switch may approve a pending change.
+            // Submitting an empty replacement must leave the prior model alone.
+            let link = if !confirm && pending && typed.is_empty() {
+                None
+            } else if typed.is_empty() {
                 lock(&rt.link).clone()
             } else {
                 Some(typed)
@@ -2442,7 +2452,7 @@ pub(super) fn wire(
                 );
                 return;
             };
-            if w.get_p100_phase() == PHASE_CONFIRM_MODEL && w.get_p100_link().trim().is_empty() {
+            if confirm {
                 rt.replace_confirmed.store(true, Ordering::Release);
                 set_busy(&w);
                 connect_now(
@@ -2467,6 +2477,9 @@ pub(super) fn wire(
                 ru,
             );
         });
+        let confirm = check.clone();
+        win.on_p100_confirm_model(move || confirm(true));
+        win.on_p100_check(move || check(false));
     }
     {
         let (weak, cfg, state, rt, global) = (

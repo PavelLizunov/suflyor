@@ -196,6 +196,7 @@ export component WizardWindow inherits Window {
     callback p100-back();
     callback p100-link-edited(string);
     callback p100-check();
+    callback p100-confirm-model();
     callback p100-request();
     callback p100-open-telegram();
     callback p100-open-boosty();
@@ -380,6 +381,7 @@ export component WizardWindow inherits Window {
                                     if root.find-online-model: LineEdit { text <=> root.online-model-input; placeholder-text: @tr("Model name or Hugging Face link"); }
                                     identity := LineEdit { placeholder-text: @tr("Ninitux subscription link (if needed)"); input-type: password; }
                                     Button { text: @tr("Set up for me"); primary: true; clicked => { root.automatic-start(goal.text, identity.text, root.online-model-input); identity.text = ""; } }
+                                    if root.find-online-model: Button { text: @tr("Choose another setup"); clicked => { root.find-online-model = false; root.manual-shortcuts = false; root.advanced-local = false; } }
                                     if !root.find-online-model: Button { text: @tr("Find a specific local model"); clicked => { root.find-online-model = true; } }
                                 }
                                 if root.setup-detail != "": Text { text: root.setup-detail; wrap: word-wrap; overflow: elide; color: Theme.text-primary; vertical-stretch: 1; }
@@ -425,7 +427,8 @@ export component WizardWindow inherits Window {
                                     if root.p100-probe-answer != "": Text { text: root.p100-probe-answer; wrap: word-wrap; color: Theme.text-secondary; }
                                     HorizontalLayout {
                                         spacing: Metrics.space-sm;
-                                        if !root.p100-busy: Button { text: root.p100-phase == 10 && !root.editing-link ? @tr("Use Ninitux AI for answers") : @tr("Check again"); clicked => { root.p100-check(); } }
+                                        if !root.p100-busy && root.p100-phase == 10 && !root.editing-link: Button { text: @tr("Use Ninitux AI for answers"); clicked => { root.p100-confirm-model(); } }
+                                        if !root.p100-busy && (root.p100-phase != 10 || root.editing-link): Button { text: @tr("Check again"); clicked => { root.p100-check(); } }
                                         if root.p100-can-request: Button { text: root.p100-request-again ? @tr("Request again") : @tr("Request access in Telegram"); primary: true; clicked => { root.p100-request(); } }
                                         if root.p100-can-open-telegram: Button { text: @tr("Open Telegram"); clicked => { root.p100-open-telegram(); } }
                                         if root.p100-can-record: Button { text: @tr("Record the verification phrase"); primary: true; clicked => { root.p100-record(); } }
