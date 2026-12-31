@@ -62,10 +62,10 @@ More screenshots: [docs/showcase/](docs/showcase/).
 | [Latest stable](https://github.com/PavelLizunov/suflyor/releases/latest) | Installer | DMG | Archive |
 | [Previews](https://github.com/PavelLizunov/suflyor/releases) | Installer | DMG | Archive |
 
-**[0.43.0-rc.2 preview notes](docs/release-notes-v0.43.0-rc.2.md)** cover the
-new recording indicator in Omarchy, how to try early local answers and how
-to go back to stable. Choose the same release tag for all devices and check
-each download against its `SHA256SUMS.txt`. Preview updates are manual.
+The **[0.43.0 release notes](docs/release-notes-v0.43.0.md)** explain where to
+find the setup wizard, choose a model, check recording readiness on Omarchy
+and try early local answers. Choose the same release tag for all devices and
+check each download against its `SHA256SUMS.txt`. Preview updates are manual.
 
 ### Local speech recognition
 
