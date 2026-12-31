@@ -366,7 +366,7 @@ fn server_rows(
             }
         };
         let id = selected_id
-            .or_else(|| match ids.as_slice() {
+            .or(match ids.as_slice() {
                 [only] => Some(*only),
                 _ => None,
             })

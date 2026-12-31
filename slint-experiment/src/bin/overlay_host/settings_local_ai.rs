@@ -934,7 +934,7 @@ pub(crate) fn wire_local_ai(
                         &c.ai_local_context,
                     );
                     (
-                        configured_llama(&c),
+                        configured_llama(c),
                         custom_path.map_or_else(
                             || {
                                 overlay_backend::local_ai::ManagedLlamaChoice::for_model(
@@ -1284,7 +1284,7 @@ pub(crate) fn wire_local_ai(
                 let (previous, want_whisper) = {
                     let c = &before_switch;
                     (
-                        configured_llama(&c),
+                        configured_llama(c),
                         overlay_backend::local_ai::is_managed_whisper_config(c),
                     )
                 };
