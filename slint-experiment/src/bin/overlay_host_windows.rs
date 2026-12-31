@@ -5054,7 +5054,15 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         // window through this registry clone (no per-window forwarding).
         let registry_w = registry.clone();
         Timer::single_shot(Duration::from_millis(2200), move || {
-            open_wizard(&wz, &cfg_w, &state_w, &ow, &st, &registry_w);
+            open_wizard(
+                &wz,
+                &cfg_w,
+                &state_w,
+                &ow,
+                &st,
+                &registry_w,
+                WizardEntry::Resume,
+            );
             #[cfg(all(windows, not(feature = "remote-ui")))]
             {
                 let wizard = wz.borrow().as_ref().map(ComponentHandle::clone_strong);

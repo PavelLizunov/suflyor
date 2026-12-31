@@ -694,6 +694,7 @@ export component SettingsWindow inherits Window {
     callback stealth-changed(bool);
     callback tile-monitor-changed(int);
     callback open-wizard-clicked();
+    callback open-subscription-wizard();
     in property <bool> hub-search-available;
     callback open-model-search(string);
     callback close-clicked();
@@ -3207,7 +3208,7 @@ export component SettingsWindow inherits Window {
                                 Button {
                                     primary: true;
                                     text: @tr("Manage Ninitux AI");
-                                    clicked => { root.open-wizard-clicked(); }
+                                    clicked => { root.open-subscription-wizard(); }
                                 }
                             }
                         }
@@ -3224,7 +3225,7 @@ export component SettingsWindow inherits Window {
                                 Button {
                                     primary: true;
                                     text: @tr("Manage Ninitux AI");
-                                    clicked => { root.open-wizard-clicked(); }
+                                    clicked => { root.open-subscription-wizard(); }
                                 }
                             }
                         }

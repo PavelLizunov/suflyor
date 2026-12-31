@@ -435,52 +435,9 @@ pub(crate) fn open_settings(
         registry_stealth.apply_stealth(on);
     });
 
-    // Settings → Interface setup wizard button. Re-opens the
-    // guided first-run wizard on demand (it is also auto-shown on first launch).
+    // A selected cloud card is not a request to change a subscription.
     {
-        // The wizard slot lives in the registry; forward the same registry so the
-        // wizard's stealth toggle reaches every open window (Phase 1 §5.1).
-        let wz = registry.wizard.clone();
-        let cfg_w = cfg.clone();
-        let st = settings_ref.clone();
-        let state_w = state.clone();
-        let ow = overlay_weak.clone();
-        let registry_w = registry.clone();
-        let settings = win.as_weak();
-        win.on_open_wizard_clicked(move || {
-            let subscription = settings.upgrade().is_some_and(|w| {
-                w.get_active_tab() == 11
-                    && if cfg!(target_os = "macos") {
-                        w.get_ai_provider_index() == 5
-                    } else {
-                        w.get_model_source_page() == 2 && w.get_cloud_service_index() >= 4
-                    }
-            });
-            open_wizard(&wz, &cfg_w, &state_w, &ow, &st, &registry_w);
-            if subscription {
-                if let Some(w) = wz.borrow().as_ref() {
-                    if w.get_p100_available() && !w.get_setup_busy() && w.get_automatic_phase() == 0
-                    {
-                        w.set_step(0);
-                        if !w.get_p100_mode() {
-                            w.invoke_p100_open();
-                        }
-                    }
-                }
-            }
-            // Keep Settings available if the wizard could not be shown.
-            let shown = wz.borrow().as_ref().is_some_and(|w| w.window().is_visible());
-            if shown {
-                if let Some(panel) = settings.upgrade() {
-                    panel.invoke_close_clicked();
-                }
-            }
-        });
-    }
-
-    #[cfg(windows)]
-    {
-        win.set_hub_search_available(true);
+        use super::wizard::WizardEntry;
         let registry = registry.clone();
         let (cfg, state, overlay, settings) = (
             cfg.clone(),
@@ -488,7 +445,8 @@ pub(crate) fn open_settings(
             overlay_weak.clone(),
             settings_ref.clone(),
         );
-        win.on_open_model_search(move |query| {
+        let panel = win.as_weak();
+        let launch = Rc::new(move |entry| {
             open_wizard(
                 &registry.wizard,
                 &cfg,
@@ -496,16 +454,30 @@ pub(crate) fn open_settings(
                 &overlay,
                 &settings,
                 &registry,
+                entry,
             );
-            if let Some(w) = registry.wizard.borrow().as_ref() {
-                if w.get_automatic_phase() == 0 {
-                    w.set_step(0);
-                    w.set_manual_mode(false);
-                    w.set_find_online_model(true);
-                    w.set_online_model_input(query);
+            let shown = registry
+                .wizard
+                .borrow()
+                .as_ref()
+                .is_some_and(|w| w.window().is_visible());
+            if shown {
+                if let Some(panel) = panel.upgrade() {
+                    panel.invoke_close_clicked();
                 }
             }
         });
+        let setup = launch.clone();
+        win.on_open_wizard_clicked(move || {
+            setup(WizardEntry::Setup);
+        });
+        #[cfg(windows)]
+        {
+            win.set_hub_search_available(true);
+            let search = launch.clone();
+            win.on_open_model_search(move |query| search(WizardEntry::Search(query)));
+        }
+        win.on_open_subscription_wizard(move || launch(WizardEntry::Subscription));
     }
 
     {
@@ -1064,7 +1036,6 @@ pub(crate) fn open_settings(
                 &cfg_for_close.read(),
             )));
         }
-        #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
         super::wizard::return_from_setup_settings();
     });
 

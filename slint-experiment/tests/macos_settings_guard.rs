@@ -74,9 +74,13 @@ fn macos_settings_open_manual_setup_without_managed_local_actions() {
     assert!(wizard.contains("run_mac_system_cue(cancelled.clone(), route)"));
     assert!(wizard_ui.contains("!Platform.is-macos && root.manual-mode"));
     assert!(settings.contains("#[cfg(any(windows, target_os = \"linux\"))]\n    wire_local_ai(&win, cfg, state, overlay_weak);"));
-    assert!(ui.contains(
-        "\n                            SettingsRow {\n                                label: @tr(\"Setup\")"
-    ));
+    let sidebar = ui
+        .split_once("if root.active-tab != 18: ScrollView")
+        .unwrap()
+        .0;
+    assert!(sidebar.contains("text: @tr(\"Setup wizard\");"));
+    assert!(sidebar.contains("root.open-wizard-clicked();"));
+    assert!(ui.contains("root.open-subscription-wizard();"));
     let local = ui
         .split_once("// ============================ LOCAL")
         .unwrap()

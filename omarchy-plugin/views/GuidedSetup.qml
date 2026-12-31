@@ -104,7 +104,10 @@ ColumnLayout {
     Small.Action {
       visible: root.subscriptionKnown && !root.speechBusy && !root.voiceBusy && !root.checking
       text: root.tr(root.editingLink ? "Keep current link" : "Change subscription link")
-      onClicked: root.editingLink = !root.editingLink
+      onClicked: {
+        root.view.set("p100-link", "")
+        root.editingLink = !root.editingLink
+      }
     }
     Note { visible: root.showLink; text: root.tr("Suflyor looks for VPNRouter on this PC. If no subscription is found, paste your personal link once. The public Boosty page is not a sign-in link.") }
     Small.Input {
@@ -116,14 +119,14 @@ ColumnLayout {
       placeholderText: root.tr("Ninitux subscription link")
       onTextEdited: {
         root.view.set("p100-link", text)
-        root.call("p100-link-edited", [text])
+        if (!root.editingLink) root.call("p100-link-edited", [text])
       }
     }
     Note { text: root.p("p100-detail", "") }
     Note { text: root.p("p100-model", "") ? root.tr("Ninitux AI model: {}", [root.p("p100-model", "")]) : "" }
     Note { text: root.p("p100-speech-detail", "") }
     Note { text: root.p("p100-probe-answer", "") }
-    Small.Action { visible: !root.checking; text: root.tr(root.step === 10 ? "Use Ninitux AI for answers" : "Check again"); onClicked: root.call("p100-check") }
+    Small.Action { visible: !root.checking; text: root.tr(root.step === 10 && !root.editingLink ? "Use Ninitux AI for answers" : "Check again"); onClicked: root.call("p100-check") }
     Small.Action { visible: root.p("p100-can-request", false); text: root.tr(root.p("p100-request-again", false) ? "Request again" : "Request access in Telegram"); onClicked: root.call("p100-request") }
     Small.Action { visible: root.p("p100-can-open-telegram", false); text: root.tr("Open Telegram"); onClicked: root.call("p100-open-telegram") }
     Small.Action { visible: root.p("p100-can-record", false); text: root.tr("Record the verification phrase"); onClicked: root.call("p100-record") }

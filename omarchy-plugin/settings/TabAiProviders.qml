@@ -85,16 +85,7 @@ Column {
     if (root.win && root.service) root.service.client.call(root.win.winId, name, args || [])
   }
   function openP100() {
-    if (!root.win || !root.service) return
-    const client = root.service.client
-    client.call(root.win.winId, "open-wizard-clicked", [], function(value, error) {
-      const wizard = client.first("WizardWindow")
-      if (!error && wizard && wizard.prop("p100-available", false) && !wizard.prop("setup-busy", false)
-          && !wizard.prop("p100-mode", false) && wizard.prop("automatic-phase", 0) === 0) {
-        client.set(wizard.winId, "step", 0)
-        client.call(wizard.winId, "p100-open", [])
-      }
-    })
+    root.call("open-subscription-wizard")
   }
   function choose(name, value, callback, argument) {
     root.set(name, value)

@@ -353,18 +353,18 @@ export component WizardWindow inherits Window {
                                 spacing: Metrics.space-sm;
                                 Text { text: @tr("Set up this computer"); font-size: Metrics.font-heading; font-weight: 700; color: Theme.text-primary; }
                                 Text { text: @tr("Prepare the model, speech recognition and sound for a call."); wrap: word-wrap; color: Theme.text-secondary; }
-                                if root.automatic-phase == 0 && root.p100-available && !root.manual-shortcuts: ModeOption {
+                                if root.automatic-phase == 0 && root.p100-available && !root.manual-shortcuts && !root.find-online-model: ModeOption {
                                     title: @tr("Set up with my subscription");
                                     desc: @tr("Use your personal VPNRouter link for the services included with Ninitux. No separate provider keys.");
                                     selected: true;
                                     chosen => { root.p100-open(); }
                                 }
-                                if root.automatic-phase == 0 && root.p100-available && !root.manual-shortcuts: ModeOption {
+                                if root.automatic-phase == 0 && root.p100-available && !root.manual-shortcuts && !root.find-online-model: ModeOption {
                                     title: @tr("Set up without a subscription");
                                     desc: @tr("Choose your own answer model, speech recognition and voice. No Ninitux account required.");
                                     chosen => { root.manual-shortcuts = true; }
                                 }
-                                if root.automatic-phase == 0 && root.manual-shortcuts: VerticalLayout {
+                                if root.automatic-phase == 0 && root.manual-shortcuts && !root.find-online-model: VerticalLayout {
                                     spacing: Metrics.space-sm;
                                     Button { text: @tr("Model for call answers"); clicked => { root.open-setup-settings(11); } }
                                     Button { text: @tr("Speech recognition (STT)"); clicked => { root.open-setup-settings(12); } }
@@ -374,7 +374,7 @@ export component WizardWindow inherits Window {
                                     Button { text: root.advanced-local ? @tr("Back to basic settings") : @tr("Advanced local model setup"); clicked => { root.advanced-local = !root.advanced-local; } }
                                     Button { text: @tr("Choose another setup"); clicked => { root.manual-shortcuts = false; root.advanced-local = false; } }
                                 }
-                                if root.automatic-phase == 0 && (!root.p100-available || root.advanced-local): VerticalLayout {
+                                if root.automatic-phase == 0 && (!root.p100-available || root.advanced-local || root.find-online-model): VerticalLayout {
                                     spacing: Metrics.space-sm;
                                     goal := LineEdit { text <=> root.setup-goal; placeholder-text: @tr("What should Suflyor set up? For example, short answers (optional)"); }
                                     if root.find-online-model: LineEdit { text <=> root.online-model-input; placeholder-text: @tr("Model name or Hugging Face link"); }
@@ -390,7 +390,7 @@ export component WizardWindow inherits Window {
                                 if root.automatic-phase == 5: Button { text: @tr("Connect a model server"); clicked => { root.open-model-server(); } }
                                 if root.setup-busy: Button { text: @tr("Cancel"); clicked => { root.automatic-stop(); } }
                                 if root.automatic-phase == 2 || root.automatic-phase == 3 || root.automatic-phase == 5: Button { text: @tr("Choose another model"); clicked => { root.find-online-model = true; root.automatic-stop(); } }
-                                if root.automatic-phase == 0 && (!root.p100-available || root.advanced-local): Button { text: @tr("Choose providers manually"); clicked => { root.manual-mode = true; root.manual-mode-chosen(); } }
+                                if root.automatic-phase == 0 && (!root.p100-available || root.advanced-local || root.find-online-model): Button { text: @tr("Choose providers manually"); clicked => { root.manual-mode = true; root.manual-mode-chosen(); } }
                             }
                             // Subscription: a single subscription field. The host
                             // checks a complete paste automatically and keeps the
@@ -402,14 +402,14 @@ export component WizardWindow inherits Window {
                                     spacing: Metrics.space-sm;
                                     padding-right: 14px;
                                     Text { text: root.subscription-ready ? @tr("Subscription connected") : root.p100-phase == 10 ? @tr("Ninitux subscription") : @tr("Set up with my subscription"); font-size: Metrics.font-heading; font-weight: 700; color: Theme.text-primary; }
-                                    if root.subscription-known && !root.p100-speech-busy && !root.subscription-voice-busy && !root.p100-busy: Button { text: root.editing-link ? @tr("Keep current link") : @tr("Change subscription link"); clicked => { root.editing-link = !root.editing-link; } }
+                                    if root.subscription-known && !root.p100-speech-busy && !root.subscription-voice-busy && !root.p100-busy: Button { text: root.editing-link ? @tr("Keep current link") : @tr("Change subscription link"); clicked => { root.p100-link = ""; root.editing-link = !root.editing-link; } }
                                     if root.show-link: Text { text: @tr("Suflyor looks for VPNRouter on this PC. If no subscription is found, paste your personal link once. The public Boosty page is not a sign-in link."); wrap: word-wrap; color: Theme.text-secondary; }
                                     if root.show-link: LineEdit {
                                         text <=> root.p100-link;
                                         placeholder-text: @tr("Ninitux subscription link");
                                         input-type: password;
                                         enabled: !root.p100-busy;
-                                        edited(text) => { root.p100-link-edited(text); }
+                                        edited(text) => { if !root.editing-link { root.p100-link-edited(text); } }
                                         accepted => { root.p100-check(); }
                                     }
                                     if root.show-link && !root.subscription-known: Text {
@@ -425,7 +425,7 @@ export component WizardWindow inherits Window {
                                     if root.p100-probe-answer != "": Text { text: root.p100-probe-answer; wrap: word-wrap; color: Theme.text-secondary; }
                                     HorizontalLayout {
                                         spacing: Metrics.space-sm;
-                                        if !root.p100-busy: Button { text: root.p100-phase == 10 ? @tr("Use Ninitux AI for answers") : @tr("Check again"); clicked => { root.p100-check(); } }
+                                        if !root.p100-busy: Button { text: root.p100-phase == 10 && !root.editing-link ? @tr("Use Ninitux AI for answers") : @tr("Check again"); clicked => { root.p100-check(); } }
                                         if root.p100-can-request: Button { text: root.p100-request-again ? @tr("Request again") : @tr("Request access in Telegram"); primary: true; clicked => { root.p100-request(); } }
                                         if root.p100-can-open-telegram: Button { text: @tr("Open Telegram"); clicked => { root.p100-open-telegram(); } }
                                         if root.p100-can-record: Button { text: @tr("Record the verification phrase"); primary: true; clicked => { root.p100-record(); } }

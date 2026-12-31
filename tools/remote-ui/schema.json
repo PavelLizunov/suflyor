@@ -3847,6 +3847,12 @@
             "prim": "void"
           }
         },
+        "open-subscription-wizard": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "open-wizard-clicked": {
           "args": [],
           "ret": {

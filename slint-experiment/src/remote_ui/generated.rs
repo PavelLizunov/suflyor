@@ -5909,6 +5909,7 @@ struct SettingsWindowCallbacks {
     open_groq_keys_clicked: Handler<dyn FnMut() -> ()>,
     open_model_search: Handler<dyn FnMut(slint::SharedString) -> ()>,
     open_recordings_clicked: Handler<dyn FnMut() -> ()>,
+    open_subscription_wizard: Handler<dyn FnMut() -> ()>,
     open_wizard_clicked: Handler<dyn FnMut() -> ()>,
     openai_apply_clicked: Handler<dyn FnMut() -> ()>,
     openai_base_url_save: Handler<dyn FnMut(slint::SharedString) -> ()>,
@@ -10751,6 +10752,18 @@ impl SettingsWindow {
         self.0.base.send_invoke("open-recordings-clicked", vec![]);
         Default::default()
     }
+    pub fn on_open_subscription_wizard(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().open_subscription_wizard = Handler(Some(f));
+    }
+    pub fn invoke_open_subscription_wizard(&self) -> () {
+        let handler = self.0.callbacks.borrow().open_subscription_wizard.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("open-subscription-wizard", vec![]);
+        Default::default()
+    }
     pub fn on_open_wizard_clicked(&self, f: impl FnMut() -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().open_wizard_clicked = Handler(Some(f));
@@ -14918,6 +14931,13 @@ impl RemoteObject for SettingsWindowInner {
             }
             "open-recordings-clicked" => {
                 let handler = self.callbacks.borrow().open_recordings_clicked.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "open-subscription-wizard" => {
+                let handler = self.callbacks.borrow().open_subscription_wizard.clone();
                 Ok(handler
                     .call(|f| f())
                     .map(|v| v.to_json())

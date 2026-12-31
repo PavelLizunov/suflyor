@@ -3147,7 +3147,8 @@ mod tests {
     #[tokio::test]
     async fn blocked_forwarder_rechecks_each_input_and_session_before_send() {
         use AudioSource::{Mic, System};
-        let cases: [(AudioSource, fn(&mut SlintRuntime)); 5] = [
+        type RuntimeChange = fn(&mut SlintRuntime);
+        let cases: [(AudioSource, RuntimeChange); 5] = [
             (Mic, |s| s.mic_muted = true),
             (System, |s| s.system_muted = true),
             (System, |s| s.paused = true),

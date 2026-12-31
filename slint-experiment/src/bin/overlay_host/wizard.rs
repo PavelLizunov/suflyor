@@ -17,12 +17,18 @@ use std::sync::{
 #[path = "wizard/guided.rs"]
 mod guided;
 
-#[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
+pub(crate) enum WizardEntry {
+    Resume,
+    Setup,
+    Subscription,
+    #[cfg(windows)]
+    Search(SharedString),
+}
+
 thread_local! {
     static RETURN_FROM_SETTINGS: RefCell<Option<slint::Weak<WizardWindow>>> = const { RefCell::new(None) };
 }
 
-#[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
 pub(super) fn return_from_setup_settings() {
     if let Some(w) = RETURN_FROM_SETTINGS
         .with_borrow_mut(Option::take)
@@ -37,10 +43,7 @@ pub(super) fn return_from_setup_settings() {
         if w.get_p100_mode() {
             w.invoke_p100_open();
         }
-        present_window_stealth_aware(&w, |hwnd| {
-            let _ = slint_replay::win32::set_skip_taskbar(hwnd, true);
-            focus_window(hwnd);
-        });
+        present_wizard(&w);
     }
 }
 
@@ -106,7 +109,6 @@ pub(crate) fn save_wizard_progress(w: &WizardWindow) {
     progress.insert("step".into(), w.get_step().into());
     progress.insert("mode".into(), w.get_mode().into());
     progress.insert("manual_mode".into(), w.get_manual_mode().into());
-    #[cfg(not(feature = "remote-ui"))]
     progress.insert("p100_mode".into(), w.get_p100_mode().into());
     let value = serde_json::Value::Object(progress);
     if let Err(error) = overlay_backend::paths::replace_private(
@@ -178,7 +180,6 @@ fn restore_wizard_progress(w: &WizardWindow, cfg: &config::SharedConfig) {
     if step > 0 || manual {
         w.set_step(step);
     }
-    #[cfg(not(feature = "remote-ui"))]
     if value["p100_mode"].as_bool().unwrap_or(false) {
         w.set_p100_mode(true);
     }
@@ -680,20 +681,19 @@ pub(crate) fn open_wizard(
     // toggle re-stealths every open window through the shared registry (tiles /
     // palette / text_ask / 🆘 help / recover-offer are all reached via it).
     registry: &WindowRegistry,
+    entry: WizardEntry,
 ) {
     {
         let slot = slot_ref.borrow();
         if let Some(existing) = slot.as_ref() {
-            #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
-            if !existing.window().is_visible() {
-                RETURN_FROM_SETTINGS.with_borrow_mut(|slot| *slot = None);
-                if existing.get_p100_mode() {
-                    existing.invoke_p100_open();
+            if existing.window().is_visible() {
+                if let Ok(hwnd) = grab_hwnd(existing.window()) {
+                    focus_window(hwnd);
                 }
-            }
-            let _ = existing.show();
-            if let Ok(hwnd) = grab_hwnd(existing.window()) {
-                focus_window(hwnd);
+            } else {
+                RETURN_FROM_SETTINGS.with_borrow_mut(|slot| *slot = None);
+                select_entry(existing, entry);
+                present_wizard(existing);
             }
             return;
         }
@@ -709,7 +709,11 @@ pub(crate) fn open_wizard(
     win.global::<super::ui::Platform>()
         .set_is_macos(cfg!(target_os = "macos"));
     win.set_stealth_on(global_stealth());
-    restore_wizard_progress(&win, cfg);
+    if matches!(entry, WizardEntry::Resume) {
+        restore_wizard_progress(&win, cfg);
+    } else {
+        win.set_mode(wizard_mode(&cfg.read(), None));
+    }
     #[cfg(target_os = "macos")]
     {
         #[cfg(not(feature = "remote-ui"))]
@@ -757,23 +761,18 @@ pub(crate) fn open_wizard(
         let settings = settings_ref.clone();
         win.on_open_setup_settings(move |tab| {
             let Some(w) = weak.upgrade() else { return };
-            #[cfg(not(all(any(windows, target_os = "macos"), not(feature = "remote-ui"))))]
-            w.invoke_cancelled();
             if let Some(o) = ow.upgrade() {
                 o.invoke_open_settings_clicked();
             }
             if let Some(panel) = settings.borrow().as_ref() {
                 panel.set_active_tab(tab);
                 panel.invoke_tab_selected(tab);
-                #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
-                {
-                    if w.get_p100_mode() {
-                        w.invoke_p100_cancel();
-                    }
-                    save_wizard_progress(&w);
-                    RETURN_FROM_SETTINGS.with_borrow_mut(|slot| *slot = Some(w.as_weak()));
-                    let _ = w.hide();
+                if w.get_p100_mode() {
+                    w.invoke_p100_cancel();
                 }
+                save_wizard_progress(&w);
+                RETURN_FROM_SETTINGS.with_borrow_mut(|slot| *slot = Some(w.as_weak()));
+                let _ = w.hide();
             }
         });
     }
@@ -853,7 +852,44 @@ pub(crate) fn open_wizard(
             }
         });
     }
-    present_window_stealth_aware(&win, |hwnd| {
+    if !matches!(entry, WizardEntry::Resume) {
+        select_entry(&win, entry);
+    }
+    present_wizard(&win);
+    *slot_ref.borrow_mut() = Some(win);
+}
+
+fn select_entry(w: &WizardWindow, entry: WizardEntry) {
+    if w.get_setup_busy() || w.get_automatic_phase() != 0 {
+        return;
+    }
+    match entry {
+        WizardEntry::Resume | WizardEntry::Setup => {
+            if w.get_p100_mode() {
+                w.invoke_p100_open();
+            }
+        }
+        WizardEntry::Subscription => {
+            if w.get_p100_available() {
+                w.set_step(0);
+                w.invoke_p100_open();
+            }
+        }
+        #[cfg(windows)]
+        WizardEntry::Search(query) => {
+            if w.get_p100_mode() {
+                w.invoke_p100_back();
+            }
+            w.set_step(0);
+            w.set_manual_mode(false);
+            w.set_find_online_model(true);
+            w.set_online_model_input(query);
+        }
+    }
+}
+
+fn present_wizard(win: &WizardWindow) {
+    present_window_stealth_aware(win, |hwnd| {
         // Keep these transient overlay windows out of the taskbar + Alt-Tab,
         // like the bar/tiles — otherwise under stealth they leak an existence
         // entry while open (content is WDA-hidden, but the window button isn't).
@@ -862,7 +898,6 @@ pub(crate) fn open_wizard(
         slint_replay::win32::set_round_corners(hwnd);
         focus_window(hwnd);
     });
-    *slot_ref.borrow_mut() = Some(win);
 }
 
 #[cfg(test)]
