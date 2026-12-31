@@ -451,8 +451,14 @@ pub(crate) fn open_settings(
         let state_w = state.clone();
         let ow = overlay_weak.clone();
         let registry_w = registry.clone();
+        let settings_weak = win.as_weak();
         win.on_open_wizard_clicked(move || {
             open_wizard(&wz, &cfg_w, &state_w, &ow, &st, &registry_w);
+            if wz.borrow().is_some() {
+                if let Some(settings) = settings_weak.upgrade() {
+                    settings.invoke_close_clicked();
+                }
+            }
         });
     }
 

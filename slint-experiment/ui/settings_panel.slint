@@ -1076,6 +1076,10 @@ export component SettingsWindow inherits Window {
                     text: root.active-tab == 18 ? @tr("Advanced settings") : @tr("Back to basic settings");
                     clicked => { root.active-tab = root.active-tab == 18 ? 10 : 18; root.tab-selected(root.active-tab); }
                 }
+                Button {
+                    text: @tr("Run setup wizard");
+                    clicked => { root.open-wizard-clicked(); }
+                }
                 if root.active-tab == 18: Rectangle { vertical-stretch: 1; }
                 // Scrollable nav so the «X Close» button below ALWAYS stays
                 // visible no matter how many items the sidebar holds. The new

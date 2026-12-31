@@ -28,6 +28,12 @@ pub(super) fn return_from_setup_settings() {
         .with_borrow_mut(Option::take)
         .and_then(|handle| handle.upgrade())
     {
+        if w.window().is_visible() {
+            if let Ok(hwnd) = grab_hwnd(w.window()) {
+                focus_window(hwnd);
+            }
+            return;
+        }
         present_window_stealth_aware(&w, |hwnd| {
             let _ = slint_replay::win32::set_skip_taskbar(hwnd, true);
             focus_window(hwnd);
