@@ -163,6 +163,12 @@ Item {
         WindowDrag { anchors.fill: parent; win: root.win; service: root.service }
       }
       C.SettingsButton {
+        objectName: "settings-wizard"
+        compact: true
+        text: root.tr("Setup wizard")
+        onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "open-wizard-clicked", [])
+      }
+      C.SettingsButton {
         objectName: "settings-close"
         compact: true
         iconName: "x"

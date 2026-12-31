@@ -28,6 +28,12 @@ pub(super) fn return_from_setup_settings() {
         .with_borrow_mut(Option::take)
         .and_then(|handle| handle.upgrade())
     {
+        if w.window().is_visible() {
+            if let Ok(hwnd) = grab_hwnd(w.window()) {
+                focus_window(hwnd);
+            }
+            return;
+        }
         if w.get_p100_mode() {
             w.invoke_p100_open();
         }

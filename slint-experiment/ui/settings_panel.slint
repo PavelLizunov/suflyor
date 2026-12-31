@@ -1076,6 +1076,10 @@ export component SettingsWindow inherits Window {
                     text: root.active-tab == 18 ? @tr("Advanced settings") : @tr("Back to basic settings");
                     clicked => { root.active-tab = root.active-tab == 18 ? 10 : 18; root.tab-selected(root.active-tab); }
                 }
+                Button {
+                    text: @tr("Setup wizard");
+                    clicked => { root.open-wizard-clicked(); }
+                }
                 if root.active-tab == 18: Rectangle { vertical-stretch: 1; }
                 // Scrollable nav so the «X Close» button below ALWAYS stays
                 // visible no matter how many items the sidebar holds. The new
@@ -1285,7 +1289,6 @@ export component SettingsWindow inherits Window {
                             Button { text: @tr("Voice settings"); clicked => { root.active-tab = 5; root.tab-selected(5); } }
                         }
                         Button { text: @tr("Open audio diagnostics"); clicked => { root.active-tab = 13; root.tab-selected(13); } }
-                        Button { text: @tr("Run setup wizard"); clicked => { root.open-wizard-clicked(); } }
                     }
                     if root.active-tab == 0 : VerticalLayout {
                         spacing: 10px;
@@ -1594,14 +1597,6 @@ export component SettingsWindow inherits Window {
                                     host-index: root.color-scheme-index;
                                     horizontal-stretch: 1;
                                     selected => { root.color-scheme-selected(self.current-index); }
-                                }
-                            }
-                            SettingsRow {
-                                label: @tr("Setup");
-                                Button {
-                                    min-width: 0px;
-                                    text: @tr("Run setup wizard");
-                                    clicked => { root.open-wizard-clicked(); }
                                 }
                             }
                         }

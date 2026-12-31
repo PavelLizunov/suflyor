@@ -468,6 +468,13 @@ pub(crate) fn open_settings(
                     }
                 }
             }
+            // Keep Settings available if the wizard could not be shown.
+            let shown = wz.borrow().as_ref().is_some_and(|w| w.window().is_visible());
+            if shown {
+                if let Some(panel) = settings.upgrade() {
+                    panel.invoke_close_clicked();
+                }
+            }
         });
     }
 

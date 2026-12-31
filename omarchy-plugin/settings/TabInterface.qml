@@ -118,13 +118,5 @@ Column {
         text: root.service ? root.service.tr("Follows the Omarchy theme. Change it in the Omarchy menu: Style > Theme.", []) : ""
       }
     }
-    C.SettingsRow {
-      visible: !root.macos
-      label: root.service ? root.service.tr("Setup", []) : ""
-      C.SettingsButton {
-        text: root.service ? root.service.tr("Run setup wizard", []) : ""
-        onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "open-wizard-clicked", [])
-      }
-    }
   }
 }
