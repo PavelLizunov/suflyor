@@ -615,6 +615,11 @@ fn check_archive_actions(actions: [&str; 8], save: &str, cancel: &str) {
         press_key(window, Key::Escape);
         assert_eq!(dismissed.replace(0), 1);
         archive.set_confirm_delete_index(-1);
+        // Observe the closed dialog as the host does between distinct clicks.
+        // Otherwise the same conditional component and its focus stay alive.
+        assert!(ElementHandle::find_by_accessible_label(&archive, cancel)
+            .next()
+            .is_none());
         archive.set_confirm_resummary_index(0);
         let _ = find(cancel);
         press_key(window, Key::Tab);
