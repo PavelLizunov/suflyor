@@ -993,7 +993,7 @@ export component TileWindow inherits Window {
                 height: root.crowded ? 30px : 36px;
                 warning := ScrollView {
                     min-height: 0px;
-                    height: root.crowded ? 30px : 36px;
+                    max-height: root.crowded ? 30px : 36px;
                     horizontal-stretch: 1;
                     content-width: self.visible-width;
                     content-height: max(self.visible-height, warning-text.preferred-height);
