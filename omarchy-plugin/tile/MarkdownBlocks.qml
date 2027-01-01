@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import qs.Ui as Ui
+import "../icons" as Icons
 import qs.Commons as Commons
 
 Column {
@@ -17,7 +18,7 @@ Column {
     implicitHeight: Commons.Style.space(24)
     Layout.alignment: Qt.AlignTop
     iconText: "\uf028"
-    foreground: hot ? Commons.Color.accent : Commons.Color.muted
+    foreground: hot ? Commons.Color.accent : Commons.Util.alpha(Commons.Color.foreground, 0.86)
     label: root.view.service.tr("Read this part aloud", [])
     onClicked: root.view.call("speak-part-clicked", [blockIndex, bodyText])
   }
@@ -27,18 +28,32 @@ Column {
     required property int blockIndex
     property bool marked: false
     implicitWidth: Commons.Style.space(24)
-    implicitHeight: Commons.Style.space(22)
+    implicitHeight: Commons.Style.space(24)
     Accessible.role: Accessible.Button
-    Accessible.name: root.view.service.tr("To memory", [])
+    Accessible.name: root.view.service.tr(mark.marked ? "Remove this mark" : "Select this part for memory", [])
+    Accessible.onPressAction: root.view.call("toggle-block-marked", [mark.blockIndex, false])
     Accessible.checkable: true
     Accessible.checked: marked
     activeFocusOnTab: true
-    Keys.onSpacePressed: function(event) { root.view.call("toggle-block-marked", [mark.blockIndex, !!(event.modifiers & Qt.ShiftModifier)]) }
-    Label {
-      anchors.centerIn: parent
-      text: mark.marked ? "\uf005" : "\uf006"
-      color: mark.marked ? Commons.Color.accent : Commons.Color.muted
-      opacity: mark.marked || touch.containsMouse || mark.activeFocus ? 1 : 0.55
+    function toggle(event) {
+      event.accepted = true
+      if (!event.isAutoRepeat) root.view.call("toggle-block-marked", [mark.blockIndex, !!(event.modifiers & Qt.ShiftModifier)])
+    }
+    Keys.onSpacePressed: function(event) { mark.toggle(event) }
+    Keys.onReturnPressed: function(event) { mark.toggle(event) }
+    Keys.onEnterPressed: function(event) { mark.toggle(event) }
+    Rectangle {
+      anchors.fill: parent
+      radius: Commons.Style.cornerRadius
+      color: mark.marked || touch.containsMouse ? Commons.Style.selectedAccentFill : "transparent"
+      border.width: mark.activeFocus || mark.marked ? 1 : 0
+      border.color: mark.activeFocus ? Commons.Color.foreground : Commons.Color.accent
+      Icons.ProjectIcon {
+        anchors.centerIn: parent
+        name: mark.marked ? "check" : "star"
+        color: mark.marked || touch.containsMouse ? Commons.Color.accent : Commons.Util.alpha(Commons.Color.foreground, 0.86)
+        Accessible.ignored: true
+      }
     }
     MouseArea {
       id: touch
@@ -94,18 +109,18 @@ Column {
             Label {
               Layout.fillWidth: true
               text: block.modelData.lang
-              color: Commons.Color.muted
+              color: Commons.Util.alpha(Commons.Color.foreground, 0.86)
               font.pixelSize: Commons.Style.font.caption
               elide: Text.ElideRight
               wrapMode: Text.NoWrap
             }
             ActionButton {
               implicitWidth: Commons.Style.space(24)
-              implicitHeight: Commons.Style.space(22)
+              implicitHeight: Commons.Style.space(24)
               readonly property bool copied: root.view.p("copied-block-index", -1) === block.index
               iconText: copied ? "\uf00c" : "\uf0c5"
-              label: root.view.service.tr(copied ? "copied" : "Copy", [])
-              foreground: copied ? Commons.Color.accent : Commons.Color.muted
+              label: root.view.service.tr(copied ? "copied" : "Copy code", [])
+              foreground: copied ? Commons.Color.accent : Commons.Util.alpha(Commons.Color.foreground, 0.86)
               onClicked: root.view.call("copy-block-clicked", [block.index, block.modelData.text])
             }
             PartSpeaker { blockIndex: block.index; bodyText: block.modelData.text }
@@ -159,7 +174,7 @@ Column {
     visible: root.view.p("answer-terms", []).length > 0
     spacing: Commons.Style.spacing.sm
     topPadding: Commons.Style.spacing.lg
-    Ui.PanelSectionHeader { text: root.view.service.tr("Terms", []); foreground: Commons.Color.muted }
+    Ui.PanelSectionHeader { text: root.view.service.tr("Terms", []); foreground: Commons.Util.alpha(Commons.Color.foreground, 0.86) }
     TermRows {
       width: parent.width
       rows: root.view.p("answer-terms", [])

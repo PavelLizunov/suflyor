@@ -369,7 +369,7 @@ fn wire_voice_followup(
                 };
                 match result {
                     Ok(text) if !text.trim().is_empty() => {
-                        tile.invoke_followup_submitted(text.into())
+                        tile.invoke_followup_submitted(text.into());
                     }
                     Err(message) => tile.set_source_label(message.into()),
                     _ => tile.set_source_label(SharedString::from(if ru {
@@ -436,7 +436,7 @@ pub(crate) fn wire_answer_dialog(
     let followup = send.clone();
     let active = live.clone();
     tile.on_followup_submitted(move |text| {
-        followup(Turn::Ask(text.to_string(), Vec::new()), active.get());
+        followup(Turn::Ask(text.to_string(), Vec::new()), active.get())
     });
     let cfg = config;
     let available = move |c: &overlay_backend::config::Config| {

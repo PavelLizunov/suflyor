@@ -16102,7 +16102,7 @@ struct TileWindowCallbacks {
     drag_moved: Handler<dyn FnMut() -> ()>,
     drag_start_requested: Handler<dyn FnMut() -> ()>,
     escalate_clicked: Handler<dyn FnMut() -> ()>,
-    followup_submitted: Handler<dyn FnMut(slint::SharedString) -> ()>,
+    followup_submitted: Handler<dyn FnMut(slint::SharedString) -> bool>,
     followup_voice_toggled: Handler<dyn FnMut() -> ()>,
     maximize_clicked: Handler<dyn FnMut() -> ()>,
     pin_clicked: Handler<dyn FnMut() -> ()>,
@@ -16584,11 +16584,11 @@ impl TileWindow {
         self.0.base.send_invoke("escalate-clicked", vec![]);
         Default::default()
     }
-    pub fn on_followup_submitted(&self, f: impl FnMut(slint::SharedString) -> () + 'static) {
-        let f: Rc<RefCell<dyn FnMut(slint::SharedString) -> ()>> = Rc::new(RefCell::new(f));
+    pub fn on_followup_submitted(&self, f: impl FnMut(slint::SharedString) -> bool + 'static) {
+        let f: Rc<RefCell<dyn FnMut(slint::SharedString) -> bool>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().followup_submitted = Handler(Some(f));
     }
-    pub fn invoke_followup_submitted(&self, arg0: slint::SharedString) -> () {
+    pub fn invoke_followup_submitted(&self, arg0: slint::SharedString) -> bool {
         let handler = self.0.callbacks.borrow().followup_submitted.clone();
         if handler.is_set() {
             return handler.call(|f| f(arg0)).unwrap_or_default();

@@ -64,7 +64,7 @@ Column {
             : row.modelData.level === 2 ? "Not configured"
             : row.modelData.level === 4 ? "Error" : "—", []) : ""
           color: row.modelData.level === 0 ? Commons.Color.accent
-            : row.modelData.level === 1 || row.modelData.level === 2 || row.modelData.level === 4 ? Commons.Color.urgent : Commons.Color.muted
+            : row.modelData.level === 1 || row.modelData.level === 2 || row.modelData.level === 4 ? Commons.Color.urgent : Commons.Util.alpha(Commons.Color.foreground, 0.86)
           font.pixelSize: Style.font.body
           font.bold: true
         }

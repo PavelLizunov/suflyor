@@ -3450,3 +3450,6 @@ msgstr "Не удалось открыть каталог сессий. Закр
 
 msgid "Summary"
 msgstr "Конспект"
+
+msgid "Your question"
+msgstr "Ваш вопрос"

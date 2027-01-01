@@ -15,13 +15,15 @@ RowLayout {
   spacing: Commons.Style.spacing.lg
 
   Ui.TextField {
+    id: draft
     Layout.fillWidth: true
+    Accessible.name: placeholderText
     Layout.minimumWidth: 0
     placeholderText: root.view.service.tr("Continue the dialog…", [])
     text: root.view.p("followup-text", "")
     enabled: !root.view.p("followup-busy", false)
     onTextEdited: root.view.set("followup-text", text)
-    onAccepted: root.view.submit()
+    onAccepted: root.view.submit(text)
   }
   Rectangle {
     id: voiceButton
@@ -136,9 +138,8 @@ RowLayout {
     text: ""
     iconName: root.view.p("followup-busy", false) ? "refresh" : "arrow-up"
     iconSpinning: root.view.p("followup-busy", false)
-    enabled: !root.view.p("followup-busy", false)
-    // The Slint send button has only an arrow; reuse its input's msgid for a11y.
-    label: root.view.service.tr("Continue the dialog…", [])
-    onClicked: root.view.submit()
+    enabled: !root.view.submitting && !root.view.p("followup-busy", false) && draft.text.trim() !== ""
+    label: root.view.service.tr("Send follow-up", [])
+    onClicked: root.view.submit(draft.text)
   }
 }

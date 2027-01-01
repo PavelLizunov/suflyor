@@ -27,7 +27,9 @@ Ui.Panel {
   readonly property bool activeView: ready && !stopping
   readonly property bool compact: p("compact-bar", false)
   readonly property bool sessionActive: p("timer-active", false)
-  readonly property bool recording: p("mic-recording", false) || p("sys-recording", false)
+  readonly property bool systemRecording: p("sys-recording", false)
+  readonly property bool recording: p("mic-recording", false) || systemRecording
+  readonly property color secondaryInk: Commons.Util.alpha(Commons.Color.popups.text, 0.84)
   readonly property string micHealth: p("mic-health", "idle")
   readonly property bool micUnavailable: sessionActive && !p("session-paused", false) && !p("mic-muted", false) && micHealth === "down"
   readonly property bool micChecking: sessionActive && !p("session-paused", false) && !p("mic-muted", false) && micHealth === "degraded"
@@ -90,13 +92,13 @@ Ui.Panel {
     : root.tr(root.win.barStatus("idle"))
   // Commons has no separate success/warning role: use accent for success/info,
   // urgent for danger and warning, muted for neutral. Words also convey state.
-  readonly property color statusColor: stopped || stopping ? Commons.Color.muted
+  readonly property color statusColor: stopped || stopping ? root.secondaryInk
     : failed ? Commons.Color.urgent
-    : !ready ? Commons.Color.muted
+    : !ready ? root.secondaryInk
     : p("stealth-fault", false) ? Commons.Color.urgent
-    : !sessionActive && !recording && (p("status-text", "idle") === "recording" || p("status-text", "idle") === "mic only") ? Commons.Color.muted
+    : !sessionActive && !recording && (p("status-text", "idle") === "recording" || p("status-text", "idle") === "mic only") ? root.secondaryInk
     : p("status-tone", "neutral") === "danger" || p("status-tone", "neutral") === "warning" ? Commons.Color.urgent
-    : p("status-tone", "neutral") === "ok" || p("status-tone", "neutral") === "info" ? Commons.Color.accent : Commons.Color.muted
+    : p("status-tone", "neutral") === "ok" || p("status-tone", "neutral") === "info" ? Commons.Color.accent : root.secondaryInk
 
   function dismissLock() {
     root.localLockOpen = false
@@ -238,7 +240,7 @@ Ui.Panel {
                 : root.stopping ? root.tr("Stopping Suflyor and freeing memory…")
                 : root.failed ? root.tr("Suflyor could not start. Reinstall the plugin, then restart the shell.")
                 : root.tr("Suflyor is starting…")
-              color: root.failed ? Commons.Color.urgent : Commons.Color.muted
+              color: root.failed ? Commons.Color.urgent : root.secondaryInk
             }
             Action {
               objectName: "bar-start-daemon"
@@ -294,7 +296,7 @@ Ui.Panel {
               text: desktopStrip.failed || (desktopStrip.selected && !root.service.docked)
                 ? root.tr("Not enough room on this screen. Try the wide sidebar.")
                 : root.tr("To keep answers private, share a window or select the area left of the sidebar.")
-              color: Commons.Color.muted
+              color: root.secondaryInk
               font.pixelSize: Style.font.caption
             }
             Readout {
@@ -360,13 +362,14 @@ Ui.Panel {
             Readout {
               width: parent.width
               visible: !root.compact
-              text: root.tr("Microphone") + " · " + (root.micUnavailable ? root.tr("unavailable")
+              readonly property string micStatus: root.tr("Microphone") + " · " + (root.micUnavailable ? root.tr("unavailable")
                 : root.micChecking ? root.tr("checking signal…")
                 : root.micCapturing ? root.tr("recording")
                 : root.sessionActive && root.p("mic-muted", false) ? root.tr("muted")
                 : root.sessionActive && root.p("session-paused", false) ? root.tr("paused") : root.tr("idle"))
+              text: root.systemRecording ? micStatus + "    " + root.tr("System audio") + " · " + root.tr("recording") : micStatus
               color: (root.micUnavailable || root.micChecking) ? Commons.Color.urgent
-                : root.micCapturing ? Commons.Color.accent : Commons.Color.muted
+                : root.micCapturing || root.systemRecording ? Commons.Color.accent : root.secondaryInk
               font.pixelSize: Style.font.caption
             }
             Bar.ButtonsRow {
@@ -374,6 +377,9 @@ Ui.Panel {
                 id: micRecord
                 objectName: "bar-hold-mic"
                 text: root.tr("ask")
+                sourceLabel: root.tr("Microphone")
+                actionLabel: root.tr("Record a microphone question")
+                sendLabel: root.tr("Stop and send")
                 iconText: "\u{f036c}"
                 recording: root.p("mic-recording", false)
                 forceArrow: root.stealth
@@ -384,8 +390,11 @@ Ui.Panel {
                 id: sysRecord
                 objectName: "bar-hold-system"
                 text: root.tr("grab")
+                sourceLabel: root.tr("System audio")
+                actionLabel: root.tr("Record a system audio question")
+                sendLabel: root.tr("Stop and send")
                 iconText: "\u{f057e}"
-                recording: root.p("sys-recording", false)
+                recording: root.systemRecording
                 forceArrow: root.stealth
                 onRecordPressed: root.fire("ptt-sys-pressed")
                 onRecordReleased: root.fire("ptt-sys-released")
@@ -422,7 +431,7 @@ Ui.Panel {
               text: root.p("aggressive-active", false)
                 ? root.tr("On: react to speech more often.")
                 : root.tr("Off: react to questions and trigger words.")
-              color: Commons.Color.muted
+              color: root.secondaryInk
               font.pixelSize: Style.font.caption
             }
             Readout {
@@ -431,7 +440,7 @@ Ui.Panel {
                 ? root.tr("Close inactive tiles after {} s", [root.p("tile-idle-seconds", 30)])
                 : root.tr("Tile auto-close is off")
               font.pixelSize: Style.font.caption
-              color: Commons.Color.muted
+              color: root.secondaryInk
             }
             Bar.ButtonsRow {
               objectName: "bar-tile-idle-presets"
@@ -578,8 +587,8 @@ Ui.Panel {
             width: parent.width
             spacing: Style.spacing.controlGap
             visible: root.activeView && !root.compact
-            Readout { visible: root.p("app-memory", "") !== ""; text: root.tr("App RAM") + " " + root.p("app-memory", ""); color: Commons.Color.muted; font.pixelSize: Style.font.caption }
-            Readout { visible: root.p("mlx-memory", "") !== ""; text: root.tr("MLX") + " " + root.p("mlx-memory", ""); color: Commons.Color.muted; font.pixelSize: Style.font.caption }
+            Readout { visible: root.p("app-memory", "") !== ""; text: root.tr("App RAM") + " " + root.p("app-memory", ""); color: root.secondaryInk; font.pixelSize: Style.font.caption }
+            Readout { visible: root.p("mlx-memory", "") !== ""; text: root.tr("MLX") + " " + root.p("mlx-memory", ""); color: root.secondaryInk; font.pixelSize: Style.font.caption }
           }
           Ui.PanelSectionHeader { visible: root.activeView; text: root.tr("Transcript") }
           Row {
@@ -593,7 +602,7 @@ Ui.Panel {
               radius: width / 2
               y: Style.space(5)
               color: root.p("last-transcript-source", "") === "mic" ? Commons.Color.accent
-                : root.p("last-transcript-source", "") === "sys" ? Commons.Color.foreground : Commons.Color.muted
+                : root.p("last-transcript-source", "") === "sys" ? Commons.Color.foreground : root.secondaryInk
               Accessible.role: Accessible.StaticText
               Accessible.name: root.p("last-transcript-source", "") === "mic" ? root.tr("Microphone")
                 : root.p("last-transcript-source", "") === "sys" ? root.tr("System audio") : ""
@@ -601,7 +610,7 @@ Ui.Panel {
             Readout {
               width: parent.width - x
               text: root.p("last-transcript-line", "") || root.tr("Waiting for speech…")
-              color: root.p("last-transcript-line", "") === "" ? Commons.Color.muted : Commons.Color.popups.text
+              color: root.p("last-transcript-line", "") === "" ? root.secondaryInk : Commons.Color.popups.text
               maximumLineCount: 3
               elide: Text.ElideRight
             }

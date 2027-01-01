@@ -10,6 +10,9 @@ Item {
   id: root
 
   property string text: ""
+  required property string sourceLabel
+  required property string actionLabel
+  required property string sendLabel
   property string iconText: ""
   property bool recording: false
   property bool forceArrow: false
@@ -29,7 +32,7 @@ Item {
   implicitHeight: face.implicitHeight
   activeFocusOnTab: enabled
   Accessible.role: Accessible.Button
-  Accessible.name: text
+  Accessible.name: held || locked ? sourceLabel + " · " + sendLabel : actionLabel
   Accessible.checkable: true
   Accessible.checked: recording
   Accessible.onPressAction: {
@@ -101,14 +104,16 @@ Item {
     anchors.fill: parent
     // Presentation only: the MouseArea below owns press/release, not clicked.
     Accessible.ignored: true
-    text: root.text
+    text: root.locked ? root.sendLabel : root.text
+    wrapLabel: root.locked
+    tooltipText: root.forceArrow ? "" : root.Accessible.name
     iconText: root.locked ? "\u{f04db}" : root.iconText
     selected: root.recording
     hasCursor: mouse.containsMouse || root.activeFocus
     bordered: false
     foreground: root.recording ? Commons.Color.urgent : Commons.Color.popups.text
     accent: root.recording ? Commons.Color.urgent : root.accent
-    horizontalPadding: Style.spacing.lg
+    horizontalPadding: Math.max(Style.spacing.lg, Style.space(16))
     verticalPadding: Style.spacing.sm
     opacity: root.enabled ? 1 : 0.5
   }

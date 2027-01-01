@@ -385,6 +385,12 @@ fn check_answer_transport(labels: [&str; 7]) {
     tile.set_can_speak(true);
     tile.set_speak_active(true);
     tile.set_question_text("What is DNS?".into());
+    let drafts = Rc::new(Cell::new(0));
+    let submitted = drafts.clone();
+    tile.on_followup_submitted(move |question| {
+        submitted.set(submitted.get() + 1);
+        !question.trim().is_empty()
+    });
     tile.set_blocks(slint::ModelRc::new(slint::VecModel::from(vec![
         ui::MarkdownBlock {
             text: "It resolves names".into(),
@@ -443,6 +449,20 @@ fn check_answer_transport(labels: [&str; 7]) {
             window.dispatch_event(WindowEvent::PointerPressed { position, button });
             window.dispatch_event(WindowEvent::PointerReleased { position, button });
         };
+        let initial = drafts.get();
+        tile.set_followup_text("   ".into());
+        click(send);
+        assert_eq!(tile.get_followup_text(), "   ");
+        assert_eq!(drafts.get(), initial + 1);
+        tile.set_followup_text("Which port?".into());
+        tile.set_followup_busy(true);
+        click(send);
+        assert_eq!(tile.get_followup_text(), "Which port?");
+        assert_eq!(drafts.get(), initial + 1);
+        tile.set_followup_busy(false);
+        click(send);
+        assert_eq!(tile.get_followup_text(), "");
+        assert_eq!(drafts.get(), initial + 2);
         click(back);
         assert_eq!(seek.get(), -10);
         click(forward);

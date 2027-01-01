@@ -126,6 +126,7 @@ Rectangle {
     }
     RowLayout {
       visible: !root.view.managing && !root.renaming
+      enabled: root.canRename
       Layout.fillWidth: true
       spacing: Commons.Style.spacing.sm
       Action {
@@ -176,6 +177,7 @@ Rectangle {
     }
     RowLayout {
       visible: !root.view.managing && !root.renaming && !root.view.p("retranscribe-busy", false) && !!root.row["has-data"]
+      enabled: root.canRename
       Layout.fillWidth: true
       spacing: Commons.Style.spacing.sm
       Action {

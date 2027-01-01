@@ -132,6 +132,25 @@ distinct finding, independent of the number of repeated frames.
 | D-368 | P3 | Reproduced | The macOS status item uses English menu commands and a fixed English tooltip after the app starts in Russian. |
 | D-369 | P3 | Source verified | The standalone Wayland status menu always offers Pause, including on pause and before a session. The Omarchy plugin has its own bar. |
 | D-370 | P3 | Source verified | Windows tray commands have no arrow navigation or keyboard activation. Escape is the only menu shortcut. |
+| D-371 | P2 | Reproduced | Omarchy shows only the microphone idle status when recording a question from system audio. The live state is only identifiable by a small dot and a source icon. |
+| D-372 | P3 | Source verified | Locked voice buttons retain their original label and a generic accessible name, even when the next click stops recording and sends audio. |
+| D-373 | P2 | Reproduced | On the vertical Omarchy bar active and paused sessions have the same silhouette and color. The horizontal text is hidden in that orientation. |
+| D-374 | P3 | Reproduced | The send button in the Omarchy question dialog is shorter than its input and does not line up with the field bottom. |
+| D-375 | P3 | Reproduced | The Omarchy code language, Copy action and Terms header inherit a dim shell color. When visible these are useful information and actions. |
+| D-376 | P2 | Reproduced | The voice and memory icons beside paragraphs are hard to distinguish from the background. The unmarked star is faded twice and has no visible keyboard focus. |
+| D-377 | P2 | Reproduced | The Omarchy tile capture warning competes with the full source badge and the actions. At 405 px only an ellipsis is left in place of the answer number. |
+| D-378 | P2 | Source verified | An active voice can lose its Stop button in the header when the voice becomes unavailable. A duplicate stop action takes up space in the player. |
+| D-379 | P3 | Reproduced | The auto-close countdown, paused status and configuration hints can disappear against the default dark background. |
+| D-380 | P2 | Source verified | The Omarchy follow-up arrow looks available with an empty draft, and whitespace can reach the submit callback. Its tooltip names the input instead of the action. |
+| D-381 | P3 | Reproduced | The reading strip and help table use the low-contrast desktop hint color for headings, source names and copy actions. |
+| D-382 | P3 | Source verified | The answer reserves 44 units of bottom padding when narration starts even though the player has its own layout row. |
+| D-383 | P2 | Source verified | The short Omarchy tile tries to stack the full question, source, answer, memory editor, narration, follow-up and countdown. Secondary content can displace the requested answer. |
+| D-384 | P3 | Source verified | Omarchy still offers actions in other session rows while a name is being edited, including deletion and summary generation. |
+| D-385 | P3 | Source verified | System-audio recording and a paused session lack explicit status labels in the vertical bar tooltip. It uses the stop action as if it were the current status. |
+| D-386 | P2 | Source verified | The typed follow-up is cleared on dispatch even if the host rejects that turn. A lost connection, a busy conversation or a blank request can discard the draft. |
+| D-387 | P3 | Source verified | The text question and follow-up inputs in Slint rely on disappearing placeholder text for their names. The Omarchy memory editor has no accessible name. |
+| D-388 | P3 | Source verified | A long question on an Omarchy tile is cut off after two or five lines with no way to scroll the prompt. |
+| D-389 | P3 | Source verified | The copy action in a code block is indistinguishable by name from the full-answer copy action on Omarchy. |
 
 ## Settings and model discovery, 2026-12-31
 

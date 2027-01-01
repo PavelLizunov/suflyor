@@ -110,7 +110,7 @@ Column {
             Layout.preferredWidth: Style.space(10)
             Layout.preferredHeight: Style.space(10)
             radius: width / 2
-            color: componentRow.modelData.installed ? Commons.Color.accent : Commons.Color.muted
+            color: componentRow.modelData.installed ? Commons.Color.accent : Commons.Util.alpha(Commons.Color.foreground, 0.86)
           }
           Column {
             Layout.fillWidth: true

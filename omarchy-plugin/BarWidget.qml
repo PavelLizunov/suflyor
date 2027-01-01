@@ -56,9 +56,11 @@ Ui.BarWidget {
     if (effectiveService.daemonFailed) return root.tr("Suflyor could not start. Reinstall the plugin, then restart the shell.")
     if (!running) return root.tr("Suflyor is starting…")
     var lines = [sessionActive && p("session-name", "") ? p("session-name", "") : "Suflyor"]
-    if (sessionActive) lines.push(root.tr("Stop session") + " · " + p("timer-label", ""))
+    if (sessionActive) lines.push(root.tr(sessionPaused ? "Paused" : "Recording session") + " · " + p("timer-label", ""))
+    if (p("mic-recording", false)) lines.push(root.tr("Microphone") + " · " + root.tr("recording"))
+    if (p("sys-recording", false)) lines.push(root.tr("System audio") + " · " + root.tr("recording"))
     var status = p("stealth-fault", false) ? root.tr("[!] stealth unavailable") : root.tr(root.barWin.barStatus(""))
-    if (status) lines.push(status)
+    if (status && !lines.includes(status) && (!sessionPaused || status.toLowerCase() !== root.tr("Paused").toLowerCase())) lines.push(status)
     return lines.join("\n")
   }
 
@@ -174,10 +176,20 @@ Ui.BarWidget {
 
         // Preserve the brand canvas; BarIconButton normalizes it to the smaller glyph size.
         Icons.SuflyorMark {
+          visible: !pauseIcon.visible
           x: (parent.width - width) / 2
           y: (parent.height - height) / 2
           ink: root.ink
           assistantActive: root.p("ai-streaming", false)
+        }
+        Icons.ProjectIcon {
+          id: pauseIcon
+          visible: root.vertical && root.sessionPaused
+          anchors.centerIn: parent
+          name: "pause"
+          color: root.ink
+          width: Commons.Style.bar.iconCanvas
+          height: width
         }
       }
 
