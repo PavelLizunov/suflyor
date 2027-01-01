@@ -174,6 +174,8 @@ distinct finding, independent of the number of repeated frames.
 | D-410 | P2 | Source verified | On a bottom or right Omarchy bar the separate protected mark uses window-local coordinates as absolute screen offsets. Its visible pixels no longer follow the button. |
 | D-411 | P3 | Source verified | An inapplicable archive operation leaves a count referring to the old selection after the user deselects or checks other sessions. |
 | D-412 | P2 | Source verified | Without an OCR executable, reading the screen can silently pass a region to a configured image model. The selection UI does not distinguish it from local OCR. |
+| D-413 | P2 | Reproduced | A paged toolbar leaves the last 39 units of the Russian microphone action at width 1050 or an 8-unit lock fragment at width 640. The clipped part remains clickable. |
+| D-414 | P3 | Reproduced | Previous and next controls in the paged bar sit 3 logical units lower than the actions in the same row. |
 
 ## Settings and model discovery, 2026-12-31
 

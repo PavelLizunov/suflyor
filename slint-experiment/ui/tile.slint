@@ -367,12 +367,18 @@ export component TileWindow inherits Window {
     private property <bool> short-tile: root.height <= 240px;
     private property <bool> editing: root.marked-count > 0 || root.capture-pending;
     private property <bool> tight: root.height < 314px || (root.height < 420px && (root.editing || root.speak-active));
-    private property <bool> reading-definition: root.tight && root.definition-open && !root.editing;
+    // At minimum height the player and memory editor can leave less than
+    // one line for a definition. Keep the draft and cancel a concealed lookup.
+    private property <bool> defer-terms: root.editing && root.height < 280px;
+    changed defer-terms => {
+        if root.defer-terms && root.term-path.length > 0 { root.term-closed(); }
+    }
+    private property <bool> reading-definition: root.tight && root.definition-open;
     private property <bool> scroll-question: root.tight && !root.select-mode;
     private property <bool> short-editor: root.short-tile && root.editing;
     private property <string> read-status: root.speak-loading ? @tr("Preparing voice...")
         : root.speak-paused ? @tr("Paused") : @tr("Reading aloud");
-    private property <bool> definition-open: root.term-path.length > 0 && !root.select-mode;
+    private property <bool> definition-open: root.term-path.length > 0 && !root.select-mode && !root.defer-terms;
     // A term clicked under the answer (false) or inside the open definition (true).
     callback term-opened(string, bool);
     // Back to the definition at this place in term-path.
@@ -1254,7 +1260,7 @@ export component TileWindow inherits Window {
                     }
                     // Terms the listener may not know; a click opens the
                     // definition below the answer.
-                    if root.answer-terms.length > 0 : VerticalLayout {
+                    if root.answer-terms.length > 0 && !root.defer-terms : VerticalLayout {
                         alignment: start;
                         padding-top: Metrics.space-sm;
                         spacing: Metrics.space-xs;
@@ -1275,7 +1281,7 @@ export component TileWindow inherits Window {
             // ===== Definition of the open term =====
             // Stays in view under the answer; its own terms go one level deeper,
             // the path above goes back.
-            if root.definition-open && !(root.tight && root.editing) : Rectangle {
+            if root.definition-open : Rectangle {
                 preferred-height: min(card-layout.preferred-height, 180px);
                 max-height: root.reading-definition ? 100000px : 180px;
                 min-height: 68px;

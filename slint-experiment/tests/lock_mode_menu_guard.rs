@@ -10,7 +10,7 @@ fn lock_menu_is_a_top_level_window_and_hides_deep_for_external_ai() {
     let source = fs::read_to_string(root.join("ui/overlay_bar.slint")).expect("read overlay bar");
     let menu = fs::read_to_string(root.join("ui/lock_mode_menu.slint")).expect("read lock menu");
     let lock_chip = source
-        .split("component LockChip inherits Rectangle {")
+        .split("component LockChip inherits BarCell {")
         .nth(1)
         .and_then(|rest| rest.split("// Active-indicator chip").next())
         .expect("find LockChip component");

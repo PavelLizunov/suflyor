@@ -63,7 +63,19 @@ component BrandStateMark inherits Rectangle {
 
 // Generic chip: rounded background + 1px border + small label, with
 // an optional active state for the colored variant.
-component Chip inherits Rectangle {
+// Preserve the measured row width while paging, but never offer just a
+// fragment of an action. A zero range denotes an unpaged use of the control.
+struct ActionPage { left: length, right: length }
+component BarCell inherits Rectangle {
+    in property <ActionPage> page;
+    out property <bool> fits: root.page.right <= root.page.left ||
+        (root.absolute-position.x >= root.page.left - 0.5px &&
+         root.absolute-position.x + root.width <= root.page.right + 0.5px);
+    opacity: root.fits ? 1 : 0;
+}
+
+component Chip inherits BarCell {
+    in property <bool> enabled: true;
     in property <string> label;
     // Design-system icon (skia-safe line SVG, tinted by `colorize` to the
     // chip's semantic colour). When `has-icon` is set, the icon renders in
@@ -85,10 +97,11 @@ component Chip inherits Rectangle {
     callback clicked();
 
     accessible-role: button;
+    accessible-enabled: root.enabled && root.fits;
     accessible-label: a11y != "" ? a11y : label;
     accessible-checkable: checkable;
     accessible-checked: checkable && active;
-    accessible-action-default => { root.clicked(); }
+    accessible-action-default => { if root.enabled && root.fits { root.clicked(); } }
 
     // Hover + press feedback so a click is visibly registered. Action chips
     // (Stop / Expand / X …) had NO feedback at all — only the persistent
@@ -125,6 +138,7 @@ component Chip inherits Rectangle {
         }
     }
     ta := TouchArea {
+        enabled: root.enabled && root.fits;
         mouse-cursor: OverlayCursorPolicy.force-arrow ? default : pointer;
         clicked => { root.clicked(); }
     }
@@ -133,6 +147,8 @@ component Chip inherits Rectangle {
 // Opening the full bar on a small display starts at the window
 // controls. Overlap pages so every chip can be brought fully into view.
 component BarActions inherits Rectangle {
+    out property <ActionPage> page: { left: viewport.absolute-position.x,
+        right: viewport.absolute-position.x + viewport.width };
     height: Metrics.icon-button-size + Metrics.space-xs;
     vertical-stretch: 0;
     min-width: 0px;
@@ -149,21 +165,23 @@ component BarActions inherits Rectangle {
     if root.paged : Chip {
         x: 0px;
         width: 28px;
-        y: (parent.height - self.height) / 2;
+        y: Metrics.border-focus;
         height: 24px;
         label: "<";
         a11y: @tr("Back");
-        opacity: root.offset < root.limit ? 1 : 0.4;
+        enabled: root.offset < root.limit;
+        opacity: self.enabled ? 1 : 0.4;
         clicked => { root.offset = min(root.limit, root.offset + root.step); }
     }
     if root.paged : Chip {
         x: root.width - self.width;
         width: 28px;
-        y: (parent.height - self.height) / 2;
+        y: Metrics.border-focus;
         height: 24px;
         label: ">";
         a11y: @tr("Next");
-        opacity: root.offset > 0px ? 1 : 0.4;
+        enabled: root.offset > 0px;
+        opacity: self.enabled ? 1 : 0.4;
         clicked => { root.offset = max(0px, root.offset - root.step); }
     }
     viewport := Rectangle {
@@ -264,7 +282,7 @@ export component LockModeMenuRow inherits Rectangle {
     }
 }
 
-component LockChip inherits Rectangle {
+component LockChip inherits BarCell {
     in property <bool> locked: false;
     in property <bool> unlocked: !root.locked;
     // Deep lock (managed-local third state, v0.37): implies `locked`, turns
@@ -282,10 +300,13 @@ component LockChip inherits Rectangle {
     property <bool> phase: false;
 
     accessible-role: button;
+    accessible-enabled: root.fits;
     accessible-label: a11y;
     accessible-checkable: true;
     accessible-checked: locked;
-    accessible-action-default => { root.menu-opened(root.absolute-position.x + root.width, root.absolute-position.y + root.height); }
+    accessible-action-default => {
+        if root.fits { root.menu-opened(root.absolute-position.x + root.width, root.absolute-position.y + root.height); }
+    }
     background: locked
         ? accent.with-alpha(0.18)
         : (ta.pressed
@@ -336,6 +357,7 @@ component LockChip inherits Rectangle {
         }
     }
     ta := TouchArea {
+        enabled: root.fits;
         mouse-cursor: OverlayCursorPolicy.force-arrow ? default : pointer;
         // The old popup was clipped to the bar's 64px native client area. Rust
         // opens the separate LockModeMenuWindow at this chip's screen anchor.
@@ -345,7 +367,7 @@ component LockChip inherits Rectangle {
 
 // Active-indicator chip: chip with a small pulsing dot prefix that
 // represents an "active" / "live" capture state. Used for mic + sys.
-component LiveChip inherits Rectangle {
+component LiveChip inherits BarCell {
     in property <string> label;
     in property <image> icon;
     in property <bool> has-icon: false;
@@ -356,6 +378,8 @@ component LiveChip inherits Rectangle {
     callback clicked();
 
     accessible-role: button;
+    accessible-enabled: root.fits;
+    accessible-action-default => { if root.fits { root.clicked(); } }
     accessible-label: label != "" ? label : a11y;
     accessible-checkable: true;
     accessible-checked: active;
@@ -389,7 +413,7 @@ component LiveChip inherits Rectangle {
             vertical-alignment: center;
         }
     }
-    TouchArea { clicked => { root.clicked(); } }
+    TouchArea { enabled: root.fits; clicked => { root.clicked(); } }
 }
 
 // Phase E6 v42 — push-to-record button. HOLD to record: pointer-down
@@ -398,7 +422,7 @@ component LiveChip inherits Rectangle {
 // records the chosen source while held, then transcribes + asks AI on
 // release. Turns red with a filled dot while `recording` (set by Rust);
 // no ⏺ glyph — a Rectangle dot dodges the missing-glyph font issue.
-component RecordBtn inherits Rectangle {
+component RecordBtn inherits BarCell {
     in property <bool> icon-only: false;
     in property <string> label;
     // Source icon (mic / speaker), tinted like the label.
@@ -426,6 +450,7 @@ component RecordBtn inherits Rectangle {
     property <length> lock-dy: 24px;
 
     accessible-role: button;
+    accessible-enabled: root.fits;
     accessible-label: label;
 
     background: recording ? Theme.danger.with-alpha(0.2) : transparent;
@@ -479,6 +504,8 @@ component RecordBtn inherits Rectangle {
         }
     }
     TouchArea {
+        // A reflow while recording must not lose the matching pointer-up.
+        enabled: root.fits || self.pressed;
         mouse-cursor: OverlayCursorPolicy.force-arrow ? default : pointer;
         pointer-event(ev) => {
             if (ev.button == PointerEventButton.left) {
@@ -520,7 +547,7 @@ component RecordBtn inherits Rectangle {
 // Phase E6 v44 — thin vertical separator between chip groups. Fixed
 // height (Slint forbids `parent.*` inside a component body); the
 // HorizontalLayout centres it on the cross axis.
-component VDivider inherits Rectangle {
+component VDivider inherits BarCell {
     width: 1px;
     height: 16px;
     background: Theme.border-strong;
@@ -831,12 +858,13 @@ export component OverlayBarWindow inherits Window {
             padding: 6px;
             spacing: Metrics.space-xs;
 
-        BarActions {
+        actions := BarActions {
             // Status pill (left edge) — DOUBLES AS DRAG HANDLE.
             // It has no click action of its own, so a pointer-event
             // TouchArea here is safe: its bbox is only the pill, so
             // it can't shadow the sibling chips' TouchAreas.
-            Rectangle {
+            state-pill := BarCell {
+                page: actions.page;
                 background: Theme.tint(root.pill-color);
                 border-color: Theme.on-tint(root.pill-color);
                 border-width: 1px;
@@ -849,6 +877,7 @@ export component OverlayBarWindow inherits Window {
                 accessible-label: root.presented-status + ". " + @tr("Drag to move the bar; shows the live state");
                 // Drag handle — press-and-drag to move the whole bar.
                 TouchArea {
+                    enabled: state-pill.fits;
                     mouse-cursor: OverlayCursorPolicy.force-arrow ? default : grab;
                     pointer-event(ev) => {
                         if (ev.button == PointerEventButton.left
@@ -898,6 +927,7 @@ export component OverlayBarWindow inherits Window {
 
             // ── Capture toggles (continuous mic / sys) — icon-only + dot ──
             LiveChip {
+                page: actions.page;
                 // v0.13.1 — slashed mic when muted; lit green when live.
                 icon: root.mic-muted
                     ? @image-url("../assets/icons/micslash.svg")
@@ -909,6 +939,7 @@ export component OverlayBarWindow inherits Window {
                 clicked => { root.mic-toggle-clicked(); }
             }
             LiveChip {
+                page: actions.page;
                 icon: @image-url("../assets/icons/system-audio.svg");
                 has-icon: true;
                 a11y: @tr("System audio capture");
@@ -917,11 +948,12 @@ export component OverlayBarWindow inherits Window {
                 clicked => { root.sys-toggle-clicked(); }
             }
 
-            VDivider { }
+            VDivider { page: actions.page; }
 
             // ── Push-to-record (hold to ask) — labelled; dot colour marks
             //    the source: green = mic (your voice), cyan = sys (them).
             RecordBtn {
+                page: actions.page;
                 icon: @image-url("../assets/icons/mic.svg");
                 has-icon: true;
                 label: @tr("ask");
@@ -931,6 +963,7 @@ export component OverlayBarWindow inherits Window {
                 released => { root.ptt-mic-released(); }
             }
             RecordBtn {
+                page: actions.page;
                 icon: @image-url("../assets/icons/system-audio.svg");
                 has-icon: true;
                 label: @tr("grab");
@@ -940,10 +973,11 @@ export component OverlayBarWindow inherits Window {
                 released => { root.ptt-sys-released(); }
             }
 
-            VDivider { }
+            VDivider { page: actions.page; }
 
             // ── Session info (timer) ──
             Chip {
+                page: actions.page;
                 icon: root.timer-active
                     ? @image-url("../assets/icons/stop.svg")
                     : @image-url("../assets/icons/session-start.svg");
@@ -961,6 +995,7 @@ export component OverlayBarWindow inherits Window {
             // Pauses recording + transcript + auto-tiles but keeps the SAME
             // session alive; Resume continues it. Manual F9 still works.
             if root.timer-active : Chip {
+                page: actions.page;
                 icon: root.session-paused
                     ? @image-url("../assets/icons/play.svg")
                     : @image-url("../assets/icons/pause.svg");
@@ -972,10 +1007,11 @@ export component OverlayBarWindow inherits Window {
                 clicked => { root.pause-toggle-clicked(); }
             }
 
-            VDivider { }
+            VDivider { page: actions.page; }
 
             // ── Quick actions — icon-only (stealth / auto)
             Chip {
+                page: actions.page;
                 icon: @image-url("../assets/icons/stealth.svg");
                 has-icon: true;
                 a11y: Platform.is-macos
@@ -987,6 +1023,7 @@ export component OverlayBarWindow inherits Window {
                 clicked => { root.stealth-toggle-clicked(); }
             }
             Chip {
+                page: actions.page;
                 icon: @image-url("../assets/icons/flame.svg");
                 has-icon: true;
                 a11y: @tr("Aggressive auto-tile");
@@ -996,6 +1033,7 @@ export component OverlayBarWindow inherits Window {
                 clicked => { root.aggressive-toggle-clicked(); }
             }
             if root.native-tile-idle && !root.confirming : TileIdleMenuChip {
+                page: actions.page;
                 seconds: root.tile-idle-seconds;
                 menu-opened(x) => { root.tile-idle-menu-opened(x, root.height); }
             }
@@ -1004,6 +1042,7 @@ export component OverlayBarWindow inherits Window {
             // app-managed local server the SAME chip runs a third state (deep lock,
             // v0.37): red + still, the managed server unloaded until the next click.
             LockChip {
+                page: actions.page;
                 locked: root.suppress-tiles;
                 unlocked: root.lock-icon-unlocked;
                 deep: root.deep-lock;
@@ -1015,6 +1054,7 @@ export component OverlayBarWindow inherits Window {
             // Icon-only + left of the spring so it consumes slack, not the
             // width-sensitive right cluster. Lights while the archive is open.
             Chip {
+                page: actions.page;
                 icon: @image-url("../assets/icons/archive.svg");
                 has-icon: true;
                 a11y: @tr("Session archive");
@@ -1024,6 +1064,7 @@ export component OverlayBarWindow inherits Window {
                 clicked => { root.archive-clicked(); }
             }
             if root.questions-queue-visible : Chip {
+                page: actions.page;
                 height: 24px;
                 label: root.questions-label;
                 a11y: root.questions-label;
@@ -1034,6 +1075,7 @@ export component OverlayBarWindow inherits Window {
             // decisions / tasks / agreements). Works mid-session AND after
             // Стоп. Lights while the request is in flight.
             Chip {
+                page: actions.page;
                 icon: @image-url("../assets/icons/summary.svg");
                 has-icon: true;
                 a11y: @tr("Meeting summary");
@@ -1050,11 +1092,13 @@ export component OverlayBarWindow inherits Window {
             // dismiss a screenful in one click (#110); resets the counter,
             // which also hides this chip again.
             if root.open-tiles > 0 && !root.confirming : Chip {
+                page: actions.page;
                 label: @tr("close all");
                 accent: #fb7185;
                 clicked => { root.close-all-tiles-clicked(); }
             }
             if root.can-restore-tile && !root.confirming : Chip {
+                page: actions.page;
                 icon: @image-url("../assets/icons/restore.svg");
                 has-icon: true;
                 a11y: @tr("Restore last tile");
@@ -1064,6 +1108,7 @@ export component OverlayBarWindow inherits Window {
             // V0.8.3 — ✏ Написать: type a question when speaking aloud isn't an
             // option. Opens a small stealth-aware input window.
             if !root.confirming : Chip {
+                page: actions.page;
                 icon: @image-url("../assets/icons/pencil.svg");
                 has-icon: true;
                 a11y: @tr("Write a question");
@@ -1071,11 +1116,13 @@ export component OverlayBarWindow inherits Window {
                 clicked => { root.text-ask-clicked(); }
             }
             if !root.confirming : Chip {
+                page: actions.page;
                 label: @tr("+ tile ({})", root.open-tiles);
                 accent: #f472b6;
                 clicked => { root.spawn-tile-clicked(); }
             }
             if !root.confirming : Chip {
+                page: actions.page;
                 icon: @image-url("../assets/icons/camera.svg");
                 has-icon: true;
                 a11y: @tr("Screenshot to vision");
@@ -1083,6 +1130,7 @@ export component OverlayBarWindow inherits Window {
                 clicked => { root.capture-clicked(); }
             }
             if !root.confirming : Chip {
+                page: actions.page;
                 icon: @image-url("../assets/icons/gear.svg");
                 has-icon: true;
                 a11y: @tr("Settings");
@@ -1094,6 +1142,7 @@ export component OverlayBarWindow inherits Window {
             // V0.8.4 — 🆘 help (icons + hotkeys + gestures); also F1. Lights up
             // while the help window is open (same as the ⚙ chip for Settings).
             if !root.confirming : Chip {
+                page: actions.page;
                 icon: @image-url("../assets/icons/sos.svg");
                 has-icon: true;
                 a11y: @tr("Help");
@@ -1105,6 +1154,7 @@ export component OverlayBarWindow inherits Window {
             // V0.8.0 (Поток B) — emergency restart, two-step like Quit. Use it
             // when the app/local AI gets stuck; settings (incl. stealth) survive.
             if !root.confirming : Chip {
+                page: actions.page;
                 icon: @image-url("../assets/icons/restart.svg");
                 has-icon: true;
                 a11y: @tr("Emergency restart");
@@ -1138,6 +1188,7 @@ export component OverlayBarWindow inherits Window {
             // minimize/collapse affordance is expected. Hidden during a quit/
             // restart confirm so the inline buttons stay inside the bar.
             if !root.confirming : Chip {
+                page: actions.page;
                 icon: @image-url("../assets/icons/minimize.svg");
                 has-icon: true;
                 a11y: @tr("Compact reader mode");
@@ -1151,6 +1202,7 @@ export component OverlayBarWindow inherits Window {
             // tray icon restores the bar (same compact mode). Recording,
             // hotkeys, TTS and session tasks keep running while hidden.
             if root.tray-available && !root.confirming : Chip {
+                page: actions.page;
                 icon: @image-url("../assets/icons/tray.svg");
                 has-icon: true;
                 a11y: @tr("Hide to tray");
@@ -1159,6 +1211,7 @@ export component OverlayBarWindow inherits Window {
             }
             // Confirm Quit inline so a stray click cannot close the app.
             if !root.confirming : Chip {
+                page: actions.page;
                 icon: @image-url("../assets/icons/x.svg");
                 has-icon: true;
                 a11y: @tr("Quit");
