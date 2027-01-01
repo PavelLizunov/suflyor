@@ -287,6 +287,23 @@ fn model_sources_keep_a_single_form_and_wrap_errors_in_both_languages() {
             win.set_ai_provider_index(1);
             win.set_model_source_page(0);
             win.set_model_advanced_open(true);
+            let measure = tr("Measure model speed", "Измерить скорость модели");
+            let stop = tr("Cancel", "Отмена");
+            win.set_model_speed_running(true);
+            let speed = card_for(&win, width, tr("Model speed", "Скорость модели"));
+            let actions = page_matches(&win, width, &[measure, stop]);
+            assert_eq!(actions[0].len(), 1);
+            assert_eq!(actions[1].len(), 1);
+            assert_inside(width, &actions[0][0], measure);
+            assert_inside(width, &actions[1][0], stop);
+            assert_separate(&actions[0][0], &actions[1][0], width);
+            let cancel = &actions[1][0];
+            assert!(
+                cancel.absolute_position().x + cancel.size().width
+                    <= speed.absolute_position().x + speed.size().width - 11.5
+            );
+            win.set_model_speed_running(false);
+            assert!(page_matches(&win, width, &[stop])[0].is_empty());
             let capabilities = tr("What the model can do", "Возможности модели");
             let caption = tr(
                 "Fast answers can search the web and read public pages when enabled: at most two lookups with a 15-second lookup budget. The model decides when to look up; web queries go to DuckDuckGo. A server without tool support answers without web lookup.",

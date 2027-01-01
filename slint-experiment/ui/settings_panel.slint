@@ -3795,11 +3795,12 @@ export component SettingsWindow inherits Window {
                                         current-index <=> root.model-speed-size;
                                         enabled: !root.model-speed-running;
                                     }
-                                    HorizontalLayout {
-                                        alignment: start;
-                                        spacing: Metrics.space-sm;
-                                        Button { text: @tr("Measure model speed"); enabled: !root.builtin-busy && !root.strata-busy; clicked => { root.measure-model-speed(); } }
-                                        if root.model-speed-running : Button { text: @tr("Cancel"); clicked => { root.cancel-model-speed(); } }
+                                    SettingsActions {
+                                        first: @tr("Measure model speed");
+                                        first-enabled: !root.builtin-busy && !root.strata-busy;
+                                        second: root.model-speed-running ? @tr("Cancel") : "";
+                                        first-clicked => { root.measure-model-speed(); }
+                                        second-clicked => { root.cancel-model-speed(); }
                                     }
                                     if root.model-speed-status != "" : Text { text: root.model-speed-status; font-size: Metrics.font-caption; color: Theme.text-secondary; wrap: word-wrap; }
                                     if root.model-speed-result != "" : Text { text: root.model-speed-result; font-size: Metrics.font-label; color: Theme.text-primary; wrap: word-wrap; }
