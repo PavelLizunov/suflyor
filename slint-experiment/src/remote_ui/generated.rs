@@ -5231,8 +5231,7 @@ impl Default for SettingsWindowProps {
                 .unwrap_or_default(),
             ai_bearer_input: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
-            ai_bearer_status: <slint::SharedString>::from_json(&serde_json::json!("(loading...)"))
-                .unwrap_or_default(),
+            ai_bearer_status: Default::default(),
             ai_bridge_test_result: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             ai_local_base_url_input: <slint::SharedString>::from_json(&serde_json::json!(""))
@@ -5281,10 +5280,7 @@ impl Default for SettingsWindowProps {
             anthropic_key_input: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             anthropic_key_present: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
-            anthropic_key_status: <slint::SharedString>::from_json(&serde_json::json!(
-                "(loading...)"
-            ))
-            .unwrap_or_default(),
+            anthropic_key_status: Default::default(),
             anthropic_model_input: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             anthropic_provider_active: <bool>::from_json(&serde_json::json!(false))
@@ -5422,10 +5418,7 @@ impl Default for SettingsWindowProps {
                 .unwrap_or_default(),
             groq_api_key_input: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
-            groq_api_key_status: <slint::SharedString>::from_json(&serde_json::json!(
-                "(loading...)"
-            ))
-            .unwrap_or_default(),
+            groq_api_key_status: Default::default(),
             hermes_api_key: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             hermes_api_setup_status: <slint::SharedString>::from_json(&serde_json::json!(""))
@@ -5440,8 +5433,7 @@ impl Default for SettingsWindowProps {
             hermes_bridge_port: <slint::SharedString>::from_json(&serde_json::json!("8654"))
                 .unwrap_or_default(),
             hermes_bridge_remote: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
-            hermes_bridge_status: <slint::SharedString>::from_json(&serde_json::json!("выключен"))
-                .unwrap_or_default(),
+            hermes_bridge_status: Default::default(),
             hermes_bridge_token: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             hermes_more_open: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
@@ -5563,8 +5555,7 @@ impl Default for SettingsWindowProps {
             openai_key_input: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             openai_key_present: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
-            openai_key_status: <slint::SharedString>::from_json(&serde_json::json!("(loading...)"))
-                .unwrap_or_default(),
+            openai_key_status: Default::default(),
             openai_model_input: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             openai_provider_active: <bool>::from_json(&serde_json::json!(false))
@@ -17213,6 +17204,7 @@ struct TranscriptWindowProps {
     capture_line_index: i32,
     capture_pending: bool,
     capture_text: slint::SharedString,
+    checked_count: i32,
     confirm_rediar: bool,
     copied: bool,
     diar_status: slint::SharedString,
@@ -17235,6 +17227,7 @@ struct TranscriptWindowProps {
     search_count: i32,
     search_pos: i32,
     search_query: slint::SharedString,
+    selection_copied: bool,
     speaker_count: i32,
     speakers: slint::ModelRc<SpeakerRow>,
     speed_index: i32,
@@ -17256,6 +17249,7 @@ impl Default for TranscriptWindowProps {
             capture_pending: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             capture_text: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
+            checked_count: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             confirm_rediar: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             copied: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             diar_status: <slint::SharedString>::from_json(&serde_json::json!(""))
@@ -17283,6 +17277,7 @@ impl Default for TranscriptWindowProps {
             search_pos: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             search_query: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
+            selection_copied: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             speaker_count: <i32>::from_json(&serde_json::json!(2.0)).unwrap_or_default(),
             speakers: <slint::ModelRc<SpeakerRow>>::from_json(&serde_json::json!([]))
                 .unwrap_or_default(),
@@ -17401,6 +17396,13 @@ impl TranscriptWindow {
     }
     pub fn get_capture_text(&self) -> slint::SharedString {
         self.0.props.borrow().capture_text.clone()
+    }
+    pub fn set_checked_count(&self, value: i32) {
+        self.0.base.send_prop("checked-count", value.to_json());
+        self.0.props.borrow_mut().checked_count = value;
+    }
+    pub fn get_checked_count(&self) -> i32 {
+        self.0.props.borrow().checked_count.clone()
     }
     pub fn set_confirm_rediar(&self, value: bool) {
         self.0.base.send_prop("confirm-rediar", value.to_json());
@@ -17559,6 +17561,13 @@ impl TranscriptWindow {
     }
     pub fn get_search_query(&self) -> slint::SharedString {
         self.0.props.borrow().search_query.clone()
+    }
+    pub fn set_selection_copied(&self, value: bool) {
+        self.0.base.send_prop("selection-copied", value.to_json());
+        self.0.props.borrow_mut().selection_copied = value;
+    }
+    pub fn get_selection_copied(&self) -> bool {
+        self.0.props.borrow().selection_copied.clone()
     }
     pub fn set_speaker_count(&self, value: i32) {
         self.0.base.send_prop("speaker-count", value.to_json());
@@ -17972,6 +17981,7 @@ impl RemoteObject for TranscriptWindowInner {
         m.insert("capture-line-index".into(), p.capture_line_index.to_json());
         m.insert("capture-pending".into(), p.capture_pending.to_json());
         m.insert("capture-text".into(), p.capture_text.to_json());
+        m.insert("checked-count".into(), p.checked_count.to_json());
         m.insert("confirm-rediar".into(), p.confirm_rediar.to_json());
         m.insert("copied".into(), p.copied.to_json());
         m.insert("diar-status".into(), p.diar_status.to_json());
@@ -17997,6 +18007,7 @@ impl RemoteObject for TranscriptWindowInner {
         m.insert("search-count".into(), p.search_count.to_json());
         m.insert("search-pos".into(), p.search_pos.to_json());
         m.insert("search-query".into(), p.search_query.to_json());
+        m.insert("selection-copied".into(), p.selection_copied.to_json());
         m.insert("speaker-count".into(), p.speaker_count.to_json());
         m.insert(
             "speakers".into(),

@@ -3366,3 +3366,24 @@ msgstr "Выбрать модель для ответов"
 
 msgid "View subscription models or change your link. Saved links are checked automatically."
 msgstr "Здесь можно выбрать модель по подписке или изменить ссылку. Сохранённая ссылка проверяется автоматически."
+
+msgid "Previous match"
+msgstr "Предыдущее совпадение"
+
+msgid "Next match"
+msgstr "Следующее совпадение"
+
+msgid "Select line"
+msgstr "Выбрать реплику"
+
+msgid "No matches"
+msgstr "Совпадений нет"
+
+msgid "Matches: {}"
+msgstr "Совпадений: {}"
+
+msgid "Fewer speakers"
+msgstr "Уменьшить число собеседников"
+
+msgid "More speakers"
+msgstr "Увеличить число собеседников"

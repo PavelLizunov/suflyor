@@ -230,7 +230,7 @@ Column {
       spacing: Style.space(6)
       C.SettingsSeparator {}
       C.StatusLine {
-        text: root.win ? root.win.prop("groq-api-key-status", root.service ? root.service.tr("(loading...)", []) : "") : ""
+        text: root.win ? root.win.prop("groq-api-key-status", root.service ? root.service.tr("loading...", []) : "") : ""
         font.pixelSize: Style.font.body
       }
       C.SettingsFieldRow {

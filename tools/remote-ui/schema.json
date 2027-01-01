@@ -4724,7 +4724,6 @@
           }
         },
         "ai-bearer-status": {
-          "default": "(loading...)",
           "dir": "in-out",
           "type": {
             "prim": "string"
@@ -4951,7 +4950,6 @@
           }
         },
         "anthropic-key-status": {
-          "default": "(loading...)",
           "dir": "in-out",
           "type": {
             "prim": "string"
@@ -5548,7 +5546,6 @@
           }
         },
         "groq-api-key-status": {
-          "default": "(loading...)",
           "dir": "in-out",
           "type": {
             "prim": "string"
@@ -5611,7 +5608,6 @@
           }
         },
         "hermes-bridge-status": {
-          "default": "выключен",
           "dir": "in-out",
           "type": {
             "prim": "string"
@@ -6222,7 +6218,6 @@
           }
         },
         "openai-key-status": {
-          "default": "(loading...)",
           "dir": "in-out",
           "type": {
             "prim": "string"
@@ -8318,6 +8313,13 @@
             "prim": "string"
           }
         },
+        "checked-count": {
+          "default": 0.0,
+          "dir": "in",
+          "type": {
+            "prim": "int"
+          }
+        },
         "confirm-rediar": {
           "default": false,
           "dir": "in-out",
@@ -8472,6 +8474,13 @@
           "dir": "in-out",
           "type": {
             "prim": "string"
+          }
+        },
+        "selection-copied": {
+          "default": false,
+          "dir": "in",
+          "type": {
+            "prim": "bool"
           }
         },
         "speaker-count": {

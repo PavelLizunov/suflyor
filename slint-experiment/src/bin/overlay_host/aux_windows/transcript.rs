@@ -25,9 +25,15 @@ pub(in super::super) fn fmt_offset(offset_ms: i64) -> String {
 }
 
 /// Only the latest copy attempt may keep the badge lit.
-fn copy_to_clipboard_and_flash(w: &TranscriptWindow, text: &str, timer: &slint::Timer) {
+fn copy_to_clipboard_and_flash(
+    w: &TranscriptWindow,
+    text: &str,
+    timer: &slint::Timer,
+    selection: bool,
+) {
     timer.stop();
     w.set_copied(false);
+    w.set_selection_copied(false);
     if text.is_empty() {
         return;
     }
@@ -35,7 +41,8 @@ fn copy_to_clipboard_and_flash(w: &TranscriptWindow, text: &str, timer: &slint::
         log::warn!("transcript copy failed");
         return;
     }
-    w.set_copied(true);
+    w.set_copied(!selection);
+    w.set_selection_copied(selection);
     let weak = w.as_weak();
     timer.start(
         slint::TimerMode::SingleShot,
@@ -43,6 +50,7 @@ fn copy_to_clipboard_and_flash(w: &TranscriptWindow, text: &str, timer: &slint::
         move || {
             if let Some(w) = weak.upgrade() {
                 w.set_copied(false);
+                w.set_selection_copied(false);
             }
         },
     );
@@ -99,7 +107,9 @@ fn wire_transcript_actions(
     // open must not inherit the prior session's "select all" tick or "copied"
     // flash (the fresh model already starts all-unchecked).
     win.set_all_selected(false);
+    win.set_checked_count(0);
     win.set_copied(false);
+    win.set_selection_copied(false);
     // G2b — reset the ⭐-mark editor state (the window is reused across sessions; the
     // fresh model already starts all-unmarked).
     win.set_marked_count(0);
@@ -255,10 +265,13 @@ fn wire_transcript_actions(
                 return;
             };
             row.checked = !row.checked;
+            let delta = if row.checked { 1 } else { -1 };
             m.set_row_data(i, row);
             if let Some(w) = weak.upgrade() {
-                let all = (0..m.row_count()).all(|j| m.row_data(j).is_some_and(|r| r.checked));
-                w.set_all_selected(all);
+                let count = w.get_checked_count() + delta;
+                w.set_checked_count(count);
+                w.set_all_selected(count as usize == m.row_count());
+                w.set_selection_copied(false);
             }
         });
     }
@@ -270,12 +283,17 @@ fn wire_transcript_actions(
         win.on_toggle_all(move |on| {
             for j in 0..m.row_count() {
                 if let Some(mut row) = m.row_data(j) {
+                    if row.checked == on {
+                        continue;
+                    }
                     row.checked = on;
                     m.set_row_data(j, row);
                 }
             }
             if let Some(w) = weak.upgrade() {
-                w.set_all_selected(on);
+                w.set_checked_count(if on { m.row_count() as i32 } else { 0 });
+                w.set_all_selected(on && m.row_count() != 0);
+                w.set_selection_copied(false);
             }
         });
     }
@@ -292,7 +310,7 @@ fn wire_transcript_actions(
             let with_tc = w.get_with_timecodes();
             let text =
                 super::tile_copy::format_transcript_for_copy(&utts_c, None, None, with_tc, ru);
-            copy_to_clipboard_and_flash(&w, &text, &copy_timer);
+            copy_to_clipboard_and_flash(&w, &text, &copy_timer, false);
         });
     }
 
@@ -312,7 +330,7 @@ fn wire_transcript_actions(
                 }
             }
             if sel.is_empty() {
-                copy_to_clipboard_and_flash(&w, "", &copy_timer);
+                copy_to_clipboard_and_flash(&w, "", &copy_timer, true);
                 return;
             }
             let with_tc = w.get_with_timecodes();
@@ -323,7 +341,7 @@ fn wire_transcript_actions(
                 with_tc,
                 ru,
             );
-            copy_to_clipboard_and_flash(&w, &text, &copy_timer);
+            copy_to_clipboard_and_flash(&w, &text, &copy_timer, true);
         });
     }
 }
@@ -423,7 +441,7 @@ fn wire_transcript_player(
         if !transcript_player::ensure(&id) {
             w.set_playback_status(
                 if ru {
-                    "Не удалось запустить запись. Проверьте устройство вывода звука."
+                    "Не удалось воспроизвести запись. Проверьте устройство вывода звука."
                 } else {
                     "Could not play the recording. Check the audio output device."
                 }
@@ -1476,6 +1494,39 @@ mod tests {
                 ..TranscriptLine::default()
             })
             .collect()
+    }
+
+    #[cfg(not(feature = "remote-ui"))]
+    #[test]
+    fn transcript_copy_selection_tracks_real_rows_and_resets_on_reopen() {
+        i_slint_backend_testing::init_no_event_loop();
+        let win = TranscriptWindow::new().unwrap();
+        let model = Rc::new(VecModel::from(vec![TranscriptLine::default(); 2]));
+        wire_transcript_actions(&win, &model, Rc::new(Vec::new()), false);
+        assert_eq!(win.get_checked_count(), 0);
+        win.invoke_toggle_line(-1);
+        win.invoke_toggle_line(2);
+        assert_eq!(win.get_checked_count(), 0);
+        win.invoke_toggle_line(1);
+        assert_eq!(win.get_checked_count(), 1);
+        assert!(!win.get_all_selected());
+        win.invoke_toggle_line(0);
+        assert!(win.get_all_selected());
+        win.invoke_toggle_all(false);
+        assert_eq!(win.get_checked_count(), 0);
+        win.invoke_toggle_all(true);
+        win.invoke_toggle_all(true);
+        assert_eq!(win.get_checked_count(), 2);
+        win.set_selection_copied(true);
+        win.invoke_toggle_line(1);
+        assert_eq!(win.get_checked_count(), 1);
+        assert!(!win.get_selection_copied());
+        assert!(!win.get_all_selected());
+        let next = Rc::new(VecModel::from(vec![TranscriptLine::default()]));
+        wire_transcript_actions(&win, &next, Rc::new(Vec::new()), true);
+        assert_eq!(win.get_checked_count(), 0);
+        assert!(!win.get_copied());
+        assert!(!win.get_selection_copied());
     }
 
     #[test]

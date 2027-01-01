@@ -252,12 +252,12 @@ export component SettingsWindow inherits Window {
     // and cfg.read().groq_api_key (masked: "✓ set (48 chars)" or
     // "❌ unset"). The LineEdit accepts a fresh value; Save fires
     // the corresponding callback which writes to config.json.
-    in-out property <string> ai-bearer-status: "(loading...)";
+    in-out property <string> ai-bearer-status: @tr("loading...");
     in-out property <string> ai-bearer-input: "";
-    in-out property <string> groq-api-key-status: "(loading...)";
+    in-out property <string> groq-api-key-status: @tr("loading...");
     in-out property <string> groq-api-key-input: "";
     in-out property <string> ai-base-url-input: "";
-    in-out property <string> openai-key-status: "(loading...)";
+    in-out property <string> openai-key-status: @tr("loading...");
     in-out property <bool> openai-key-present: false;
     in-out property <bool> openai-provider-active: false;
     in-out property <string> openai-key-input: "";
@@ -269,7 +269,7 @@ export component SettingsWindow inherits Window {
     // settings_ai::REASONING_LEVELS (0 = the model's default, nothing sent).
     in-out property <int> ai-reasoning-index: 0;
     in-out property <int> openai-reasoning-index: 0;
-    in-out property <string> anthropic-key-status: "(loading...)";
+    in-out property <string> anthropic-key-status: @tr("loading...");
     in-out property <bool> anthropic-key-present: false;
     in-out property <bool> anthropic-provider-active: false;
     in-out property <string> anthropic-key-input: "";
@@ -308,7 +308,7 @@ export component SettingsWindow inherits Window {
     in-out property <string> hermes-bridge-token: "";
     in-out property <string> hermes-bridge-host: "127.0.0.1";
     in-out property <bool> hermes-bridge-remote: false;   // true = bind host не loopback → предупреждение
-    in-out property <string> hermes-bridge-status: "выключен";
+    in-out property <string> hermes-bridge-status: @tr("off");
     callback hermes-bridge-toggled(bool);
     callback hermes-bridge-port-save(string);
     callback hermes-bridge-host-save(string);
@@ -2208,53 +2208,67 @@ export component SettingsWindow inherits Window {
                         spacing: 10px;
                         SettingsCard {
                             title: @tr("In use now");
-                            for row in root.active-rows : HorizontalLayout {
-                                spacing: 10px;
-                                VerticalLayout {
-                                    alignment: center;
-                                    Rectangle {
-                                        width: 10px;
-                                        height: 10px;
-                                        border-radius: 5px;
-                                        background: row.installed ? Theme.success : Theme.warning;
+                            for row in root.active-rows : Rectangle {
+                                min-width: 0px;
+                                min-height: max(info.height, setup.y + setup.height);
+                                preferred-height: self.min-height;
+                                private property <bool> narrow: self.width < 294px;
+                                horizontal-stretch: 1;
+                                info := HorizontalLayout {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: parent.narrow ? parent.width : max(0px, parent.width - setup.width - Metrics.space-sm);
+                                    height: max(32px, self.preferred-height);
+                                    spacing: Metrics.space-sm;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 10px;
+                                            height: 10px;
+                                            border-radius: 5px;
+                                            background: row.installed ? Theme.success : Theme.warning;
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        horizontal-stretch: 1;
+                                        Text {
+                                            text: row.name;
+                                            font-size: Metrics.font-body;
+                                            font-weight: 600;
+                                            color: Theme.text-primary;
+                                            wrap: word-wrap;
+                                        }
+                                        Text {
+                                            text: row.installed ? row.detail : row.hint;
+                                            font-size: Metrics.font-caption;
+                                            color: Theme.text-muted;
+                                            wrap: word-wrap;
+                                        }
                                     }
                                 }
-                                VerticalLayout {
-                                    alignment: center;
-                                    horizontal-stretch: 1;
-                                    Text {
-                                        text: row.name;
-                                        font-size: Metrics.font-body;
-                                        font-weight: 600;
-                                        color: Theme.text-primary;
-                                        wrap: word-wrap;
-                                    }
-                                    Text {
-                                        text: row.installed ? row.detail : row.hint;
-                                        font-size: Metrics.font-caption;
-                                        color: Theme.text-muted;
-                                        wrap: word-wrap;
-                                    }
-                                }
-                                if !row.installed && row.jump-tab >= 0 : VerticalLayout {
-                                    alignment: center;
-                                    horizontal-stretch: 0;
-                                    Button {
-                                        width: 132px;
+                                setup := VerticalLayout {
+                                    private property <bool> side-by-side: !parent.narrow;
+                                    x: parent.narrow ? 0px : parent.width - self.width;
+                                    y: parent.narrow ? info.height + Metrics.space-xs : 0px;
+                                    width: parent.narrow ? parent.width : 132px;
+                                    height: self.preferred-height;
+                                    if !row.installed && row.jump-tab >= 0 : Button {
                                         text: @tr("Set up");
                                         clicked => {
                                             root.active-tab = row.jump-tab;
                                             root.tab-selected(row.jump-tab);
                                         }
                                     }
-                                }
-                                if row.installed : Text {
-                                    text: @tr("set up");
-                                    font-size: Metrics.font-label;
-                                    font-weight: 600;
-                                    color: Theme.success;
-                                    vertical-alignment: center;
-                                    horizontal-stretch: 0;
+                                    if row.installed : Text {
+                                        text: @tr("set up");
+                                        font-size: Metrics.font-label;
+                                        font-weight: 600;
+                                        color: Theme.success;
+                                        height: setup.side-by-side ? 32px : self.preferred-height;
+                                        horizontal-alignment: setup.side-by-side ? right : left;
+                                        vertical-alignment: center;
+                                    }
                                 }
                             }
                         }
@@ -3287,20 +3301,17 @@ export component SettingsWindow inherits Window {
                                 color: Theme.text-secondary;
                                 wrap: word-wrap;
                             }
-                            HorizontalLayout {
-                                spacing: 6px;
+                            SettingsFieldAction {
+                                action: @tr("Save");
+                                activated => {
+                                    root.ai-bearer-save(root.ai-bearer-input);
+                                    root.ai-bearer-input = "";
+                                }
                                 SettingsLineEdit {
                                     placeholder-text: @tr("paste new bearer token then Save");
                                     text <=> root.ai-bearer-input;
                                     input-type: password;
                                     horizontal-stretch: 1;
-                                }
-                                Button {
-                                    text: @tr("Save");
-                                    clicked => {
-                                        root.ai-bearer-save(root.ai-bearer-input);
-                                        root.ai-bearer-input = "";
-                                    }
                                 }
                             }
                             Text {
@@ -3309,18 +3320,15 @@ export component SettingsWindow inherits Window {
                                 color: Theme.text-secondary;
                                 wrap: word-wrap;
                             }
-                            HorizontalLayout {
-                                spacing: 6px;
+                            SettingsFieldAction {
+                                action: @tr("Save");
+                                activated => {
+                                    root.ai-base-url-save(root.ai-base-url-input);
+                                }
                                 SettingsLineEdit {
                                     placeholder-text: @tr("http://your.bridge.host:PORT/v1");
                                     text <=> root.ai-base-url-input;
                                     horizontal-stretch: 1;
-                                }
-                                Button {
-                                    text: @tr("Save");
-                                    clicked => {
-                                        root.ai-base-url-save(root.ai-base-url-input);
-                                    }
                                 }
                             }
                             Text {
@@ -3329,8 +3337,11 @@ export component SettingsWindow inherits Window {
                                 color: Theme.text-secondary;
                                 wrap: word-wrap;
                             }
-                            HorizontalLayout {
-                                spacing: 6px;
+                            SettingsFieldAction {
+                                action: @tr("refresh");
+                                activated => {
+                                    root.ai-models-refresh();
+                                }
                                 HostComboBox {
                                     model: root.ai-models;
                                     host-index: root.ai-model-index;
@@ -3338,12 +3349,6 @@ export component SettingsWindow inherits Window {
                                     selected => {
                                         root.ai-model-index = self.current-index;
                                         root.ai-model-selected(self.current-value);
-                                    }
-                                }
-                                Button {
-                                    text: @tr("refresh");
-                                    clicked => {
-                                        root.ai-models-refresh();
                                     }
                                 }
                             }
@@ -3360,17 +3365,17 @@ export component SettingsWindow inherits Window {
                                 current-index <=> root.ai-reasoning-index;
                                 picked(index) => { root.ai-reasoning-changed(index); }
                             }
-                            if Platform.is-macos : HorizontalLayout {
+                            if Platform.is-macos : WrapBlock {
                                 spacing: 6px;
-                                Button {
-                                    text: @tr("Test AI bridge connection");
+                                SettingsAction {
+                                    caption: @tr("Test AI bridge connection");
                                     clicked => { root.ai-bridge-test-clicked(); }
                                 }
                                 if root.ai-bridge-test-result != "" : Text {
                                     text: root.ai-bridge-test-result;
                                     font-size: Metrics.font-label;
                                     color: Theme.accent;
-                                    vertical-alignment: center;
+                                    wrap: word-wrap;
                                 }
                             }
                             DarkCheck {

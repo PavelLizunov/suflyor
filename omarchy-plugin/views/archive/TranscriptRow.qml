@@ -17,6 +17,7 @@ Rectangle {
     : line.matched ? Commons.Util.alpha(Commons.Color.urgent, 0.12) : "transparent"
   MouseArea {
     anchors.fill: parent
+    enabled: root.view.p("has-audio", false)
     onClicked: root.view.call("play-line", [root.lineIndex])
   }
   RowLayout {
@@ -29,7 +30,9 @@ Rectangle {
       implicitHeight: Commons.Style.space(24)
       iconText: root.line.checked ? "\uf046" : "\uf096"
       selected: !!root.line.checked
-      label: root.view.service ? root.view.service.tr("Copy selected", []) : ""
+      Accessible.checkable: true
+      Accessible.checked: !!root.line.checked
+      label: root.view.service ? root.view.service.tr("Select line", []) : ""
       onClicked: root.view.call("toggle-line", [root.lineIndex])
     }
     Tile.ActionButton {
@@ -75,6 +78,7 @@ Rectangle {
       Accessible.name: root.view.service ? root.view.service.tr("To memory", []) : ""
       Accessible.checkable: true
       Accessible.checked: !!root.line.marked
+      Accessible.onPressAction: root.view.call("toggle-line-marked", [root.lineIndex, false])
       Keys.onPressed: function(event) {
         if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
           root.view.call("toggle-line-marked", [root.lineIndex, !!(event.modifiers & Qt.ShiftModifier)])
@@ -84,8 +88,7 @@ Rectangle {
       Tile.Label {
         anchors.centerIn: parent
         text: root.line.marked ? "\uf005" : "\uf006"
-        color: root.line.marked || mouse.containsMouse ? Commons.Color.accent : Commons.Color.muted
-        opacity: root.line.marked || mouse.containsMouse ? 1 : 0.5
+        color: root.line.marked || mouse.containsMouse ? Commons.Color.accent : Commons.Util.alpha(Commons.Color.foreground, 0.82)
       }
       MouseArea {
         id: mouse

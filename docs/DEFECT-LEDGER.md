@@ -60,6 +60,14 @@ distinct finding, independent of the number of repeated frames.
 | D-296 | P2 | Reproduced | Profile template and Hermes actions leave too little room for their input or extend past the row. |
 | D-297 | P2 | Reproduced | The diagnostics board applies singular masculine Russian adjectives to plural and feminine labels. |
 | D-298 | P2 | Reproduced | The screenshot account commands compete for space with their selectors. A long provider test or API key action also exceeds the narrow card. |
+| D-299 | P2 | Source verified | Copy selected remains available with zero checked rows. Both copy buttons acknowledge a single copy operation in Slint and Omarchy. |
+| D-300 | P3 | Reproduced | A fresh transcript search shows position 0 of N and enables both navigation buttons even without matches. |
+| D-301 | P3 | Source verified | The Omarchy checkbox to select a line is described as immediately copying the selected text. |
+| D-302 | P2 | Source verified | Slint cuts off wrapped utterances at 120 units. The clipped continuation has no separate scroll target. |
+| D-303 | P3 | Reproduced | The speaker count slot is too narrow for Auto. The re-detection dialog allows too little room for its Russian action. |
+| D-304 | P2 | Source verified | The Slint re-detection toolbar may take the entire transcript viewport when speaker names, progress and an approximate timing warning appear together. |
+| D-305 | P3 | Source verified | Before token or model status is received, the Russian UI shows hard-coded English placeholders. |
+| D-306 | P2 | Reproduced | In the narrow AI panel, cloud bridge save actions and refresh captions can extend beyond the right edge. |
 
 ## Settings and model discovery, 2026-12-31
 
