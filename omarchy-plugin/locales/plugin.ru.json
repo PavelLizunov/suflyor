@@ -1,6 +1,7 @@
 {
  "16:10 desktop with sidebar": "Рабочий стол 16:10 с полосой справа",
  "Advanced": "Дополнительно",
+ "Answers open in floating windows. No space is reserved at the edge of the screen.": "Ответы открываются в плавающих окнах. Край экрана остаётся свободным.",
  "Answers will appear here": "Здесь появятся ответы",
  "Auto-close inactive answers in sidebar": "Автозакрытие неактивных ответов в полосе",
  "Auto-close paused": "Автозакрытие приостановлено",
@@ -24,6 +25,7 @@
  "Move sidebar to this monitor": "Перенести полосу на этот монитор",
  "New answer": "Новый ответ",
  "Not enough room on this screen. Try the wide sidebar.": "На этом экране не хватает места. Попробуйте широкую полосу.",
+ "Number of days": "Количество дней",
  "Off": "Выкл.",
  "Off: react to questions and trigger words.": "Выключено: реагировать на вопросы и слова-триггеры.",
  "Omarchy only. Interaction restarts the timer. Answers, recording, playback and unsent edits keep the tile open.": "Только Omarchy. Взаимодействие запускает отсчёт заново. Генерация ответа, запись, озвучивание и неотправленные правки сохраняют тайл открытым.",

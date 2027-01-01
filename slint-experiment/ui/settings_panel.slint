@@ -2441,7 +2441,7 @@ export component SettingsWindow inherits Window {
                             }
                             Text {
                                 text: @tr("Works with any speech recognition backend. Archive and recording settings are unchanged.");
-                                color: Theme.text-muted;
+                                color: Theme.text-secondary;
                                 font-size: Metrics.font-label;
                                 wrap: word-wrap;
                             }
@@ -2459,7 +2459,7 @@ export component SettingsWindow inherits Window {
                             }
                             Text {
                                 text: @tr("Applies to auto-tiles and the question queue from the next session. Frequent answers bypass the detector.");
-                                color: Theme.text-muted;
+                                color: Theme.text-secondary;
                                 font-size: Metrics.font-label;
                                 wrap: word-wrap;
                             }
@@ -2473,7 +2473,7 @@ export component SettingsWindow inherits Window {
                                 spacing: Metrics.space-sm;
                                 Text {
                                     text: @tr("Clear questions go straight through. T-Decision checks uncertain phrases. The model uses about 1 or 2.5 GB of memory during a session.");
-                                    color: Theme.text-muted;
+                                    color: Theme.text-secondary;
                                     font-size: Metrics.font-label;
                                     wrap: word-wrap;
                                 }
@@ -2505,7 +2505,9 @@ export component SettingsWindow inherits Window {
                                         : root.semantic-job-state == 2 ? @tr("Patching metadata...")
                                         : root.semantic-job-state == 3 ? @tr("Cancelling...")
                                         : root.semantic-job-state == 4 ? @tr("Deleting model...")
-                                        : root.semantic-model-state == 2 ? @tr("Model installed; install llama-server in Local AI")
+                                        : root.semantic-model-state == 2 ? (Platform.is-macos
+                                        ? @tr("T-Decision is installed but llama-server is missing. Use Fast rules to detect questions.")
+                                        : @tr("T-Decision needs llama-server. AI models → Download models includes it with Gemma 4 12B (about 7 GB)."))
                                         : root.semantic-model-state == 1 ? @tr("Installed")
                                         : root.semantic-model-state == 3 ? @tr("Model needs verification")
                                         : @tr("Not installed");
@@ -3088,6 +3090,7 @@ export component SettingsWindow inherits Window {
                                 Button {
                                     primary: true;
                                     text: @tr("Manage Ninitux AI");
+                                    enabled: !root.server-busy && !root.builtin-busy && !root.strata-busy;
                                     clicked => { root.open-subscription-wizard(); }
                                 }
                             }
@@ -3105,6 +3108,7 @@ export component SettingsWindow inherits Window {
                                 Button {
                                     primary: true;
                                     text: @tr("Manage Ninitux AI");
+                                    enabled: !root.server-busy && !root.builtin-busy && !root.strata-busy;
                                     clicked => { root.open-subscription-wizard(); }
                                 }
                             }
@@ -4073,7 +4077,7 @@ export component SettingsWindow inherits Window {
                                 color: Theme.text-secondary;
                                 wrap: word-wrap;
                             }
-                            Text {
+                            if root.strata-vision-job == 0 : Text {
                                 text: !root.strata-vision-installable
                                     ? @tr("First install or select a compatible Strata folder in AI models. The image helper must be present.")
                                     : root.strata-vision-enabled && root.vision-provider-index == 1 && root.ai-provider-index == 1 && root.strata-active ? @tr("Enabled for screenshots")
@@ -4083,8 +4087,9 @@ export component SettingsWindow inherits Window {
                                 color: Theme.text-muted;
                                 wrap: word-wrap;
                             }
-                            if root.strata-vision-status != "" : Text {
-                                text: root.strata-vision-status;
+                            if root.strata-vision-job != 0 || root.strata-vision-status != "" : Text {
+                                text: root.strata-vision-status != "" ? root.strata-vision-status
+                                    : root.strata-vision-job == 1 ? @tr("Downloading and verifying…") : @tr("Preparing…");
                                 font-size: Metrics.font-caption;
                                 color: Theme.text-secondary;
                                 wrap: word-wrap;

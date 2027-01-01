@@ -40,7 +40,7 @@ Column {
     C.SettingsRow {
       label: root.service ? root.service.tr("Right sidebar", []) : ""
       C.SettingsComboBox {
-        Accessible.name: root.service ? root.service.tr("Right sidebar", []) : ""
+        accessibleName: root.service ? root.service.tr("Right sidebar", []) : ""
         model: root.service ? [root.service.tr("Floating tiles", []), root.service.tr("Leave a 16:10 desktop", []), root.service.tr("Wide sidebar (320 px, recommended)", [])] : []
         currentIndex: root.service ? root.service.stripMode : 0
         onSelected: function(index) { hint.failed = !root.service.setStrip(index) }
@@ -52,6 +52,7 @@ Column {
       width: parent.width
       text: root.service ? root.service.tr(failed || (root.service.stripMode && !root.service.docked)
         ? "Not enough room on this screen. Try the wide sidebar."
+        : root.service.stripMode === 0 ? "Answers open in floating windows. No space is reserved at the edge of the screen."
         : root.service.stripMode === 1 ? "To keep answers private, share a window or select the area left of the sidebar."
         : "The sidebar reserves space for answers on this monitor. Wide sidebar (320 px) is recommended for reading. Expand a reply for all actions.", []) : ""
     }

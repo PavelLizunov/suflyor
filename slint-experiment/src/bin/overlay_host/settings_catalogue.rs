@@ -382,6 +382,8 @@ fn server_rows(
         row.group = 0;
         row.button = if locked {
             tr("Enter key", "Указать ключ")
+        } else if row.active {
+            tr("Connection settings", "Подключение")
         } else {
             tr("Choose", "Выбрать")
         }
@@ -1442,6 +1444,7 @@ mod server_catalogue_tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].group, 0);
         assert!(!rows[0].installed);
+        assert_eq!(rows[0].button, "Choose");
         assert_eq!(rows[0].title, "Compatible server · port 9123");
         assert_eq!(rows[0].detail, "Models listed: 2");
         assert!(matches!(
@@ -1548,6 +1551,7 @@ mod tests {
         let servers = page(4);
         assert_eq!(servers.len(), 1);
         assert!(servers[0].active && servers[0].enabled && !servers[0].installed);
+        assert_eq!(servers[0].action, "Connection settings");
         assert!(servers[0].detail.contains("Models listed: 2"));
         assert!(INVENTORY.with_borrow(|i| matches!(i.actions.as_slice(),
             [Action::Server { id, .. }] if id == "chosen")));

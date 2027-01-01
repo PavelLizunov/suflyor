@@ -8,5 +8,5 @@ SettingsCaption {
   visible: text !== ""
   color: tone === "danger" || tone === "error" || tone === "warning" ? Commons.Color.urgent
     : tone === "accent" || tone === "good" || tone === "success" ? Commons.Color.accent
-    : tone === "muted" ? Commons.Color.muted : Commons.Color.foreground
+    : tone === "muted" ? Commons.Util.alpha(Commons.Color.foreground, 0.8) : Commons.Color.foreground
 }

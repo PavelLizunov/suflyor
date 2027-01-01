@@ -32,20 +32,19 @@ Column {
     C.SettingsRow {
       label: root.tr("Delivery mode")
       C.SettingsComboBox {
-        Accessible.name: root.tr("Delivery mode")
+        accessibleName: root.tr("Delivery mode")
         model: [root.tr("Auto-tiles"), root.tr("Question queue (1-click)")]
         currentIndex: root.p("semantic-delivery", 0)
         onSelected: function(index) { root.call("semantic-option-selected", [0, index]) }
       }
     }
     C.StatusLine {
-      tone: "muted"
       text: root.tr("Works with any speech recognition backend. Archive and recording settings are unchanged.")
     }
     C.SettingsRow {
       label: root.tr("Question detector")
       C.SettingsComboBox {
-        Accessible.name: root.tr("Question detector")
+        accessibleName: root.tr("Question detector")
         model: [root.tr("Fast rules"), root.tr("Hybrid with T-Decision")]
         currentIndex: root.p("semantic-detector", 0)
         enabled: root.semanticJobState === 0
@@ -53,7 +52,6 @@ Column {
       }
     }
     C.StatusLine {
-      tone: "muted"
       text: root.tr("Applies to auto-tiles and the question queue from the next session. Frequent answers bypass the detector.")
     }
     C.StatusLine {
@@ -65,13 +63,12 @@ Column {
       visible: root.p("semantic-detector", 0) === 1
       spacing: Style.spacing.lg
       C.StatusLine {
-        tone: "muted"
         text: root.tr("Clear questions go straight through. T-Decision checks uncertain phrases. The model uses about 1 or 2.5 GB of memory during a session.")
       }
       C.SettingsRow {
         label: root.tr("Model tier")
         C.SettingsComboBox {
-          Accessible.name: root.tr("Model tier")
+          accessibleName: root.tr("Model tier")
           model: [root.tr("0.8B Q4_K_M (~0.98 GB)"), root.tr("2B Q6_K (~2.4 GB)")]
           currentIndex: root.p("semantic-tier", 0)
           enabled: root.semanticJobState === 0
@@ -81,7 +78,7 @@ Column {
       C.SettingsRow {
         label: root.tr("Accelerator")
         C.SettingsComboBox {
-          Accessible.name: root.tr("Accelerator")
+          accessibleName: root.tr("Accelerator")
           model: [root.tr("Auto (GPU when cloud AI)"), root.tr("CPU only")]
           currentIndex: root.p("semantic-accelerator", 0)
           onSelected: function(index) { root.call("semantic-option-selected", [3, index]) }
@@ -92,7 +89,7 @@ Column {
           : root.semanticJobState === 2 ? root.tr("Patching metadata...")
           : root.semanticJobState === 3 ? root.tr("Cancelling...")
           : root.semanticJobState === 4 ? root.tr("Deleting model...")
-          : root.semanticModelState === 2 ? root.tr("Model installed; install llama-server in Local AI")
+          : root.semanticModelState === 2 ? root.tr("T-Decision needs llama-server. AI models → Download models includes it with Gemma 4 12B (about 7 GB).")
           : root.semanticModelState === 1 ? root.tr("Installed")
           : root.semanticModelState === 3 ? root.tr("Model needs verification")
           : root.tr("Not installed")

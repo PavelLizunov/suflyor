@@ -3423,3 +3423,9 @@ msgstr "Позиция воспроизведения"
 
 msgid "Tile #{} is busy"
 msgstr "Тайл №{} занят"
+
+msgid "T-Decision needs llama-server. AI models → Download models includes it with Gemma 4 12B (about 7 GB)."
+msgstr "Для T-Decision нужен llama-server. Он входит в комплект Gemma 4 12B (около 7 ГБ) в разделе «Модели ИИ» → «Скачать модели»."
+
+msgid "T-Decision is installed but llama-server is missing. Use Fast rules to detect questions."
+msgstr "T-Decision установлен, но для работы нужен llama-server. Чтобы находить вопросы, выберите «Быстрые правила»."

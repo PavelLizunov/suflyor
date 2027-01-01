@@ -11,7 +11,8 @@ Item {
   property var model: []
   property int currentIndex: -1
   property bool preferAbove: false
-  property string accessibleName: ""
+  readonly property var hostWindow: Window.window
+  property string accessibleName: parent && parent.parent instanceof SettingsRow ? (parent.parent as SettingsRow).label : ""
   signal selected(int index)
 
   readonly property bool layoutManaged: parent instanceof RowLayout || parent instanceof ColumnLayout || parent instanceof GridLayout
@@ -116,7 +117,7 @@ Item {
       onAboutToShow: {
         const top = control.mapToItem(null, 0, 0).y
         const up = Math.max(0, top - gap)
-        const down = Math.max(0, control.Window.height - top - control.height - gap)
+        const down = Math.max(0, (root.hostWindow ? root.hostWindow.height : 0) - top - control.height - gap)
         const wanted = padding * 2 + Math.min(control.count, 9) * Commons.Style.spacing.popupRowHeight
         above = (root.preferAbove && up >= wanted) || (down < wanted && up > down)
         room = above ? up : down

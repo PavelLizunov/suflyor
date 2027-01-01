@@ -106,17 +106,29 @@ Item {
   function dismiss() {
     if (win && service) service.client.call(win.winId, "close-clicked", [])
   }
+  function revealActiveTab() {
+    if (!root.visible || !root.win || navigation.height <= 0) return
+    for (let i = 0; i < tabs.count; ++i) {
+      const row = tabs.itemAt(i)
+      if (row && root.nav[i][1] === root.activeTab) {
+        root.ensureNavVisible(row)
+        return
+      }
+    }
+  }
+  onActiveTabChanged: Qt.callLater(root.revealActiveTab)
+  onVisibleChanged: if (visible) Qt.callLater(root.revealActiveTab)
   function ensureNavVisible(item) {
-    const flick = navigation.contentItem
-    if (!flick || !item) return
+    const flick = navigation.contentItem as Flickable
+    if (!flick || !item || flick.height <= 0) return
     const pos = item.mapToItem(navColumn, 0, 0)
     const pad = Commons.Style.spacing.sm
     const top = pos.y - pad
     const bottom = pos.y + item.height + pad
     if (top < flick.contentY) {
       flick.contentY = Math.max(0, top)
-    } else if (bottom > flick.contentY + navigation.height) {
-      flick.contentY = Math.min(Math.max(0, flick.contentHeight - navigation.height), bottom - navigation.height)
+    } else if (bottom > flick.contentY + flick.height) {
+      flick.contentY = Math.min(Math.max(0, flick.contentHeight - flick.height), bottom - flick.height)
     }
   }
 
@@ -154,7 +166,9 @@ Item {
       }
       Text {
         Layout.fillWidth: true
-        text: "Suflyor · " + root.tr("Settings")
+        Layout.minimumWidth: 0
+        elide: Text.ElideRight
+        text: root.width < Commons.Style.space(620) ? root.tr("Settings") : "Suflyor · " + root.tr("Settings")
         textFormat: Text.PlainText
         font.family: Commons.Style.font.family
         font.pixelSize: Commons.Style.font.heading
@@ -165,14 +179,18 @@ Item {
       C.SettingsButton {
         objectName: "settings-wizard"
         compact: true
+        Layout.minimumWidth: implicitWidth
         text: root.tr("Setup wizard")
         onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "open-wizard-clicked", [])
       }
       C.SettingsButton {
         objectName: "settings-close"
         compact: true
+        Layout.minimumWidth: implicitWidth
         iconName: "x"
-        text: root.tr("Close")
+        text: root.width < Commons.Style.space(520) ? "" : root.tr("Close")
+        Accessible.name: root.tr("Close")
+        tooltipText: text === "" ? root.tr("Close") : ""
         bordered: false
         onClicked: root.dismiss()
       }
@@ -185,6 +203,7 @@ Item {
       ScrollView {
         id: navigation
         objectName: "settings-navigation"
+        onHeightChanged: Qt.callLater(root.revealActiveTab)
         Layout.preferredWidth: Commons.Style.space(202)
         Layout.fillHeight: true
         clip: true
@@ -195,8 +214,11 @@ Item {
           id: navColumn
           width: navigation.availableWidth
           spacing: Commons.Style.spacing.xxs
+          onHeightChanged: Qt.callLater(root.revealActiveTab)
           Repeater {
+            id: tabs
             model: root.nav
+            onCountChanged: Qt.callLater(root.revealActiveTab)
             delegate: Column {
               id: entry
               required property var modelData
@@ -210,11 +232,14 @@ Item {
                 leftPadding: Commons.Style.spacing.lg
                 text: entry.modelData[0] === "AI" ? "AI" : root.tr(entry.modelData[0])
                 textFormat: Text.PlainText
-                color: Commons.Color.muted
+                color: Commons.Util.alpha(Commons.Color.popups.text, 0.85)
+                font.bold: true
+                wrapMode: Text.Wrap
                 font.family: Commons.Style.font.family
                 font.pixelSize: Commons.Style.font.caption
               }
               C.SettingsButton {
+                id: tabButton
                 objectName: "settings-tab-" + entry.modelData[1]
                 width: parent.width
                 height: Math.max(implicitHeight, Commons.Style.space(28))
@@ -223,8 +248,17 @@ Item {
                 leftAlign: true
                 selected: root.activeTab === entry.modelData[1]
                 bordered: false
-                foreground: selected ? Commons.Color.accent : Commons.Color.popups.text
-                onActiveFocusChanged: if (activeFocus) root.ensureNavVisible(this)
+                foreground: Commons.Color.popups.text
+                Rectangle {
+                  visible: tabButton.selected
+                  x: Commons.Style.space(3)
+                  width: Commons.Style.space(3)
+                  radius: width / 2
+                  y: Commons.Style.spacing.xs
+                  height: Math.max(0, tabButton.height - 2 * y)
+                  color: Commons.Color.accent
+                }
+                onActiveFocusChanged: if (activeFocus) root.ensureNavVisible(tabButton)
                 onClicked: root.choose(entry.modelData[1])
                 Accessible.role: Accessible.PageTab
                 Accessible.checkable: true

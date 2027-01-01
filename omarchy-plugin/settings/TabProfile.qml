@@ -47,6 +47,7 @@ Column {
     C.SectionTitle { text: root.tr("Saved profiles") }
     C.SettingsComboBox {
       objectName: "profile-picker-row"
+      accessibleName: root.tr("Saved profiles")
       visible: root.profileNames.length > 0
       model: root.profileNames
       currentIndex: root.profileIndex
@@ -81,7 +82,7 @@ Column {
       C.SettingsComboBox {
         Layout.fillWidth: true
         Layout.minimumWidth: 0
-        Accessible.name: root.tr("New profile template")
+        accessibleName: root.tr("New profile template")
         model: root.p("profile-templates", [])
         currentIndex: root.p("profile-template-index", 0)
         onSelected: function(index) { root.set("profile-template-index", index) }
@@ -98,11 +99,9 @@ Column {
     }
     C.WrapBlock {
       visible: root.p("deleted-profiles", []).length > 0
-      C.SettingsFieldRow {
-        C.SettingsCaption { text: root.tr("Trash") }
+      C.SettingsRow {
+        label: root.tr("Trash")
         C.SettingsComboBox {
-          Layout.fillWidth: true
-          Layout.minimumWidth: 0
           model: root.p("deleted-profiles", [])
           currentIndex: root.p("restore-profile-index", 0)
           onSelected: function(index) {
@@ -110,8 +109,10 @@ Column {
             root.set("profile-trash-confirm", 0)
           }
         }
+      }
+      C.SettingsButtonsRow {
+        visible: root.p("profile-trash-confirm", 0) === 0
         C.SettingsButton {
-          compact: true
           text: root.tr("Restore")
           enabled: root.ready
           onClicked: {
@@ -120,41 +121,37 @@ Column {
           }
         }
         C.SettingsButton {
-          compact: true
           text: root.tr("Delete permanently")
           enabled: root.ready
           onClicked: root.set("profile-trash-confirm", 1)
         }
         C.SettingsButton {
           visible: root.p("deleted-profiles", []).length > 1
-          compact: true
           text: root.tr("Empty trash")
           enabled: root.ready
           onClicked: root.set("profile-trash-confirm", 2)
         }
       }
-      C.SettingsFieldRow {
+      C.WrapBlock {
         visible: root.p("profile-trash-confirm", 0) !== 0
         C.SettingsCaption {
-          Layout.fillWidth: true
-          Layout.minimumWidth: 0
           text: root.tr(root.p("profile-trash-confirm", 0) === 2
             ? "Empty profile trash permanently? This cannot be undone."
             : "Delete this profile from trash permanently? This cannot be undone.")
           color: Color.urgent
         }
-        C.SettingsButton {
-          compact: true
-          text: root.tr("Cancel")
-          onClicked: root.set("profile-trash-confirm", 0)
-        }
-        C.SettingsDangerButton {
-          compact: true
-          text: root.tr("Confirm delete")
-          enabled: root.ready
-          onClicked: {
-            if (root.p("profile-trash-confirm", 0) === 2) root.call("profile-clear-trash")
-            else root.call("profile-purge", [root.p("restore-profile-index", 0)])
+        C.SettingsButtonsRow {
+          C.SettingsButton {
+            text: root.tr("Cancel")
+            onClicked: root.set("profile-trash-confirm", 0)
+          }
+          C.SettingsDangerButton {
+            text: root.tr("Confirm delete")
+            enabled: root.ready
+            onClicked: {
+              if (root.p("profile-trash-confirm", 0) === 2) root.call("profile-clear-trash")
+              else root.call("profile-purge", [root.p("restore-profile-index", 0)])
+            }
           }
         }
       }

@@ -23,7 +23,7 @@ Controls.TextArea {
   font.family: Style.font.family
   font.pixelSize: Style.font.body
   color: Commons.Color.foreground
-  placeholderTextColor: Commons.Color.muted
+  placeholderTextColor: Commons.Util.alpha(Commons.Color.foreground, 0.8)
   selectionColor: Style.selectionFillFor(Commons.Color.foreground, Commons.Color.accent)
   selectedTextColor: Commons.Color.foreground
   padding: Style.space(8)

@@ -80,6 +80,20 @@ distinct finding, independent of the number of repeated frames.
 | D-316 | P2 | Reproduced | In a short tile with a pending excerpt, timer and active narration, the editor collapses to a sliver of text and the countdown falls outside the window. |
 | D-317 | P2 | Reproduced | At the transcript minimum height the speaker name fields are only partly visible even with two short names and spare space for rows. |
 | D-318 | P3 | Source verified | The queue disables sending to an occupied answer tile without explaining why the target is unavailable. |
+| D-319 | P3 | Reproduced | A full Save label repeats in an adjacent tooltip over the edited memory fact in the Omarchy settings. |
+| D-320 | P2 | Reproduced | In floating mode the interface help still says that a sidebar reserves space on the monitor. |
+| D-321 | P2 | Reproduced | In the narrow Omarchy audio card, the count and truncated retention selector do not identify the unit together. |
+| D-322 | P3 | Source verified | The Omarchy dropdown's accessible label can name only the current value while the actual control is nested inside a named container. |
+| D-323 | P2 | Source verified | Several Omarchy field rows shrink a text editor or selector to zero width before allowing a compact action to wrap. |
+| D-324 | P3 | Source verified | Settings placeholders in Omarchy default to a dim or darkened color regardless of the actual background. |
+| D-325 | P2 | Source verified | The Omarchy settings heading gives the translated Close and Setup wizard buttons no minimum space when the window is constrained. |
+| D-326 | P3 | Reproduced | Two Omarchy buttons for Ninitux open the same wizard on the subscription card, with different server-busy checks. |
+| D-327 | P2 | Reproduced | The Components hub refers to Fine tuning to install the local engine. The download is offered on AI models → Download models. |
+| D-328 | P2 | Reproduced | The question detector refers to a nonexistent Local AI tab when the model is installed but its runtime is missing. |
+| D-329 | P2 | Reproduced | Both screenshot provider forms can report Not downloaded while Strata is downloading or activating. Omarchy also offers two unusable actions beside Cancel. |
+| D-330 | P3 | Reproduced | Omarchy hides important detector restart guidance and inactive explanations in low-contrast text. |
+| D-331 | P3 | Source verified | The subscription actions in the Slint cloud form remain clickable while a model is changing or a server request is outstanding. |
+| D-332 | P3 | Source verified | Components points to a nonexistent Choose a model label for local model installation. The actual controls are On this PC and Download models. |
 
 ## Settings and model discovery, 2026-12-31
 

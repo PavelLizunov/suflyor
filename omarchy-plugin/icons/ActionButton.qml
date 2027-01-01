@@ -10,6 +10,7 @@ Ui.Button {
   property string iconName: ""
   property bool compact: false
   property bool wrapLabel: false
+  readonly property bool labelTruncated: label.truncated
   readonly property string projectName: iconName || icon.names[root.iconText] || ""
   readonly property bool hasIcon: projectName !== "" || iconText !== ""
   readonly property real markSize: Commons.Style.space(16)
@@ -24,7 +25,7 @@ Ui.Button {
   // Ui.Button does not expose an image slot. Hide only its presentation row;
   // retain its native border, pointer, keyboard and tooltip implementations.
   Component.onCompleted: {
-    for (var i = 0; i < root.children.length; i++) {
+    for (let i = 0; i < root.children.length; i++) {
       if (root.children[i] instanceof Row && root.children[i] !== content)
         root.children[i].visible = false
     }

@@ -60,6 +60,7 @@ Column {
         text: root.service ? root.service.tr("Optional 907 MB encoder for Qwen3.8-Flash-Next. CUDA uses the GPU when available, otherwise the CPU. No second language model is needed. Downloading keeps your screenshot settings.", []) : ""
       }
       C.StatusLine {
+        visible: root.visionJob === 0
         text: root.service ? root.service.tr(!root.installable
           ? "First install or select a compatible Strata folder in AI models. The image helper must be present."
           : root.visionEnabled && root.provider === 1 && root.aiProvider === 1 && root.strataActive ? "Enabled for screenshots"
@@ -68,7 +69,9 @@ Column {
         tone: "muted"
       }
       C.StatusLine {
-        text: root.win ? root.win.prop("strata-vision-status", "") : ""
+        readonly property string detail: root.win ? root.win.prop("strata-vision-status", "") : ""
+        text: detail || (root.visionJob !== 0 && root.service
+          ? root.service.tr(root.visionJob === 1 ? "Downloading and verifying…" : "Preparing…", []) : "")
       }
       C.SuflyorDownloadProgress {
         visible: root.visionJob === 1
@@ -76,6 +79,7 @@ Column {
       }
       C.SettingsButtonsRow {
         C.SettingsButton {
+          visible: root.visionJob === 0 && !root.downloaded
           text: root.service ? root.service.tr("Download / Resume", []) : ""
           enabled: root.installable && !root.downloaded && root.visionJob === 0 && !root.strataBusy && !root.builtinBusy
           onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "strata-vision-download", [])
@@ -86,6 +90,7 @@ Column {
           onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "cancel-local-ai-clicked", [])
         }
         C.SettingsButton {
+          visible: root.visionJob === 0 && root.downloaded && (!root.visionEnabled || root.provider !== 1)
           text: root.service ? root.service.tr("Enable for screenshots", []) : ""
           enabled: root.installable && root.downloaded && (!root.visionEnabled || root.provider !== 1)
             && root.strataActive && root.aiProvider === 1 && root.visionJob === 0 && !root.strataBusy && !root.builtinBusy

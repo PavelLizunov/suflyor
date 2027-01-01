@@ -1154,20 +1154,26 @@ pub(crate) fn component_row_copy(
             if ru {
                 (
                     "Движок (llama.cpp)",
-                    "Настройки → Модели ИИ → Тонкая настройка",
+                    "Модели ИИ → Скачать модели → Gemma 4 12B. Движок входит в комплект (около 7 ГБ).",
                 )
             } else {
-                ("Engine (llama.cpp)", "Settings → AI models → Fine tuning")
+                (
+                    "Engine (llama.cpp)",
+                    "AI models → Download models → Gemma 4 12B includes the engine (about 7 GB).",
+                )
             }
         }
         ComponentKind::LocalModel => {
             if ru {
                 (
                     "Локальная модель AI",
-                    "Настройки → Модели ИИ → Выберите модель",
+                    "Модели ИИ → На этом ПК или Скачать модели",
                 )
             } else {
-                ("Local AI model", "Settings → AI models → Choose a model")
+                (
+                    "Local AI model",
+                    "AI models → On this PC or Download models",
+                )
             }
         }
         ComponentKind::Stt => {
@@ -2502,14 +2508,20 @@ mod tests {
             assert_ne!(name_ru, name_en, "kind {kind:?} name must be localized");
             assert_ne!(hint_ru, hint_en, "kind {kind:?} hint must be localized");
         }
+        assert!(component_row_copy(ComponentKind::Engine, false)
+            .1
+            .contains("Download models"));
+        assert!(component_row_copy(ComponentKind::Engine, true)
+            .1
+            .contains("Скачать модели"));
         // Spot-check the wording the tester sees.
         assert_eq!(
             component_row_copy(ComponentKind::LocalModel, true).1,
-            "Настройки → Модели ИИ → Выберите модель"
+            "Модели ИИ → На этом ПК или Скачать модели"
         );
         assert_eq!(
             component_row_copy(ComponentKind::LocalModel, false).1,
-            "Settings → AI models → Choose a model"
+            "AI models → On this PC or Download models"
         );
         assert_eq!(
             component_row_copy(ComponentKind::Engine, false).0,

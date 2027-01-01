@@ -33,6 +33,8 @@ Column {
   readonly property int page: p("model-source-page", 0)
   readonly property bool advanced: p("model-advanced-open", false)
   readonly property int cloudService: p("cloud-service-index", 0)
+  readonly property bool subscriptionCard: !advanced && page === 2 && cloudService >= 4
+  readonly property bool canOpenSubscription: idle && !p("server-busy", false)
   readonly property bool searching: p("found-models-searching", false)
   readonly property int unavailableCount: p("unavailable-model-count", 0)
   readonly property bool confirmCleanup: p("basalt-quarantine-pending", false)
@@ -163,7 +165,7 @@ Column {
         C.SettingsCaption {
           visible: root.canCheck
           text: root.tr(root.nowState === 1 ? "Working" : root.nowState === 2 ? "Starting/Loading" : root.nowState === 3 ? "Not answering" : root.nowState === 4 ? "Not set up" : root.nowState === 5 ? "Configured" : root.nowState === 6 ? "Busy" : "Checking…")
-          color: root.nowState === 1 ? Commons.Color.accent : root.nowState === 3 || root.nowState === 6 ? Commons.Color.urgent : Commons.Color.muted
+          color: root.nowState === 1 ? Commons.Color.accent : root.nowState === 3 || root.nowState === 6 ? Commons.Color.urgent : Commons.Color.foreground
         }
       }
       C.SettingsButton {
@@ -193,8 +195,9 @@ Column {
     }
     C.SettingsButtonsRow {
       C.SettingsButton {
+        visible: !root.subscriptionCard
         text: root.tr(root.provider === 5 ? "Manage Ninitux AI" : "Connect Ninitux AI")
-        enabled: root.idle && !root.p("server-busy", false)
+        enabled: root.canOpenSubscription
         onClicked: root.openP100()
       }
       C.SettingsButton {
@@ -210,6 +213,7 @@ Column {
 
   C.SettingsButtonsRow {
     width: Math.max(0, root.width - root.padding * 2)
+    columns: width < Style.space(280) ? 1 : 2
     C.SettingsButton { text: root.tr("On this PC"); selected: !root.advanced && root.page === 0; onClicked: root.browse(0) }
     C.SettingsButton { text: root.tr("Servers"); selected: !root.advanced && (root.page === 4 || root.page === 1); onClicked: root.browse(4) }
     C.SettingsButton { text: root.tr("Download models"); selected: !root.advanced && root.page === 3; onClicked: root.browse(3) }
@@ -379,8 +383,8 @@ Column {
       text: root.tr(root.cloudService === 4 ? "View subscription models or change your link. Saved links are checked automatically." : "The setup wizard connects text answers through your Ninitux subscription. Set up screenshots separately.")
     }
     C.SettingsButton {
-      visible: root.cloudService >= 4
-      enabled: root.idle
+      visible: root.subscriptionCard
+      enabled: root.canOpenSubscription
       text: root.tr("Manage Ninitux AI")
       onClicked: root.openP100()
     }

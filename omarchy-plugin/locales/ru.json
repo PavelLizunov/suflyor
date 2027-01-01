@@ -879,6 +879,8 @@
  "System default": "Системное по умолчанию",
  "System mix": "Системный микс",
  "T-Decision active": "Работает T-Decision",
+ "T-Decision is installed but llama-server is missing. Use Fast rules to detect questions.": "T-Decision установлен, но для работы нужен llama-server. Чтобы находить вопросы, выберите «Быстрые правила».",
+ "T-Decision needs llama-server. AI models → Download models includes it with Gemma 4 12B (about 7 GB).": "Для T-Decision нужен llama-server. Он входит в комплект Gemma 4 12B (около 7 ГБ) в разделе «Модели ИИ» → «Скачать модели».",
  "TTS": "TTS",
  "Taking a break? {} pauses and resumes the same session. Pause the video separately.": "Для перерыва нажмите {}. Повторное нажатие продолжит ту же сессию. Видео поставьте на паузу отдельно.",
  "Tap again — clear approved memory": "Ещё раз — очистить одобренную память",

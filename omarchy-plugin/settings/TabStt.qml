@@ -91,7 +91,7 @@ Column {
       C.SettingsComboBox {
         visible: root.provider === 1
         enabled: !root.installing
-        Accessible.name: root.service ? root.service.tr("GigaAM model", []) : ""
+        accessibleName: root.service ? root.service.tr("GigaAM model", []) : ""
         model: root.service ? [
           root.service.tr("GigaAM v3 INT8 (214 MiB)", []),
           root.service.tr("GigaAM v4 INT8 (231 MiB)", []),
