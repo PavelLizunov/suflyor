@@ -4,6 +4,7 @@ import { Button, LineEdit, ComboBox, Slider, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Platform } from "platform.slint";
 import { Metrics } from "metrics.slint";
+import { ActionKeys } from "controls.slint";
 
 export component IconSlot inherits Rectangle {
     in property <image> icon;
@@ -435,6 +436,12 @@ export component NavItem inherits Rectangle {
     in property <int> tab-index;
     in property <bool> active: false;
     callback chosen(int);
+    callback reveal(length, length);
+    forward-focus: nav-keys;
+    private property <bool> focused: nav-keys.has-focus;
+    changed focused => {
+        if root.focused { root.reveal(root.y, root.height); }
+    }
     accessible-role: button;
     accessible-label: root.label;
     accessible-checkable: true;
@@ -442,6 +449,8 @@ export component NavItem inherits Rectangle {
     accessible-action-default => { root.chosen(root.tab-index); }
     height: 26px;
     border-radius: 4px;
+    border-width: root.active && ta.has-hover ? 1px : 0px;
+    border-color: Theme.accent;
     background: root.active
         ? Theme.accent-subtle
         : (ta.has-hover ? Theme.bg-elevated : transparent);
@@ -475,6 +484,10 @@ export component NavItem inherits Rectangle {
     }
     ta := TouchArea {
         mouse-cursor: pointer;
-        clicked => { root.chosen(root.tab-index); }
+        clicked => { nav-keys.focus(); root.chosen(root.tab-index); }
+    }
+    nav-keys := ActionKeys {
+        radius: 4px;
+        activate => { root.chosen(root.tab-index); }
     }
 }

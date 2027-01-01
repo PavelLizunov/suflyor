@@ -113,7 +113,8 @@ component Chip inherits BarCell {
         : (ta.pressed
             ? accent.with-alpha(0.34)
             : (ta.has-hover ? Theme.border-strong.with-alpha(0.22) : transparent));
-    border-color: active ? accent : (ta.has-hover ? accent.with-alpha(0.6) : Theme.border-strong);
+    border-color: active ? (ta.has-hover ? Theme.text-primary : accent)
+        : (ta.has-hover ? accent.with-alpha(0.6) : Theme.border-strong);
     border-width: Metrics.border-thin;
     border-radius: Metrics.radius-control;
     height: Metrics.target-min;
@@ -312,7 +313,8 @@ component LockChip inherits BarCell {
         : (ta.pressed
             ? accent.with-alpha(0.34)
             : (ta.has-hover ? Theme.border-strong.with-alpha(0.22) : transparent));
-    border-color: locked ? accent : (ta.has-hover ? accent.with-alpha(0.6) : Theme.border-strong);
+    border-color: locked ? (ta.has-hover ? Theme.text-primary : accent)
+        : (ta.has-hover ? accent.with-alpha(0.6) : Theme.border-strong);
     border-width: Metrics.border-thin;
     border-radius: Metrics.radius-control;
     height: Metrics.target-min;
@@ -384,8 +386,10 @@ component LiveChip inherits BarCell {
     accessible-checkable: true;
     accessible-checked: active;
 
-    background: active ? accent.with-alpha(0.18) : transparent;
-    border-color: active ? accent : Theme.border-strong;
+    background: active ? accent.with-alpha(0.18)
+        : live-touch.has-hover ? Theme.border-strong.with-alpha(0.22) : transparent;
+    border-color: live-touch.pressed ? Theme.accent-hover
+        : live-touch.has-hover ? Theme.text-primary : active ? accent : Theme.border-strong;
     border-width: 1px;
     border-radius: Metrics.radius-control;
     height: Metrics.target-min;
@@ -413,7 +417,11 @@ component LiveChip inherits BarCell {
             vertical-alignment: center;
         }
     }
-    TouchArea { enabled: root.fits; clicked => { root.clicked(); } }
+    live-touch := TouchArea {
+        enabled: root.fits;
+        mouse-cursor: OverlayCursorPolicy.force-arrow ? default : pointer;
+        clicked => { root.clicked(); }
+    }
 }
 
 // Phase E6 v42 — push-to-record button. HOLD to record: pointer-down
@@ -453,8 +461,10 @@ component RecordBtn inherits BarCell {
     accessible-enabled: root.fits;
     accessible-label: label;
 
-    background: recording ? Theme.danger.with-alpha(0.2) : transparent;
-    border-color: recording ? Theme.danger : Theme.border-strong;
+    background: recording ? Theme.danger.with-alpha(0.2)
+        : record-touch.has-hover ? Theme.border-strong.with-alpha(0.22) : transparent;
+    border-color: record-touch.has-hover ? Theme.text-primary
+        : recording ? Theme.danger : Theme.border-strong;
     border-width: Metrics.border-thin;
     border-radius: Metrics.radius-control;
     height: Metrics.target-min;
@@ -503,7 +513,7 @@ component RecordBtn inherits BarCell {
             slot-width: 12px;
         }
     }
-    TouchArea {
+    record-touch := TouchArea {
         // A reflow while recording must not lose the matching pointer-up.
         enabled: root.fits || self.pressed;
         mouse-cursor: OverlayCursorPolicy.force-arrow ? default : pointer;

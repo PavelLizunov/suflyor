@@ -46,7 +46,7 @@ distinct finding, independent of the number of repeated frames.
 | D-282 | P2 | Reproduced | The Slint review row cuts off Reject and Delete at wider font metrics. The screenshot enable action also overflows a card. |
 | D-283 | P2 | Reproduced | A short Omarchy reply tile hides the follow-up field when the memory prompt is visible. |
 | D-284 | P2 | Reproduced | The Omarchy profile trash row clips its last action at constrained widths. |
-| D-285 | | Hypothesis | Some Slint targets have no measurable hover change. Check disabled and nested targets separately. |
+| D-285 | P3 | Reproduced | In 790 desktop pointer trials, microphone, system audio, question, capture and the selected profile tab stay pixel-identical under the pointer in both languages and all ten conditions on Windows and macOS (100 occurrences). |
 | D-286 | P2 | Reproduced | With the OCR executable present but no Russian language data, both Omarchy OCR commands fail on the Russian test image. |
 | D-287 | **P1** | Reproduced | Clicking the selected Description segment changes the screenshot request to Translation. The two labels share a single toggle. |
 | D-288 | P2 | Source verified | The OCR picker offers description and translation even though its host ignores both choices. Practice can revert to a misleading Description label after toggling. |
@@ -197,6 +197,8 @@ distinct finding, independent of the number of repeated frames.
 | D-433 | P2 | Reproduced on intermediate build | The answer switches back to the expanded layout at 420 units with no allowance for simultaneous panels. The last 17 units of the input are lost at height 460 with playback, a definition, memory editor and an audio warning. |
 | D-434 | P2 | Source verified | Omarchy restarts the close timer on selection changes but allows the answer to disappear while the selected text is still in use. |
 | D-435 | P3 | Source verified | The shell applies a second darkening step to section headers, including the Terms label with an already attenuated color. The active theme can lose contrast against dark popups. |
+| D-436 | P2 | Reproduced on intermediate build | A short answer with a selection, an audio notice and playback leaves only 11 units for reading. At the smallest size, opening a definition can displace the remaining text. |
+| D-437 | P2 | Source verified | The seventeen advanced settings tabs expose pointer and accessibility actions but no keyboard traversal. In a short window keyboard users cannot bring the last tab into view. |
 
 ## Settings and model discovery, 2026-12-31
 

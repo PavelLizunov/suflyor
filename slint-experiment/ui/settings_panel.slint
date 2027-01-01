@@ -1087,9 +1087,17 @@ export component SettingsWindow inherits Window {
                 if root.active-tab == 18: Rectangle { vertical-stretch: 1; }
                 // The scrollbar expands on hover. Its entire pointer target
                 // stays outside both the highlight and the navigation button.
-                if root.active-tab != 18: ScrollView {
+                if root.active-tab != 18: Rectangle {
                     vertical-stretch: 1;
+                    navigation := ScrollView {
                     content-width: self.visible-width;
+                    function reveal(start: length, extent: length) {
+                        if start + navigation.content-y < 0px {
+                            navigation.content-y = -start;
+                        } else if start + extent + navigation.content-y > navigation.visible-height {
+                            navigation.content-y = navigation.visible-height - start - extent;
+                        }
+                    }
                     VerticalLayout {
                         padding-right: Metrics.scroll-gutter;
                         spacing: 2px;
@@ -1097,11 +1105,13 @@ export component SettingsWindow inherits Window {
                 NavItem {
                     label: @tr("Profile + context"); icon: @image-url("../assets/icons/user.svg"); tab-index: 10;
                     active: root.active-tab == 10;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
                     label: @tr("Coaching"); icon: @image-url("../assets/icons/coach.svg"); tab-index: 1;
                     active: root.active-tab == 1;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
 
@@ -1109,41 +1119,49 @@ export component SettingsWindow inherits Window {
                 NavItem {
                     label: @tr("Components"); icon: @image-url("../assets/icons/update.svg"); tab-index: 15;
                     active: root.active-tab == 15;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
                     label: @tr("AI models"); icon: @image-url("../assets/icons/ai.svg"); tab-index: 11;
                     active: root.active-tab == 11;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
                     label: @tr("Screenshots"); icon: @image-url("../assets/icons/camera.svg"); tab-index: 17;
                     active: root.active-tab == 17;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
                     label: @tr("STT"); icon: @image-url("../assets/icons/stt.svg"); tab-index: 12;
                     active: root.active-tab == 12;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
                     label: @tr("TTS"); icon: @image-url("../assets/icons/voice.svg"); tab-index: 5;
                     active: root.active-tab == 5;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
                     label: @tr("Auto-tiles"); icon: @image-url("../assets/icons/tiles.svg"); tab-index: 7;
                     active: root.active-tab == 7;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
                     label: @tr("Knowledge base"); icon: @image-url("../assets/icons/knowledge.svg"); tab-index: 9;
                     active: root.active-tab == 9;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
                     label: @tr("Hermes"); icon: @image-url("../assets/icons/ai.svg"); tab-index: 16;
                     active: root.active-tab == 16;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
 
@@ -1151,38 +1169,46 @@ export component SettingsWindow inherits Window {
                 NavItem {
                     label: @tr("Audio"); icon: @image-url("../assets/icons/audio.svg"); tab-index: 6;
                     active: root.active-tab == 6;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
                     label: @tr("Interface"); icon: @image-url("../assets/icons/monitor.svg"); tab-index: 3;
                     active: root.active-tab == 3;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
                     label: @tr("Hotkeys"); icon: @image-url("../assets/icons/kb.svg"); tab-index: 2;
                     active: root.active-tab == 2;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
                     label: @tr("Stealth"); icon: @image-url("../assets/icons/stealth.svg"); tab-index: 0;
                     active: root.active-tab == 0;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
                     label: @tr("Updates"); icon: @image-url("../assets/icons/update.svg"); tab-index: 4;
                     active: root.active-tab == 4;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
                     label: @tr("Diagnostics"); icon: @image-url("../assets/icons/diag.svg"); tab-index: 13;
                     active: root.active-tab == 13;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
                     label: @tr("Memory"); icon: @image-url("../assets/icons/bubble.svg"); tab-index: 14;
                     active: root.active-tab == 14;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
+                    }
                     }
                 }
             }

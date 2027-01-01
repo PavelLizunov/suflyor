@@ -123,6 +123,56 @@ fn check_settings_rows(ru: bool) {
     }
 }
 
+fn check_tab_navigation(ru: bool) {
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
+
+    let win = ui::SettingsWindow::new().expect("create Settings");
+    let window = win.window();
+    let settle = || {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+        slint::platform::update_timers_and_animations();
+    };
+    let press = |key: Key| {
+        let text: SharedString = key.into();
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+        settle();
+    };
+    let visible = |name| {
+        let item = ElementHandle::find_by_accessible_label(&win, name)
+            .next()
+            .unwrap_or_else(|| panic!("missing visible settings tab: {name}"));
+        let pos = item.absolute_position();
+        assert!(
+            pos.y >= 0. && pos.y + item.size().height <= 320.,
+            "{name} at {pos:?}"
+        );
+        LogicalPosition::new(pos.x + 40., pos.y + 13.)
+    };
+    win.set_active_tab(10);
+    win.show().expect("show Settings");
+    window.set_size(LogicalSize::new(480., 320.));
+    settle();
+    let profile = if ru {
+        "Профиль + контекст"
+    } else {
+        "Profile + context"
+    };
+    let position = visible(profile);
+    let button = PointerEventButton::Left;
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    settle();
+    for _ in 0..16 {
+        press(Key::Tab);
+    }
+    visible(if ru { "Память" } else { "Memory" });
+    assert_eq!(win.get_active_tab(), 10);
+    press(Key::Return);
+    assert_eq!(win.get_active_tab(), 14);
+    win.hide().expect("hide Settings");
+}
+
 #[test]
 fn model_sources_keep_a_single_form_and_wrap_errors_in_both_languages() {
     i_slint_backend_testing::init_no_event_loop();
@@ -131,6 +181,7 @@ fn model_sources_keep_a_single_form_and_wrap_errors_in_both_languages() {
             slint::select_bundled_translation("ru").expect("Russian UI");
         }
         check_settings_rows(ru);
+        check_tab_navigation(ru);
         let tr = |en, russian| if ru { russian } else { en };
         let now = tr("Now answering", "Сейчас отвечает");
         let source = tr("Choose a model source", "Выберите источник модели");
