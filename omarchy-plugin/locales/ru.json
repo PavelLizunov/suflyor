@@ -669,6 +669,7 @@
  "Recognition language applies to Whisper and Groq. GigaAM uses the languages supported by the model.": "Выбор языка применяется к Whisper и Groq. GigaAM распознаёт языки, поддерживаемые моделью.",
  "Recognize screen text and read it aloud": "Распознать текст на экране и прочитать вслух",
  "Reconnect the selected output or choose System mix. Capture will not switch automatically.": "Подключите выбранный выход или выберите «Системный микс». Автоматического переключения не будет.",
+ "Record a follow-up": "Записать уточнение",
  "Record call audio (mic + system)": "Записывать звук звонка (микрофон + система)",
  "Record gestures": "Жесты записи",
  "Record test": "Записать тест",

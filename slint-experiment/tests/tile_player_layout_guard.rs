@@ -17,10 +17,13 @@ fn active_player_keeps_status_transport_and_secondary_controls_separate() {
         .expect("section after active player");
     let player = &tile[start..end];
 
-    assert!(player.contains("height: 60px;"));
-    assert!(player.contains("padding-top: Metrics.space-sm;"));
-    assert!(player.contains("padding-bottom: Metrics.space-sm;"));
-    let status = player.find("Preparing voice...").expect("status row");
+    assert!(player.contains("height: root.tight ? 34px : 60px;"));
+    assert!(player.contains("padding-top: root.tight ? 2px : Metrics.space-sm;"));
+    assert!(player.contains("padding-bottom: root.tight ? 2px : Metrics.space-sm;"));
+    assert!(tile.contains("root.speak-loading ? @tr(\"Preparing voice...\")"));
+    assert!(tile.contains("root.speak-paused ? @tr(\"Paused\")"));
+    assert_eq!(tile.matches("@tr(\"Stop reading aloud\")").count(), 1);
+    let status = player.find("text: root.read-status;").expect("status row");
     let transport = player
         .find("transport := HorizontalLayout")
         .expect("transport");

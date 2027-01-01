@@ -32,10 +32,18 @@ component StarMark inherits Rectangle {
     // (fires only on down+up BOTH in-area; a drag-release-outside or a cancel does NOT toggle).
     callback clicked(bool /* shift */);
     // 24 px wide target; one text line high so list rows keep their pitch.
-    width: Metrics.space-xl;
-    height: 18px;
+    width: Metrics.target-min;
+    height: Metrics.target-min;
     horizontal-stretch: 0;
+    accessible-role: checkbox;
+    accessible-label: @tr("To memory");
+    accessible-checkable: true;
+    accessible-checked: root.marked;
+    accessible-action-default => { root.clicked(false); }
+    border-radius: 4px;
+    background: ta.has-hover ? Theme.border-strong : transparent;
     ta := TouchArea {
+        mouse-cursor: pointer;
         property <bool> shift-latched;
         pointer-event(e) => {
             if (e.kind == PointerEventKind.down) {
@@ -46,10 +54,9 @@ component StarMark inherits Rectangle {
     }
     Image {
         source: @image-url("../assets/icons/star.svg");
-        colorize: root.marked ? Theme.accent : Theme.text-muted;
-        opacity: root.marked ? 1.0 : (ta.has-hover ? 1.0 : 0.55);
-        width: 13px;
-        height: 13px;
+        colorize: root.marked ? Theme.accent : ta.has-hover ? Theme.accent-hover : Theme.text-secondary;
+        width: 16px;
+        height: 16px;
         image-fit: contain;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
@@ -139,7 +146,7 @@ component PartSpeaker inherits Rectangle {
         y: (parent.height - self.height) / 2;
         image-fit: contain;
         source: @image-url("../assets/icons/voice.svg");
-        colorize: hit.has-hover ? Theme.accent : Theme.text-muted;
+        colorize: hit.has-hover ? Theme.accent : Theme.text-secondary;
     }
     hit := TouchArea {
         mouse-cursor: pointer;
@@ -167,6 +174,7 @@ component TilePlayerButton inherits Rectangle {
     border-color: root.primary ? Theme.accent : Theme.border-strong;
     accessible-role: button;
     accessible-label: root.a11y;
+    accessible-action-default => { root.clicked(); }
     player-touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
@@ -199,7 +207,32 @@ export struct TermRow {
     items: [string],
 }
 
-// A term the listener can open: an outlined pill, filled while it is open.
+// The question scrolls with the answer when the tile is short.
+component TileQuestion inherits Rectangle {
+    in property <string> question;
+    in property <bool> in-body;
+    height: question-layout.preferred-height;
+    vertical-stretch: 0;
+    background: Theme.tint(Theme.cat-sky);
+    border-radius: Metrics.radius-field;
+    question-layout := VerticalLayout {
+        padding-left: Metrics.space-sm;
+        padding-right: Metrics.space-sm;
+        padding-top: Metrics.space-xs;
+        padding-bottom: Metrics.space-xs;
+        Text {
+            text: root.question;
+            font-size: Metrics.font-body;
+            font-weight: 600;
+            color: Theme.text-primary;
+            wrap: word-wrap;
+            overflow: elide;
+            max-height: root.in-body ? 100000px : 5 * 16px;
+        }
+    }
+}
+
+// A term the listener can open. It stays filled while its definition is open.
 component TermChip inherits Rectangle {
     in property <string> text;
     in property <bool> current: false;
@@ -207,8 +240,12 @@ component TermChip inherits Rectangle {
 
     accessible-role: button;
     accessible-label: root.text;
-    height: Metrics.control-sm;
-    width: chip-label.preferred-width + 2 * Metrics.space-sm;
+    accessible-checkable: true;
+    accessible-checked: root.current;
+    accessible-action-default => { root.clicked(); }
+    height: max(Metrics.target-min, chip-label.preferred-height + 2 * Metrics.space-xs);
+    min-width: Metrics.target-min;
+    preferred-width: chip-label.preferred-width + 2 * Metrics.space-sm;
     horizontal-stretch: 0;
     border-radius: Metrics.radius-pill;
     border-width: Metrics.border-thin;
@@ -216,7 +253,10 @@ component TermChip inherits Rectangle {
     background: root.current ? Theme.tint(Theme.cat-violet) : chip-touch.has-hover ? Theme.bg-elevated : transparent;
 
     chip-label := Text {
+        x: Metrics.space-xs;
+        width: max(0px, parent.width - 2 * Metrics.space-xs);
         text: root.text;
+        wrap: word-wrap;
         font-size: Metrics.font-label;
         color: root.current ? Theme.on-tint(Theme.cat-violet) : Theme.text-secondary;
         horizontal-alignment: center;
@@ -233,6 +273,7 @@ component TermRows inherits VerticalLayout {
     in property <string> current;
     callback picked(string);
 
+    alignment: start;
     spacing: Metrics.space-xs;
     for row in root.rows: HorizontalLayout {
         alignment: start;
@@ -277,6 +318,13 @@ export component TileWindow inherits Window {
     // A failed request also has text. Only a completed definition is speakable.
     in-out property <bool> term-ready: false;
     private property <bool> short-tile: root.height <= 240px;
+    private property <bool> editing: root.marked-count > 0 || root.capture-pending;
+    private property <bool> tight: root.height < 314px || (root.height < 420px && (root.editing || root.speak-active));
+    private property <bool> reading-definition: root.tight && root.definition-open && !root.editing;
+    private property <bool> scroll-question: root.tight && !root.select-mode;
+    private property <bool> short-editor: root.short-tile && root.editing && root.speak-active;
+    private property <string> read-status: root.speak-loading ? @tr("Preparing voice...")
+        : root.speak-paused ? @tr("Paused") : @tr("Reading aloud");
     private property <bool> definition-open: root.term-path.length > 0 && !root.select-mode;
     // A term clicked under the answer (false) or inside the open definition (true).
     callback term-opened(string, bool);
@@ -540,8 +588,8 @@ export component TileWindow inherits Window {
         opacity: root.body-opacity;
 
         VerticalLayout {
-            padding: Metrics.space-md;
-            spacing: Metrics.space-sm;
+            padding: root.tight ? Metrics.space-sm : Metrics.space-md;
+            spacing: root.tight ? Metrics.space-xs : Metrics.space-sm;
 
             // ===== Chrome row =====
             // Phase E6 v8 — RESTRUCTURED to fix the "pin/X buttons
@@ -554,7 +602,7 @@ export component TileWindow inherits Window {
             // region; buttons live OUTSIDE that Rectangle so their
             // internal TouchArea is the only one in the click path.
             HorizontalLayout {
-                spacing: Metrics.space-sm;
+                spacing: root.width < 460px ? Metrics.space-xs : Metrics.space-sm;
                 height: 30px;
                 // Title + drag-handle area — stretches to fill
                 // remaining width on the LEFT of the source-label +
@@ -562,6 +610,7 @@ export component TileWindow inherits Window {
                 // so its pointer-event capture doesn't shadow the
                 // sibling Button widgets.
                 Rectangle {
+                    min-width: 46px;
                     horizontal-stretch: 1;
                     drag-area := TouchArea {
                         mouse-cursor: grab;
@@ -592,13 +641,14 @@ export component TileWindow inherits Window {
                 }
                 // The layout centres the 20px pill on the 30px row; a fixed-height
                 // child placed directly in the row sits at its top.
-                if root.source-label != "" : VerticalLayout {
+                // Keep the tile number and capture warning legible before showing a model chip.
+                if root.source-label != "" && (root.stealth-state == 0 || root.width >= 460px) : VerticalLayout {
                     alignment: center;
                     horizontal-stretch: 0;
                     // Cap + elide: a long source-label (e.g. a full local-model .gguf path)
                     // must NOT push the fixed-width header buttons — including Close — off the
                     // right edge. Bounded here so the window controls always stay visible.
-                    max-width: 150px;
+                    max-width: min(150px, max(48px, root.width - (root.stealth-state == 0 ? 300px : 408px)));
                     Rectangle {
                         background: transparent;
                         border-color: Theme.border-strong;
@@ -662,6 +712,7 @@ export component TileWindow inherits Window {
                     border-color: Theme.border-strong;
                     accessible-role: button;
                     accessible-label: root.copied ? @tr("copied") : @tr("Copy");
+                    accessible-action-default => { root.copy-clicked(); }
                     copy-touch := TouchArea {
                         clicked => { root.copy-clicked(); }
                     }
@@ -692,6 +743,7 @@ export component TileWindow inherits Window {
                     // just the ⋯ glyph.
                     accessible-role: button;
                     accessible-label: @tr("More actions");
+                    accessible-action-default => { overflow-popup.show(); }
                     more-touch := TouchArea {
                         clicked => { overflow-popup.show(); }
                     }
@@ -767,6 +819,7 @@ export component TileWindow inherits Window {
                     border-color: Theme.border-strong;
                     accessible-role: button;
                     accessible-label: @tr("Retry");
+                    accessible-action-default => { root.retry-clicked(); }
                     retry-touch := TouchArea {
                         clicked => { root.retry-clicked(); }
                     }
@@ -781,7 +834,7 @@ export component TileWindow inherits Window {
                     }
                 }
                 // Read-aloud — 🔊 speak the tile text aloud; ⏯ pause/resume.
-                if root.can-speak: Rectangle {
+                if root.can-speak || root.speak-active: Rectangle {
                     width: 30px;
                     height: 30px;
                     background: speak-touch.has-hover ? Theme.border-strong : Theme.border;
@@ -791,7 +844,9 @@ export component TileWindow inherits Window {
                     accessible-role: button;
                     accessible-label: root.speak-active ? @tr("Stop reading aloud")
                         : root.definition-open ? @tr("Read the definition aloud") : @tr("Read aloud");
-                    opacity: speak-touch.enabled ? 1 : 0.45;
+                    accessible-enabled: speak-touch.enabled;
+                    accessible-action-default => { if (speak-touch.enabled) { root.speak-clicked(); } }
+                    opacity: speak-touch.enabled ? 1 : Metrics.disabled-opacity;
                     speak-touch := TouchArea {
                         enabled: root.speak-active || (root.definition-open ? root.term-ready : !root.followup-busy);
                         clicked => { root.speak-clicked(); }
@@ -817,6 +872,7 @@ export component TileWindow inherits Window {
                     border-color: Theme.border-strong;
                     accessible-role: button;
                     accessible-label: root.tile-maximized ? @tr("Restore tile size") : @tr("Maximize tile");
+                    accessible-action-default => { root.maximize-clicked(); }
                     max-touch := TouchArea {
                         clicked => { root.maximize-clicked(); }
                     }
@@ -851,32 +907,8 @@ export component TileWindow inherits Window {
                 wrap: word-wrap;
             }
 
-            // ===== Question =====
-            // The whole question, wrapped: the header has room for a few words
-            // only, and the listener has to see what the answer replies to.
-            // A Rectangle does not size to its children: the height comes from
-            // the layout inside, as for the user bubble below.
-            if root.question-text != "" : Rectangle {
-                height: question-layout.preferred-height;
-                vertical-stretch: 0;
-                background: Theme.tint(Theme.cat-sky);
-                border-radius: Metrics.radius-field;
-                question-layout := VerticalLayout {
-                    padding-left: Metrics.space-sm;
-                    padding-right: Metrics.space-sm;
-                    padding-top: Metrics.space-xs;
-                    padding-bottom: Metrics.space-xs;
-                    Text {
-                        text: root.question-text;
-                        font-size: Metrics.font-body;
-                        font-weight: 600;
-                        color: Theme.text-primary;
-                        wrap: word-wrap;
-                        overflow: elide;
-                        // Keep at least two answer lines visible in minimum-height tiles (360×200).
-                        max-height: root.short-tile ? 2 * 16px : 5 * 16px;
-                    }
-                }
+            if root.question-text != "" && !root.scroll-question && !root.short-tile : TileQuestion {
+                question: root.question-text;
             }
 
             // ===== Trigger badge =====
@@ -885,7 +917,7 @@ export component TileWindow inherits Window {
             // Question "...", every-line). Hidden when trigger-label
             // is empty (manual F9 ask or F6 spawn) or just repeats the title.
             // In a short tile this row would displace the first answer line.
-            if !root.short-tile && !root.definition-open && root.trigger-label != ""
+            if !root.tight && !root.definition-open && root.trigger-label != ""
                 && root.trigger-label.to-lowercase() != root.tile-title.to-lowercase() : Rectangle {
                 height: 22px;
                 horizontal-stretch: 1;
@@ -920,25 +952,32 @@ export component TileWindow inherits Window {
             // unconstrained → long Russian paragraphs overflowed the
             // dark fill area (user complaint "текст выходит за края").
             body-scroll := ScrollView {
-                visible: !root.select-mode;
-                vertical-stretch: root.select-mode ? 0 : 1;
-                max-height: root.select-mode ? 0px : 100000px;
+                visible: !root.select-mode && !root.reading-definition;
+                vertical-stretch: self.visible ? 1 : 0;
+                max-height: self.visible ? 100000px : 0px;
                 horizontal-stretch: 1;
-                content-width: self.width;
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, body-layout.height);
                 min-height: 0px; // RS2: scroll inside the fixed tile, never grow the window (see below)
                 changed content-y => {
                     if (!root.applying-followup && !root.reading-selection() && root.body-near-bottom()) {
                         root.has-unread-followup = false;
                     }
                 }
-                VerticalLayout {
+                body-layout := VerticalLayout {
+                    y: 0px;
+                    width: body-scroll.visible-width;
+                    height: self.preferred-height;
+                    alignment: start;
                     spacing: Metrics.space-xs;
-                    // Keep the final answer block scrollable above the fixed player.
-                    padding-bottom: root.speak-active ? 44px : 0px;
                     // A2 fix (retest r2): right inset so the per-block ⭐ gutter clears the
                     // ScrollView scrollbar on long/scrolling answers (tester: the stars
                     // "compete with the scroll" and get hard to click).
                     padding-right: root.content-gutter;
+                    if root.question-text != "" && root.scroll-question : TileQuestion {
+                        question: root.question-text;
+                        in-body: true;
+                    }
                     // Per-block wrapper is a LAYOUT, not a bare Rectangle.
                     // A Rectangle does NOT size its height to non-layout
                     // children, so long Text blocks collapsed to ~0px and
@@ -1087,14 +1126,19 @@ export component TileWindow inherits Window {
                                     spacing: Metrics.space-sm;
                                     Text {
                                         text: block.lang;
-                                        font-size: 9px;
-                                        color: Theme.text-muted;
+                                        font-size: Metrics.font-caption;
+                                        min-width: 0px;
+                                        overflow: elide;
+                                        color: Theme.text-secondary;
                                         vertical-alignment: center;
                                     }
                                     Rectangle { horizontal-stretch: 1; }
                                     Rectangle {
-                                        width: 22px;
-                                        height: 18px;
+                                        width: Metrics.target-min;
+                                        height: Metrics.target-min;
+                                        accessible-role: button;
+                                        accessible-label: root.copied-block-index == i ? @tr("copied") : @tr("Copy code");
+                                        accessible-action-default => { root.copy-block-clicked(i, block.text); }
                                         border-radius: 4px;
                                         background: cb-touch.has-hover ? Theme.border-strong : transparent;
                                         cb-touch := TouchArea {
@@ -1104,9 +1148,9 @@ export component TileWindow inherits Window {
                                             source: root.copied-block-index == i
                                                 ? @image-url("../assets/icons/check.svg")
                                                 : @image-url("../assets/icons/copy.svg");
-                                            colorize: root.copied-block-index == i ? Theme.success : Theme.text-muted;
-                                            width: 12px;
-                                            height: 12px;
+                                            colorize: root.copied-block-index == i ? Theme.success : Theme.text-secondary;
+                                            width: 14px;
+                                            height: 14px;
                                             image-fit: contain;
                                             x: (parent.width - self.width) / 2;
                                             y: (parent.height - self.height) / 2;
@@ -1177,6 +1221,7 @@ export component TileWindow inherits Window {
                     // Terms the listener may not know; a click opens the
                     // definition below the answer.
                     if root.answer-terms.length > 0 : VerticalLayout {
+                        alignment: start;
                         padding-top: Metrics.space-sm;
                         spacing: Metrics.space-xs;
                         Text {
@@ -1196,11 +1241,11 @@ export component TileWindow inherits Window {
             // ===== Definition of the open term =====
             // Stays in view under the answer; its own terms go one level deeper,
             // the path above goes back.
-            if root.definition-open : Rectangle {
+            if root.definition-open && !(root.tight && root.editing) : Rectangle {
                 preferred-height: min(card-layout.preferred-height, 180px);
-                max-height: 180px;
+                max-height: root.reading-definition ? 100000px : 180px;
                 min-height: 68px;
-                vertical-stretch: 0;
+                vertical-stretch: root.reading-definition ? 1 : 0;
                 background: Theme.bg-elevated;
                 border-radius: Metrics.radius-field;
                 border-width: Metrics.border-thin;
@@ -1262,6 +1307,7 @@ export component TileWindow inherits Window {
                         private property <[string]> path: root.term-path;
                         changed path => { self.content-y = 0px; }
                         definition-content := VerticalLayout {
+                            alignment: start;
                             padding-right: root.content-gutter;
                             spacing: Metrics.space-xs;
                             Text {
@@ -1328,7 +1374,7 @@ export component TileWindow inherits Window {
             // marked. N==1 exposes the edit buffer (trim-before-save, the flow the
             // tester accepted on the transcript); N>1 saves each marked block as its
             // own fact (edit later in Настройки → Память).
-            if root.marked-count >= 1 || root.capture-pending : VerticalLayout {
+            if root.editing : VerticalLayout {
                 spacing: Metrics.space-xs;
                 // Editor: the single-mark trim buffer OR a pending selection. A BOUNDED, scrollable
                 // multi-line TextEdit (was a LineEdit) — a big captured selection is editable + scrolls
@@ -1336,8 +1382,8 @@ export component TileWindow inherits Window {
                 if root.marked-count == 1 || root.capture-pending : TextEdit {
                     text <=> root.capture-text;
                     wrap: word-wrap;
-                    min-height: 44px;
-                    max-height: 160px;
+                    min-height: root.short-editor ? 32px : 44px;
+                    max-height: root.tight ? (root.short-editor ? 32px : 52px) : min(160px, root.height / 4);
                 }
                 HorizontalLayout {
                     spacing: Metrics.space-sm;
@@ -1370,20 +1416,20 @@ export component TileWindow inherits Window {
             // out of PopupWindow also avoids tearing down popup rows while focus moves
             // to Settings or another tile.
             if root.speak-active : Rectangle {
-                height: 60px;
+                height: root.tight ? 34px : 60px;
                 background: Theme.bg-elevated;
                 border-color: Theme.border-strong;
                 border-width: 1px;
                 border-radius: 7px;
                 VerticalLayout {
-                    padding-top: Metrics.space-sm;
-                    padding-bottom: Metrics.space-sm;
+                    padding-top: root.tight ? 2px : Metrics.space-sm;
+                    padding-bottom: root.tight ? 2px : Metrics.space-sm;
                     padding-left: Metrics.space-sm;
                     padding-right: Metrics.space-sm;
                     spacing: 3px;
-                    Text {
-                        text: root.speak-loading ? @tr("Preparing voice...") : @tr("Reading aloud");
-                        color: root.speak-loading ? Theme.accent : Theme.text-muted;
+                    if !root.tight : Text {
+                        text: root.read-status;
+                        color: root.speak-loading ? Theme.accent : Theme.text-secondary;
                         font-size: Metrics.font-caption;
                         overflow: elide;
                         vertical-alignment: center;
@@ -1391,6 +1437,16 @@ export component TileWindow inherits Window {
                     }
                     HorizontalLayout {
                         height: 30px;
+                        spacing: Metrics.space-xs;
+                        if root.tight : Text {
+                            text: root.read-status;
+                            color: root.speak-loading ? Theme.accent : Theme.text-secondary;
+                            font-size: Metrics.font-label;
+                            overflow: elide;
+                            vertical-alignment: center;
+                            min-width: 0px;
+                            horizontal-stretch: 1;
+                        }
                         transport := HorizontalLayout {
                             horizontal-stretch: 0;
                             spacing: Metrics.space-xs;
@@ -1415,16 +1471,10 @@ export component TileWindow inherits Window {
                                 clicked => { root.speak-seek-clicked(15); }
                             }
                         }
-                        Rectangle { horizontal-stretch: 1; }
+                        if !root.tight : Rectangle { horizontal-stretch: 1; }
                         secondary := HorizontalLayout {
                             horizontal-stretch: 0;
                             spacing: 6px;
-                            TilePlayerButton {
-                                icon: @image-url("../assets/icons/stop.svg");
-                                icon-color: Theme.danger;
-                                a11y: @tr("Stop reading aloud");
-                                clicked => { root.speak-clicked(); }
-                            }
                             speed-button := Rectangle {
                                 width: 46px;
                                 height: 30px;
@@ -1434,6 +1484,7 @@ export component TileWindow inherits Window {
                                 border-color: Theme.border-strong;
                                 accessible-role: button;
                                 accessible-label: @tr("Reading speed") + ": " + root.speak-speed-label;
+                                accessible-action-default => { root.speak-speed-next-clicked(); }
                                 Text {
                                     text: root.speak-speed-label;
                                     color: Theme.text-secondary;
@@ -1457,9 +1508,9 @@ export component TileWindow inherits Window {
             // → button sends; both are disabled while the answer streams.
             // User: "нет возможности продолжить диалог в рамках тайла".
             if root.convo-id >= 0 : HorizontalLayout {
-                padding-right: root.content-gutter;
                 spacing: Metrics.space-sm;
                 LineEdit {
+                    min-width: 0px;
                     placeholder-text: @tr("Continue the dialog…");
                     text <=> root.followup-text;
                     enabled: !root.followup-busy;
@@ -1481,6 +1532,16 @@ export component TileWindow inherits Window {
                     property <bool> v-swallow: false;
                     property <bool> v-rec: root.voice-recording;
                     width: 36px;
+                    height: 32px;
+                    accessible-role: button;
+                    accessible-label: root.voice-recording ? @tr("Stop recording") : @tr("Record a follow-up");
+                    accessible-enabled: vtouch.enabled;
+                    accessible-action-default => {
+                        if (vtouch.enabled) {
+                            voicebtn.v-locked = !root.voice-recording;
+                            root.followup-voice-toggled();
+                        }
+                    }
                     border-radius: 6px;
                     border-width: 1px;
                     border-color: voicebtn.v-locked ? Theme.danger
@@ -1550,7 +1611,8 @@ export component TileWindow inherits Window {
                 }
                 Button {
                     text: root.followup-busy ? "…" : "→";
-                    enabled: !root.followup-busy;
+                    accessible-label: @tr("Send");
+                    enabled: !root.followup-busy && root.followup-text != "";
                     clicked => {
                         root.do-submit();
                     }
@@ -1569,7 +1631,7 @@ export component TileWindow inherits Window {
                 font-family: Theme.font-mono;
                 font-size: Metrics.font-caption;
                 font-weight: self.urgent ? 700 : 400;
-                color: self.urgent ? Theme.danger : Theme.text-muted;
+                color: self.urgent ? Theme.danger : Theme.text-secondary;
             }
         }
     }

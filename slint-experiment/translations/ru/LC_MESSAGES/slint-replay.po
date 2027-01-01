@@ -3387,3 +3387,6 @@ msgstr "Уменьшить число собеседников"
 
 msgid "More speakers"
 msgstr "Увеличить число собеседников"
+
+msgid "Record a follow-up"
+msgstr "Записать уточнение"

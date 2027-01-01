@@ -356,6 +356,86 @@ fn check_capture_picker(labels: [&str; 4]) {
     }
 }
 
+fn check_answer_transport(labels: [&str; 7]) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+
+    let [back, pause, forward, stop, speed, read_part, send] = labels;
+    let tile = ui::TileWindow::new().expect("create answer");
+    let window = tile.window();
+    tile.set_convo_id(4);
+    tile.set_can_copy(true);
+    tile.set_can_speak(true);
+    tile.set_speak_active(true);
+    tile.set_question_text("What is DNS?".into());
+    tile.set_blocks(slint::ModelRc::new(slint::VecModel::from(vec![
+        ui::MarkdownBlock {
+            text: "It resolves names".into(),
+            display_text: "It resolves names".into(),
+            ..Default::default()
+        },
+    ])));
+    tile.set_speak_speed_label("1.25x".into());
+    tile.set_tile_idle_seconds(10);
+    let stops = Rc::new(Cell::new(0));
+    let calls = stops.clone();
+    tile.on_speak_clicked(move || calls.set(calls.get() + 1));
+    let seek = Rc::new(Cell::new(0));
+    let offset = seek.clone();
+    tile.on_speak_seek_clicked(move |step| offset.set(step));
+    tile.show().expect("show answer");
+    let unique = |label| {
+        let mut items = ElementHandle::find_by_accessible_label(&tile, label);
+        let item = items
+            .next()
+            .unwrap_or_else(|| panic!("missing tile control: {label}"));
+        assert!(items.next().is_none(), "duplicate control: {label}");
+        item
+    };
+    for (width, height) in [(460., 440.), (360., 200.), (380., 240.), (460., 360.)] {
+        window.set_size(LogicalSize::new(width, height));
+        tile.set_speak_paused(height == 240.);
+        tile.set_speak_loading(height == 360.);
+        for label in [back, pause, forward, stop, speed, send] {
+            let item = unique(label);
+            let start = item.absolute_position();
+            let size = item.size();
+            assert!(
+                start.x >= 0.
+                    && start.y >= 0.
+                    && size.width >= 24.
+                    && size.height >= 24.
+                    && start.x + size.width <= width + 0.5
+                    && start.y + size.height <= height + 0.5,
+                "{label} at {start:?} with {size:?} in {width}x{height}"
+            );
+        }
+        let answer = unique(read_part);
+        assert!(
+            answer.absolute_position().y + answer.size().height
+                <= unique(pause).absolute_position().y,
+            "answer covered by playback at {width}x{height}"
+        );
+        let click = |label| {
+            let target = unique(label);
+            let start = target.absolute_position();
+            let size = target.size();
+            let position =
+                slint::LogicalPosition::new(start.x + size.width / 2., start.y + size.height / 2.);
+            let button = PointerEventButton::Left;
+            window.dispatch_event(WindowEvent::PointerPressed { position, button });
+            window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        };
+        click(back);
+        assert_eq!(seek.get(), -10);
+        click(forward);
+        assert_eq!(seek.get(), 15);
+        stops.set(0);
+        click(stop);
+        assert_eq!(stops.get(), 1);
+    }
+    tile.hide().expect("hide answer");
+}
+
 fn check_transcript_actions(labels: [&str; 7]) {
     use slint::platform::{PointerEventButton, WindowEvent};
 
@@ -487,6 +567,15 @@ fn open_tile_controls_stay_inside_1280_in_english_and_russian() {
     assert_paging_at_default_width(&ENGLISH_CHIPS, "Back", "Next");
     assert_queue_tab_selection();
     check_capture_picker(["Description", "Practice", "Translation", "Screen text"]);
+    check_answer_transport([
+        "Back 10 seconds",
+        "Pause / resume reading aloud",
+        "Forward 15 seconds",
+        "Stop reading aloud",
+        "Reading speed: 1.25x",
+        "Read this part aloud",
+        "Send",
+    ]);
     check_transcript_actions([
         "Copy all",
         "Copy selected",
@@ -506,6 +595,15 @@ fn open_tile_controls_stay_inside_1280_in_english_and_russian() {
     assert_questions_chip_geometry(&russian, "Вопросы", &RUSSIAN_CHIPS);
     assert_paging_at_default_width(&RUSSIAN_CHIPS, "Назад", "Далее");
     check_capture_picker(["Описание", "Тренировка", "Перевод", "Текст с экрана"]);
+    check_answer_transport([
+        "Назад на 10 секунд",
+        "Пауза / продолжение озвучки",
+        "Вперёд на 15 секунд",
+        "Остановить озвучку",
+        "Скорость чтения: 1.25x",
+        "Озвучить этот фрагмент",
+        "Отправить",
+    ]);
     check_transcript_actions([
         "Копировать всё",
         "Копировать выбранное",

@@ -68,6 +68,13 @@ distinct finding, independent of the number of repeated frames.
 | D-304 | P2 | Source verified | The Slint re-detection toolbar may take the entire transcript viewport when speaker names, progress and an approximate timing warning appear together. |
 | D-305 | P3 | Source verified | Before token or model status is received, the Russian UI shows hard-coded English placeholders. |
 | D-306 | P2 | Reproduced | In the narrow AI panel, cloud bridge save actions and refresh captions can extend beyond the right edge. |
+| D-307 | P2 | Reproduced | In a short Slint answer the definition and memory editor push the follow-up field below the bottom edge. |
+| D-308 | P2 | Reproduced | Slint and Omarchy both offer two stop buttons for the same narration. A paused voice still has a reading label. |
+| D-309 | P2 | Reproduced | The active Slint player has an extra 44-unit blank tail in the answer after the last block. |
+| D-310 | P2 | Reproduced | With the capture warning and model on a narrow tile the Slint drag handle covers the number and both labels are cut off. |
+| D-311 | P2 | Reproduced | Slint memory stars, term chips and code copy buttons are shorter than the adjacent 24-unit narration button. Inactive stars are hard to see. |
+| D-312 | P3 | Source verified | The tile send action looks active with an empty follow-up. Unnamed code and follow-up controls also lack accessible actions. |
+| D-313 | P3 | Source verified | Terms are packed for a 400-unit width and fixed chip widths cannot shrink in a narrower definition. |
 
 ## Settings and model discovery, 2026-12-31
 
