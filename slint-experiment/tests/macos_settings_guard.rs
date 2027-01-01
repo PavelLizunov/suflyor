@@ -362,10 +362,22 @@ fn macos_provider_catalogs_and_components_keep_platform_indices_honest() {
     assert!(ui.contains("if Platform.is-macos && root.ai-provider-index == -1 : Text"));
     assert!(ui.contains("if Platform.is-macos && root.vision-provider-index < 0 : Text"));
     assert!(ui.contains("@tr(\"Use Apple Core ML — faster on Apple Silicon\")"));
-    assert!(ui.contains(concat!(
-        "if root.stt-provider-index == 1 && root.stt-gigaam-model-index == 0",
-        " : HorizontalLayout"
-    )));
+    let (_, custom_model) = ui
+        .split_once(
+            "if root.stt-provider-index == 1 && root.stt-gigaam-model-index == 0 : WrapBlock",
+        )
+        .expect("the folder is only available for the custom GigaAM model");
+    let (custom_model, _) = custom_model
+        .split_once("if root.stt-provider-index == 1 ||")
+        .expect("installation controls stay separate from the custom directory");
+    for required in [
+        "SettingsFieldAction {",
+        "action-enabled: !root.stt-gigaam-installing;",
+        "root.stt-gigaam-dir-save(root.stt-gigaam-dir-input);",
+        "text <=> root.stt-gigaam-dir-input;",
+    ] {
+        assert!(custom_model.contains(required), "missing {required}");
+    }
     let bindings = read("src/bin/overlay_host/hotkeys/bindings.rs");
     assert!(ui.contains("for chord[i] in root.shortcut-labels"));
     for (canonical, mac) in [
