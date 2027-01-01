@@ -201,6 +201,19 @@ distinct finding, independent of the number of repeated frames.
 | D-437 | P2 | Source verified | The seventeen advanced settings tabs expose pointer and accessibility actions but no keyboard traversal. In a short window keyboard users cannot bring the last tab into view. |
 | D-438 | P1 | Reproduced on intermediate build | Adding focus traversal above the tab touch area lets a press move keyboard focus without opening the clicked section. The selected tab remains Profile when clicking Coaching or Memory on macOS. |
 
+## Omarchy shell compatibility, 2027-01-01
+
+Follow-up on the desktop candidate. These observations are separate from
+the 186 entries in the original comparison.
+
+| ID | Severity | Status | Evidence |
+|---|---|---|---|
+| D-439 | **P1** | Reproduced on intermediate build | Four clicks on the bar icon after pausing and ending a session leave the panel open. The original Quattro shell lacks the containment helper called by the dismissal layer. |
+| D-440 | P2 | Reproduced on intermediate build | Choosing Set up from Components destroys the page during the local tab change. The visible tab switches, but six jumps fail to send the selection callback to the host. |
+| D-441 | P2 | Reproduced on intermediate build | On a shell without the locale singleton the service and panel read the language and layout direction from an undefined object before the host reports its language. |
+| D-442 | P3 | Reproduced on intermediate build | The bar and two setup controls call a missing animation duration function on the original Quattro shell. |
+| D-443 | P2 | Reproduced on intermediate build | The scrollable wizard card repeatedly schedules its column layout from inside a layout pass. The two-language navigation test logged 300 such warnings on 9e962c49. |
+
 ## Settings and model discovery, 2026-12-31
 
 ### D-251 Unchecked Strata models appear unavailable   Severity: P1   Status: Candidate

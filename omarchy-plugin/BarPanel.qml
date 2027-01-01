@@ -474,10 +474,12 @@ Ui.Panel {
                 else root.localLockOpen = true
               }
               SequentialAnimation on iconRotation {
+                id: lockWiggle
+                readonly property int halfCycle: typeof Style.duration === "function" ? Style.duration(85) : 85
                 running: root.opened && root.suppress && !root.deep && !Style.reduceMotion
                 loops: Animation.Infinite
-                NumberAnimation { from: -7; to: 7; duration: Style.duration(85) }
-                NumberAnimation { from: 7; to: -7; duration: Style.duration(85) }
+                NumberAnimation { from: -7; to: 7; duration: lockWiggle.halfCycle }
+                NumberAnimation { from: 7; to: -7; duration: lockWiggle.halfCycle }
                 onRunningChanged: if (!running) lockButton.iconRotation = 0
               }
             }

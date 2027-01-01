@@ -42,7 +42,7 @@ Item {
   readonly property string binDir: root.pluginDir + "/bin/"
 
   // Suflyor's own interface language once suflyord reports it, the shell's before that.
-  readonly property string shellLocale: String(Commons.I18n.language || "en").indexOf("ru") === 0 ? "ru" : "en"
+  readonly property string shellLocale: String(Commons.I18n?.language || Qt.locale().name).indexOf("ru") === 0 ? "ru" : "en"
   // A disconnect clears globals. Keep the last confirmed language for
   // the stopped and recovery controls until a new daemon reports one.
   property string lastLocale: ""

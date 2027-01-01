@@ -22,8 +22,11 @@ Column {
   }
   function openTab(tab) {
     if (!root.win || !root.service) return
-    root.service.client.set(root.win.winId, "active-tab", tab)
-    root.call("tab-selected", [tab])
+    // Updating the local mirror unloads this tab synchronously.
+    const client = root.service.client
+    const winId = root.win.winId
+    client.set(winId, "active-tab", tab)
+    client.call(winId, "tab-selected", [tab])
   }
   function installStatus() {
     var phase = root.p("component-busy-phase", 0)

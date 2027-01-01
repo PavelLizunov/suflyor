@@ -123,7 +123,9 @@ Item {
               implicitHeight: Math.max(Commons.Style.space(32), label.implicitHeight + Commons.Style.spacing.sm * 2)
               radius: Commons.Style.cornerRadius
               color: current ? Commons.Style.selectedAccentFill : "transparent"
-              Behavior on color { ColorAnimation { duration: Commons.Style.duration(120) } }
+              Behavior on color {
+                ColorAnimation { duration: typeof Commons.Style.duration === "function" ? Commons.Style.duration(120) : 120 }
+              }
               Rectangle {
                 visible: railStep.current
                 width: Commons.Style.space(3)
@@ -180,13 +182,16 @@ Item {
             anchors.margins: Commons.Style.spacing.lg
             contentWidth: availableWidth
             Controls.ScrollBar.horizontal.policy: Controls.ScrollBar.AlwaysOff
-            ColumnLayout {
+            // Only one page is visible. Give it the viewport width directly so
+            // wrapped labels cannot resize a parent layout during its own pass.
+            Column {
+              id: cardPages
               width: Math.max(0, cardViewport.availableWidth - Commons.Style.spacing.lg)
               spacing: Commons.Style.spacing.lg
-              GuidedSetup { view: root; visible: root.guided }
+              GuidedSetup { view: root; visible: root.guided; width: cardPages.width }
               ColumnLayout {
                 visible: root.step === 0 && !root.manualMode && !root.guided
-                Layout.fillWidth: true
+                width: cardPages.width
                 Tile.Label { text: root.tr("Set up this computer"); font.pixelSize: Commons.Style.font.heading; font.bold: true }
                 Tile.Label { Layout.fillWidth: true; text: root.tr("Find a local model for fast answers during your calls. A Ninitux subscription lets the setup assistant choose a profile for this computer.") }
                 Tile.Label {
@@ -209,7 +214,7 @@ Item {
               }
               ColumnLayout {
                 visible: root.step === 0 && root.manualMode && !root.guided
-                Layout.fillWidth: true
+                width: cardPages.width
                 spacing: Commons.Style.spacing.sm
                 Tile.Label {
                   Layout.fillWidth: true
@@ -250,7 +255,7 @@ Item {
                   required property int index
                   readonly property var modelData: root.checks[index]
                   visible: root.step === modelData.step
-                  Layout.fillWidth: true
+                  width: cardPages.width
                   spacing: Commons.Style.spacing.lg
                   Tile.Label {
                     Layout.fillWidth: true
@@ -316,7 +321,7 @@ Item {
               }
               ColumnLayout {
                 visible: root.step === 5
-                Layout.fillWidth: true
+                width: cardPages.width
                 spacing: Commons.Style.spacing.lg
                 Tile.Label {
                   Layout.fillWidth: true
@@ -365,7 +370,7 @@ Item {
               }
               ColumnLayout {
                 visible: root.step === 6
-                Layout.fillWidth: true
+                width: cardPages.width
                 spacing: Commons.Style.spacing.lg
                 Tile.Label {
                   Layout.fillWidth: true

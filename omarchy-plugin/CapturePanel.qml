@@ -40,6 +40,7 @@ PanelWindow {
   readonly property int availableH: Math.max(1, screenH - ((barPos === "top" || barPos === "bottom") ? barThickness + margin * 2 : margin * 2))
   readonly property bool shown: open && captureReady && !concealed && !!anchorWindow && anchorWindow.backingWindowVisible
   readonly property var coordinator: owner || root
+  readonly property BarHitTest hitTest: BarHitTest {}
 
   function fittedContentWidth(value) { return Math.round(Math.min(Math.max(1, value), availableW)) }
   function fittedContentHeight(value) { return Math.ceil(Math.min(Math.max(insetY, value + insetY), availableH)) }
@@ -92,7 +93,7 @@ PanelWindow {
       y: Border.top(root.borderSpec) + root.padding
       width: Math.max(1, root.contentWidth - root.padding * 2 - Border.left(root.borderSpec) - Border.right(root.borderSpec))
       height: Math.max(1, root.contentHeight - root.insetY)
-      LayoutMirroring.enabled: Commons.I18n.rightToLeft
+      LayoutMirroring.enabled: Commons.I18n?.rightToLeft ?? (Qt.locale().textDirection === Qt.RightToLeft)
       LayoutMirroring.childrenInherit: true
     }
   }
@@ -120,20 +121,11 @@ PanelWindow {
             : root.barPos === "left" ? mouse.x <= edge
             : root.barPos === "right" ? mouse.x >= width - edge : mouse.y <= edge)
           const click = mouse.button === Qt.LeftButton || mouse.button === Qt.MiddleButton || mouse.button === Qt.RightButton
-          if (click && inBar && root.bar && root.anchorWindow && root.bar.clickTargets) {
-            // Dismissal surfaces use screen coordinates. Match the shell's
-            // bar-local hit test, including clipping by collapsed drawers.
-            const px = root.barPos === "right" ? mouse.x - (root.screenW - root.anchorWindow.width) : mouse.x
-            const py = root.barPos === "bottom" ? mouse.y - (root.screenH - root.anchorWindow.height) : mouse.y
-            const targets = root.bar.clickTargets
-            for (let i = targets.length - 1; i >= 0; i--) {
-              const item = targets[i]
-              if (!item || !item.triggerPress || !item.mapFromItem) continue
-              if (root.bar.targetBelongsToWindow && !root.bar.targetBelongsToWindow(item, root.anchorWindow)) continue
-              if (Commons.Util.itemContainsPoint(item, root.anchorWindow.contentItem, px, py)) {
-                item.triggerPress(mouse.button)
-                return
-              }
+          if (click && inBar) {
+            const target = root.hitTest.targetAt(root.bar, root.anchorWindow, mouse.x, mouse.y)
+            if (target) {
+              target.triggerPress(mouse.button)
+              return
             }
           }
           root.close()
