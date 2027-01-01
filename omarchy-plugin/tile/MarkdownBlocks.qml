@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Controls as Controls
 import qs.Ui as Ui
 import "../icons" as Icons
 import qs.Commons as Commons
@@ -108,7 +109,7 @@ Column {
             Layout.fillWidth: true
             Label {
               Layout.fillWidth: true
-              text: block.modelData.lang
+              text: block.modelData.lang || root.view.service.tr("Code", [])
               color: Commons.Util.alpha(Commons.Color.foreground, 0.86)
               font.pixelSize: Commons.Style.font.caption
               elide: Text.ElideRight
@@ -136,21 +137,44 @@ Column {
               color: Commons.Color.accent
               Layout.alignment: Qt.AlignTop
             }
-            SelectableText {
+            Flickable {
+              id: line
               Layout.fillWidth: true
               Layout.minimumWidth: 0
-              service: root.view.service
-              onInteracted: root.view.interact()
-              onMenuOpenChanged: root.view.openMenus += menuOpen ? 1 : -1
-              text: block.modelData["display-text"]
-              sourceText: block.modelData.text
-              noWrap: block.code || block.kind === 7
-              font.pixelSize: block.kind === 1 ? Commons.Style.font.heading
-                : block.kind === 2 ? Commons.Style.font.title
-                : block.kind === 3 ? Commons.Style.font.subtitle
-                : block.code || block.kind === 7 ? Commons.Style.font.bodySmall : Commons.Style.font.body
-              font.bold: block.kind >= 1 && block.kind <= 3
-              onCapture: function(anchor, cursor) { root.view.call("capture-selection", [block.index, anchor, cursor]) }
+              readonly property bool wide: bodyText.noWrap && contentWidth > width
+              implicitHeight: bodyText.implicitHeight + (wide ? root.view.gutter : 0)
+              contentHeight: height
+              contentWidth: bodyText.noWrap ? Math.max(width, bodyText.implicitWidth + 2) : width
+              clip: wide
+              interactive: wide
+              flickableDirection: Flickable.HorizontalFlick
+              boundsBehavior: Flickable.StopAtBounds
+              Controls.ScrollBar.horizontal: Controls.ScrollBar {
+                policy: line.wide ? Controls.ScrollBar.AlwaysOn : Controls.ScrollBar.AlwaysOff
+              }
+              SelectableText {
+                id: bodyText
+                width: line.contentWidth
+                service: root.view.service
+                onInteracted: root.view.interact()
+                onMenuOpenChanged: root.view.openMenus += menuOpen ? 1 : -1
+                text: block.modelData["display-text"]
+                sourceText: block.modelData.text
+                noWrap: block.code || block.kind === 7
+                font.family: noWrap ? "monospace" : Commons.Style.font.family
+                font.pixelSize: block.kind === 1 ? Commons.Style.font.heading
+                  : block.kind === 2 ? Commons.Style.font.title
+                  : block.kind === 3 ? Commons.Style.font.subtitle
+                  : noWrap ? Commons.Style.font.bodySmall : Commons.Style.font.body
+                font.bold: block.kind >= 1 && block.kind <= 3
+                onCursorRectangleChanged: {
+                  if (!line.wide || !activeFocus) return
+                  const x = cursorRectangle.x
+                  line.contentX = Math.max(0, Math.min(line.contentWidth - line.width,
+                    Math.min(x, Math.max(line.contentX, x + cursorRectangle.width + 2 - line.width))))
+                }
+                onCapture: function(anchor, cursor) { root.view.call("capture-selection", [block.index, anchor, cursor]) }
+              }
             }
             PartSpeaker {
               // The code header has its own speaker. A prompt is not an answer.

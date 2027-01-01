@@ -3462,3 +3462,9 @@ msgstr "{} читает выделенный текст. {} и {} читают �
 
 msgid "On. Check the screen-sharing preview."
 msgstr "Вкл. Проверьте в предпросмотре демонстрации экрана."
+
+msgid "Only the beginning is shown. Switch to Rich view for the full answer."
+msgstr "Показано только начало. Чтобы увидеть весь ответ, выберите «Обычный вид»."
+
+msgid "Code"
+msgstr "Код"

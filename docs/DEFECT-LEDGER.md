@@ -160,6 +160,11 @@ distinct finding, independent of the number of repeated frames.
 | D-396 | P3 | Reproduced | During untested diagnostics a dash occupies the middle third of each Omarchy row. The device name, long shortcut list and screen-sharing warning share the remaining narrow columns. |
 | D-397 | P3 | Component fixture | Readiness and wizard rows print the check or result again when the detail equals the heading, readiness label or generic success. |
 | D-398 | P3 | Component fixture | The wizard summary on a short setup card reserves a separate detail line for a placeholder dash. |
+| D-399 | P2 | Source verified | The plain answer selection collapses all line breaks and indentation inside code and destroys table spacing. A length cap alone also fails to bound thousands of short paragraphs. |
+| D-400 | P3 | Source verified | Long answer selection can silently end at the byte limit. The only hint is an ellipsis added to the selected text and therefore copied into a command. |
+| D-401 | P2 | Source verified | Slint code lines and tables are clipped on the right, with no horizontal scrolling in the block. Maximizing cannot reveal a line wider than the screen. |
+| D-402 | P2 | Source verified | The Omarchy code area and table also have no horizontal navigation. The default UI font can be proportional even when columns depend on aligned spaces. |
+| D-403 | P3 | Source verified | Fences without a language produce an empty code heading next to a row of icons. |
 
 ## Settings and model discovery, 2026-12-31
 

@@ -16008,6 +16008,7 @@ struct TileWindowProps {
     plain_notice: bool,
     question_text: slint::SharedString,
     select_mode: bool,
+    select_shortened: bool,
     select_text: slint::SharedString,
     sequence: i32,
     source_label: slint::SharedString,
@@ -16059,6 +16060,7 @@ impl Default for TileWindowProps {
             question_text: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             select_mode: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            select_shortened: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             select_text: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             sequence: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
@@ -16313,6 +16315,13 @@ impl TileWindow {
     }
     pub fn get_select_mode(&self) -> bool {
         self.0.props.borrow().select_mode.clone()
+    }
+    pub fn set_select_shortened(&self, value: bool) {
+        self.0.base.send_prop("select-shortened", value.to_json());
+        self.0.props.borrow_mut().select_shortened = value;
+    }
+    pub fn get_select_shortened(&self) -> bool {
+        self.0.props.borrow().select_shortened.clone()
     }
     pub fn set_select_text(&self, value: slint::SharedString) {
         self.0.base.send_prop("select-text", value.to_json());
@@ -16857,6 +16866,7 @@ impl RemoteObject for TileWindowInner {
         m.insert("plain-notice".into(), p.plain_notice.to_json());
         m.insert("question-text".into(), p.question_text.to_json());
         m.insert("select-mode".into(), p.select_mode.to_json());
+        m.insert("select-shortened".into(), p.select_shortened.to_json());
         m.insert("select-text".into(), p.select_text.to_json());
         m.insert("sequence".into(), p.sequence.to_json());
         m.insert("source-label".into(), p.source_label.to_json());
@@ -16929,6 +16939,9 @@ impl RemoteObject for TileWindowInner {
                 p.question_text = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
             "select-mode" => p.select_mode = <bool>::from_json(value).ok_or("bad value")?,
+            "select-shortened" => {
+                p.select_shortened = <bool>::from_json(value).ok_or("bad value")?
+            }
             "select-text" => {
                 p.select_text = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }

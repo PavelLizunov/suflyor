@@ -76,6 +76,41 @@ component StarMark inherits Rectangle {
     }
 }
 
+// A wide code sample or table scrolls within its own box. Keep the
+// horizontal track below the last line and preserve the original bytes.
+component MonospaceBlock inherits ScrollView {
+    in property <string> text;
+    in property <string> source-text;
+    callback capture(int, int);
+    callback selection-changed(bool);
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    min-width: 0px;
+    min-height: 0px;
+    height: code.height + (self.content-width > self.visible-width ? Metrics.scroll-gutter : 0px);
+    content-width: max(self.visible-width, code.natural-width + 2px);
+    content-height: self.visible-height;
+    vertical-scrollbar-policy: always-off;
+    code := SelectableText {
+        width: root.content-width;
+        text: root.text;
+        source-text: root.source-text;
+        font-size: Metrics.font-label;
+        text-color: Theme.code-text;
+        mono-family: Theme.font-mono;
+        wrap: no-wrap;
+        capture(a, c) => { root.capture(a, c); }
+        selection-changed(selected) => { root.selection-changed(selected); }
+        cursor-column-moved(x) => {
+            if (x + root.content-x < 0px) {
+                root.content-x = min(0px, max(root.visible-width - root.content-width, -x));
+            } else if (x + root.content-x > root.visible-width - 2px) {
+                root.content-x = min(0px, max(root.visible-width - root.content-width, root.visible-width - x - 2px));
+            }
+        }
+    }
+}
+
 // A single selection can span multiple blocks. Keep the cursor in view while
 // dragging past the viewport, and expose the same byte offsets as a single block.
 component WholeAnswerSelection inherits ScrollView {
@@ -500,6 +535,7 @@ export component TileWindow inherits Window {
     // ContextMenuArea-collapse paint bug, since fixed in SelectableText (Rectangle root).
     in-out property <bool> select-mode: false;
     in-out property <string> select-text: "";
+    in-out property <bool> select-shortened: false;
     callback toggle-select-mode();
     // Stale-marker guard: streaming re-renders REPLACE the blocks model on every delta
     // (fresh blocks come with marked=false), so clear the copied-check AND the
@@ -1141,7 +1177,7 @@ export component TileWindow inherits Window {
                                 HorizontalLayout {
                                     spacing: Metrics.space-sm;
                                     Text {
-                                        text: block.lang;
+                                        text: block.lang == "" ? @tr("Code") : block.lang;
                                         font-size: Metrics.font-caption;
                                         min-width: 0px;
                                         overflow: elide;
@@ -1180,19 +1216,11 @@ export component TileWindow inherits Window {
                                         clicked(shift) => { root.toggle-block-marked(i, shift); }
                                     }
                                 }
-                                // Code keeps no-wrap so commands / YAML / JSON
-                                // don't reflow and lose meaning; long lines
-                                // clip at the box edge (clip:true) — maximize
-                                // the tile (maximize button) to read them in full.
                                 HorizontalLayout {
                                     padding-right: Metrics.space-sm;
-                                    SelectableText {
+                                    MonospaceBlock {
                                         text: block.display-text;
                                         source-text: block.text;
-                                        font-size: Metrics.font-label;
-                                        text-color: Theme.code-text;
-                                        mono-family: Theme.font-mono;
-                                        wrap: no-wrap;
                                         capture(a, c) => { root.capture-selection(i, a, c); }
                                         selection-changed(selected) => { root.body-selection-changed(i, selected); }
                                     }
@@ -1204,10 +1232,7 @@ export component TileWindow inherits Window {
                             background: Theme.border;
                             height: 1px;
                         }
-                        // Table (kind 7) — aligned monospace block (#109).
-                        // no-wrap preserves column alignment; very wide
-                        // tables clip on the right rather than scrambling
-                        // (maximize the tile to see them in full).
+                        // Tables share the code viewport so columns stay aligned.
                         if block.kind == 7 : Rectangle {
                             background: Theme.code-bg;
                             border-radius: 4px;
@@ -1216,15 +1241,9 @@ export component TileWindow inherits Window {
                             HorizontalLayout {
                                 padding: Metrics.space-sm;
                                 spacing: Metrics.space-xs;
-                                SelectableText {
-                                    horizontal-stretch: 1;
-                                    min-width: 0px;
+                                MonospaceBlock {
                                     text: block.display-text;
                                     source-text: block.text;
-                                    font-size: Metrics.font-label;
-                                    text-color: Theme.code-text;
-                                    mono-family: Theme.font-mono;
-                                    wrap: no-wrap;
                                     capture(a, c) => { root.capture-selection(i, a, c); }
                                     selection-changed(selected) => { root.body-selection-changed(i, selected); }
                                 }
@@ -1341,6 +1360,12 @@ export component TileWindow inherits Window {
                 }
             }
 
+            if root.select-mode && !root.capture-pending && root.select-shortened : Text {
+                text: @tr("Only the beginning is shown. Switch to Rich view for the full answer.");
+                color: Theme.warning;
+                font-size: Metrics.font-caption;
+                wrap: word-wrap;
+            }
             // Hide the selection field while the editor and Save button need the space.
             if root.select-mode && !root.capture-pending : WholeAnswerSelection {
                 text: root.select-text;

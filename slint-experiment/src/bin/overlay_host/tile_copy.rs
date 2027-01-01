@@ -505,7 +505,9 @@ pub(crate) fn wire_block_capture(tile: &TileWindow) {
             }
             let blocks = t.get_blocks();
             if let Some(vm) = blocks.as_any().downcast_ref::<VecModel<MarkdownBlock>>() {
-                t.set_select_text(build_select_text(vm).into());
+                let (text, shortened) = build_select_text(vm);
+                t.set_select_shortened(shortened);
+                t.set_select_text(text.into());
             }
             t.set_select_mode(true);
         });
@@ -587,42 +589,40 @@ fn join_marked_text(vm: &VecModel<MarkdownBlock>) -> String {
     out
 }
 
-/// R1/RS2 (retest v0.28.0) — join the current blocks into one plain-text buffer for «Выделить текст»
-/// mode. Each block's internal whitespace (INCL. NEWLINES) is collapsed to single spaces, and blocks
-/// are separated by ONE newline (bullets get `• `, HRs skipped). Collapsing newlines is the owner's
-/// overflow fix: many hard newlines (a long summary / code block) made the single field pathologically
-/// TALL and it broke the tile layout; a flat, wrap-bounded field can't. Code loses its line breaks here
-/// — the accepted cost of one flat select/copy field. Char-capped (boundary-safe) under the renderer's
-/// coordinate limit. Pure → tested.
-fn build_select_text(vm: &VecModel<MarkdownBlock>) -> String {
-    const CHAR_CAP: usize = 12_000;
-    // Newlines are collapsed, so height ≈ wrapped-line count ≤ CHAR_CAP / ~40 chars-per-line; at
-    // ~36px/line that stays well under the renderer's i16 (32767px) coordinate limit.
-    const _: () = assert!((CHAR_CAP / 40) * 36 + 400 < 32_767);
-    let mut out = String::new();
-    for j in 0..vm.row_count() {
-        let Some(r) = vm.row_data(j) else { continue };
-        if r.kind == 6 {
-            continue; // HR — nothing to select
-        }
-        if !out.is_empty() {
-            out.push('\n');
-        }
-        if r.kind == 4 {
-            out.push_str("• "); // bullet marker (the • is a separate Text in block view)
-        }
-        // Collapse ALL internal whitespace (incl. newlines) → one flat line per block.
-        out.push_str(&overlay_backend::text::collapse_ws(&r.text));
-        if out.len() >= CHAR_CAP {
-            break;
+/// Keep prose compact, but preserve code indentation and table columns. A
+/// byte cap alone does not bound the height of a block full of hard breaks.
+/// Keep the truncation notice outside the buffer so copying a selection
+/// never inserts a marker into the user's code.
+fn build_select_text(vm: &VecModel<MarkdownBlock>) -> (String, bool) {
+    const BYTE_LIMIT: usize = 12_000;
+    const BREAK_LIMIT: usize = 240;
+    let mut breaks = 0;
+    let mut text = String::new();
+    for row in vm.iter().filter(|row| row.kind != 6) {
+        let collapsed;
+        let body = if matches!(row.kind, 5 | 7) {
+            row.text.as_str()
+        } else {
+            collapsed = overlay_backend::text::collapse_ws(&row.text);
+            &collapsed
+        };
+        let separator = if text.is_empty() || text.ends_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
+        let marker = if row.kind == 4 { "• " } else { "" };
+        for ch in separator.chars().chain(marker.chars()).chain(body.chars()) {
+            if matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
+                breaks += 1;
+            }
+            if text.len() + ch.len_utf8() > BYTE_LIMIT || breaks > BREAK_LIMIT {
+                return (text, true);
+            }
+            text.push(ch);
         }
     }
-    let cut = char_boundary(&out, CHAR_CAP.min(out.len()));
-    if cut < out.len() {
-        out.truncate(cut);
-        out.push_str(" …");
-    }
-    out
+    (text, false)
 }
 
 /// Text for the 🔊 read-aloud: the LATEST assistant answer only — never the user
@@ -1195,9 +1195,8 @@ mod copy_tests {
             mk(6, ""),           // HR → skipped
             mk(4, "пункт два"),  // bullet
         ]);
-        // Blocks separated by ONE newline (not a blank line) — internal whitespace collapsed.
         assert_eq!(
-            build_select_text(&vm),
+            build_select_text(&vm).0,
             "Заголовок\nАбзац.\n• пункт один\n• пункт два"
         );
     }
@@ -1218,14 +1217,41 @@ mod copy_tests {
             mk("второй блок"),
         ]);
         assert_eq!(
-            build_select_text(&vm),
+            build_select_text(&vm).0,
             "строка один строка два строка три\nвторой блок"
         );
-        // A single huge block is char-capped with a trailing marker.
+        // The notice is separate from the selected text.
         let huge = "слово ".repeat(4000); // ~24000 chars, one block
-        let out = build_select_text(&VecModel::from(vec![mk(&huge)]));
-        assert!(out.chars().count() <= 12_002, "char-capped");
-        assert!(out.ends_with('…'), "truncation marker appended");
+        let (out, shortened) = build_select_text(&VecModel::from(vec![mk(&huge)]));
+        assert!(shortened);
+        assert!(out.len() <= 12_000);
+        assert!(huge.starts_with(&out));
+    }
+
+    #[test]
+    fn selection_preserves_code_and_tables_with_bounded_height() {
+        let block = |kind, s: &str| MarkdownBlock {
+            kind,
+            text: s.into(),
+            ..Default::default()
+        };
+        let code = "for i in items:\n    print('ключ', i)\n\n    save(i)";
+        let table = "A   B\n1   2";
+        let vm = VecModel::from(vec![block(5, code), block(7, table)]);
+        assert_eq!(build_select_text(&vm), (format!("{code}\n{table}"), false));
+        let tall = "    x\n".repeat(12_000);
+        for blocks in [
+            vec![block(5, &tall)],
+            vec![block(0, "x"); 10_000],
+            vec![block(7, &"\u{2028}".repeat(900))],
+        ] {
+            let (prefix, shortened) = build_select_text(&VecModel::from(blocks));
+            assert!(shortened);
+            assert!(prefix.matches(['\n', '\u{2028}']).count() <= 240);
+        }
+        let bounded = "z".repeat(12_000);
+        let vm = VecModel::from(vec![block(5, &bounded), block(6, "")]);
+        assert_eq!(build_select_text(&vm), (bounded, false));
     }
 
     #[test]

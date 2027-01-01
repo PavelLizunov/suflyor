@@ -236,6 +236,13 @@ Item {
           : Math.min(Commons.Style.space(200), root.height * (root.p("speak-active", false) ? 0.35 : 0.5))
         view: root
       }
+      Tile.Label {
+        visible: root.selecting && !root.capturing && root.p("select-shortened", false)
+        Layout.fillWidth: true
+        text: root.service.tr("Only the beginning is shown. Switch to Rich view for the full answer.", [])
+        color: Commons.Color.urgent
+        font.pixelSize: Commons.Style.font.caption
+      }
       Flickable {
         id: selection
         visible: root.selecting && !root.capturing

@@ -175,6 +175,8 @@ export component SelectableText inherits Rectangle {
     // Scrollable selection fields track the cursor during drags and Page Up/Down.
     in property <length> page-height;
     callback cursor-moved(length);
+    callback cursor-column-moved(length);
+    out property <length> natural-width: root.text == root.source-text ? ti.preferred-width : rendered.preferred-width;
     // When display text differs from source text, show it without a selectable
     // TextInput so clipboard/memory can never receive the display-only rewrite.
     in property <string> source-text: root.text;
@@ -210,7 +212,10 @@ export component SelectableText inherits Rectangle {
             read-only: true;
             single-line: false;
             page-height: root.page-height;
-            cursor-position-changed(pos) => { root.cursor-moved(pos.y); }
+            cursor-position-changed(pos) => {
+                root.cursor-moved(pos.y);
+                root.cursor-column-moved(pos.x);
+            }
             wrap: root.wrap;
             font-size: root.font-size;
             font-weight: root.font-weight;
@@ -231,7 +236,7 @@ export component SelectableText inherits Rectangle {
             }
         }
     }
-    Text {
+    rendered := Text {
         visible: root.text != root.source-text;
         width: parent.width;
         text: root.text;
