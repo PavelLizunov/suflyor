@@ -6,6 +6,49 @@ Rules: a severity mark means the defect was confirmed in source; bold P0 or P1 a
 
 Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour in common use; P2 rare cases or degraded behaviour; P3 minor.
 
+## Desktop layout and interaction, 2027-01-01
+
+Baseline 69b4b23f, with synthetic records. Component cases deliberately
+exercise long content and constrained layouts. Each row represents a
+distinct finding, independent of the number of repeated frames.
+
+| ID | Severity | Status | Evidence |
+|---|---|---|---|
+| D-253 | **P1** | Reproduced | Slint settings put a 14-unit scroll target inside the active row. Windows and Mac clicks at x=179 and x=187 stay on Diagnostics instead of opening Memory. |
+| D-254 | P2 | Reproduced | The Russian basic-settings button extends 3 units beyond the Windows rail and is clickable in the adjacent column. |
+| D-255 | P2 | Reproduced | Selected answer and transcript text uses black on a dark blue background, approximately 2.1:1, on Windows and macOS. |
+| D-256 | P2 | Reproduced | The inactive memory star blends into transcript rows on all three platforms. |
+| D-257 | **P1** | Reproduced | Omarchy displays only 9 of 250 pixels of the rate picker below a 900 × 640 transcript. Keyboard selection still works. |
+| D-258 | **P1** | Reproduced | The Omarchy speaker-detection Cancel label occupies more than 43 units over a four-unit target. Pointer clicks miss. |
+| D-259 | **P1** | Reproduced | A click on a protruding archive action label can trigger a different action in the Omarchy component. |
+| D-260 | P2 | Reproduced | A narrow Omarchy queue has a live transcript caption wider than its active target. |
+| D-261 | P2 | Reproduced | Omarchy displays a successful wizard summary even when both audio tests are unchecked. |
+| D-262 | P2 | Reproduced | The meeting title and overwrite warning in Omarchy archive confirmations are very dim. |
+| D-263 | P2 | Reproduced | Omarchy wizard result labels have a 1.78:1 contrast ratio against the tested palette. |
+| D-264 | P3 | Reproduced | The active Omarchy server row still offers to select the same model. |
+| D-265 | P3 | Reproduced | The active Omarchy settings item has a weak state marker. Group headings use low-contrast text. |
+| D-266 | P2 | Reproduced | Guided input labels disappear on entry and the profile example uses muted placeholder text. |
+| D-267 | P2 | Reproduced | Omarchy uses low-contrast text for the active question profile, empty queue guidance, pause state and answer errors. |
+| D-268 | P2 | Reproduced | A short Omarchy settings menu can open a page with the selected item outside the viewport. |
+| D-269 | P2 | Reproduced | The plugin loses the chosen language when the daemon exits. Reopening it restores the language. |
+| D-270 | P3 | Reproduced | Empty Slint transcript checkboxes are hard to distinguish from the row background. |
+| D-271 | P3 | Reproduced | A short Slint answer leaves excess space between the terms heading and its list. |
+| D-272 | P2 | Reproduced | Slint transcript footer captions disappear at narrow widths in selection mode. |
+| D-273 | P2 | Reproduced | The player can consume the answer area at the minimum Slint tile height. |
+| D-274 | P2 | Reproduced | The restore control overlaps the profile trash chooser on a narrow Slint page. |
+| D-275 | P2 | Reproduced | Narrow Slint diagnostics omit details and allow copy feedback to crowd adjacent action labels. |
+| D-276 | P2 | Reproduced | Profile save and AI actions overlap at narrow Slint widths. |
+| D-277 | P2 | Reproduced | At 480 × 320 Windows clips 46 units from voice and interface selectors, including the dropdown arrows. |
+| D-278 | P2 | Reproduced | The secondary update action is clipped on a constrained Slint page with an available update. |
+| D-279 | P2 | Reproduced | In the Russian Slint bar a disabled AI status crowds the archive action. Queue and sound states also reproduce D-248 near the paging threshold. |
+| D-280 | P2 | Reproduced | The Russian live transcript tab is cut off on a Slint queue with wider font metrics. |
+| D-281 | P2 | Reproduced | The personal memory input pushes part of Add outside the card at Windows minimum width. |
+| D-282 | P2 | Reproduced | The Slint review row cuts off Reject and Delete at wider font metrics. The screenshot enable action also overflows a card. |
+| D-283 | P2 | Reproduced | A short Omarchy reply tile hides the follow-up field when the memory prompt is visible. |
+| D-284 | P2 | Reproduced | The Omarchy profile trash row clips its last action at constrained widths. |
+| D-285 | | Hypothesis | Some Slint targets have no measurable hover change. Check disabled and nested targets separately. |
+| D-286 | P2 | Reproduced | With the OCR executable present but no Russian language data, both Omarchy OCR commands fail on the Russian test image. |
+
 ## Settings and model discovery, 2026-12-31
 
 ### D-251 Unchecked Strata models appear unavailable   Severity: P1   Status: Candidate
