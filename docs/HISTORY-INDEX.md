@@ -247,3 +247,4 @@ commit remains reachable through this closeout branch and its merge ancestry.
 | docs/audit-2026-12-31-settings/ | 3f29e3129e5e4d1f1ee92104120a97d03d8c5bcc | Settings and subscription checks |
 | docs/audit-2026-12-31-release/ | 491a2e57326b23ba54a64d077e9d805116c8e0da | Release settings baseline and acceptance criteria |
 | docs/audit-2027-01-01-ui-layout/ | ac175308c14a8746296b34c47a624d57d1dde46b | Desktop layout, input and navigation checks |
+| docs/audit-2027-01-01-model-picker/ | 4927a97d43ca3213fc09c265bcf52e7b111f9a45 | Answer model picker checks |
