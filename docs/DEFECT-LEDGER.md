@@ -94,6 +94,19 @@ distinct finding, independent of the number of repeated frames.
 | D-330 | P3 | Reproduced | Omarchy hides important detector restart guidance and inactive explanations in low-contrast text. |
 | D-331 | P3 | Source verified | The subscription actions in the Slint cloud form remain clickable while a model is changing or a server request is outstanding. |
 | D-332 | P3 | Source verified | Components points to a nonexistent Choose a model label for local model installation. The actual controls are On this PC and Download models. |
+| D-333 | P2 | Reproduced | In a short Slint subscription card a long answer model makes the entire viewport scroll horizontally. Even Check again and the link entry no longer fit. |
+| D-334 | P2 | Reproduced | The second and third Slint wizard pages cut off the end of one of their two actions at a narrow width. |
+| D-335 | P2 | Reproduced | Omarchy clips Set up this computer and Skip on a 532-unit wizard. The captions share a row with decorative icons. |
+| D-336 | P2 | Reproduced | In the Omarchy wizard the capture guidance assumes invisible windows even though the supported compositor can mask them with black rectangles. |
+| D-337 | P2 | Source verified | The Slint summary reserves 240 units plus spacing for labels and statuses. Only a few words can fit in the detail column and the card clips its bottom without a scroll area. |
+| D-338 | P3 | Source verified | The Omarchy wizard keeps the previous scroll offset when switching between manual and guided forms on the same step. A short rail can hide the current step. |
+| D-339 | P3 | Source verified | The Slint verification question accepts Return even when the Send action is disabled on an empty value. |
+| D-340 | P3 | Source verified | The Omarchy wizard stores manual mode only in its local view. Returning to the setup after saving a step can show the automatic page instead. |
+| D-341 | P2 | Source verified | On Omarchy, the setup assistant offers both model names and subscription links as optional input with no label while typing. The alternate form still uses an obsolete, untranslated subscription name. |
+| D-342 | P2 | Source verified | The native Linux wizard promises invisible windows in captures while its own settings page describes compositor masking instead. |
+| D-343 | P3 | Source verified | A first-run setup page can issue the same check twice while a previous check is running. The wizard also leaves a dash where an unchecked result needs a label. |
+| D-344 | P2 | Source verified | Mode cards on the native wizard are pointer-only. Assistive tools have no way to activate a choice. |
+| D-345 | P3 | Source verified | On the native guided setup form, link and search labels disappear once users type. The subscription link is also labeled only by a placeholder. |
 
 ## Settings and model discovery, 2026-12-31
 

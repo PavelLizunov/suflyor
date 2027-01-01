@@ -84,7 +84,7 @@ FocusScope {
           visible: root.note !== ""
           Layout.maximumWidth: root.width * 0.35
           text: root.note
-          color: Commons.Color.muted
+          color: Commons.Util.alpha(Commons.Color.foreground, 0.85)
           font.pixelSize: Commons.Style.font.caption
           elide: Text.ElideRight
           wrapMode: Text.NoWrap

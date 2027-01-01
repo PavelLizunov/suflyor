@@ -299,8 +299,7 @@ pub(crate) fn wire_wizard_steps(
             }
         });
     }
-    // WizardView.qml manages its manual page locally.
-    #[cfg(not(feature = "remote-ui"))]
+    // The local and remote wizard share the same resumable manual step.
     {
         let weak = win.as_weak();
         win.on_manual_mode_chosen(move || {
@@ -312,7 +311,6 @@ pub(crate) fn wire_wizard_steps(
             }
         });
     }
-    #[cfg(not(feature = "remote-ui"))]
     {
         let weak = win.as_weak();
         win.on_manual_mode_cancelled(move || {
