@@ -94,6 +94,8 @@ Item {
       RowLayout {
         visible: !root.p("empty", false)
         Layout.fillWidth: true
+        // Match wrapped buttons within the row and leave spare height for the transcript.
+        Layout.fillHeight: false
         spacing: Commons.Style.spacing.sm
         Archive.Action {
           iconText: "\uf0c5"
