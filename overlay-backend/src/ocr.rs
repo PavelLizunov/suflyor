@@ -137,6 +137,32 @@ fn missing_language_packages(lang: &str, has_data: impl Fn(&str) -> bool) -> Vec
         .collect()
 }
 
+#[cfg(target_os = "linux")]
+fn check_language_data(tessdata: Option<&Path>, lang: &str) -> Result<(), OcrFailure> {
+    let Some(dir) = tessdata else {
+        // A nonstandard build may know its own data directory.
+        return Ok(());
+    };
+    let missing = missing_language_packages(lang, |language| {
+        dir.join(format!("{language}.traineddata")).is_file()
+    });
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(OcrFailure::MissingLanguageData(missing.join(", ")))
+    }
+}
+
+/// Check the same local files as recognition before asking for a region.
+/// The caller checks executable availability separately. Missing data must
+/// not switch a local capture to a remote model.
+#[cfg(target_os = "linux")]
+pub fn check_default_language_data() -> Result<(), OcrFailure> {
+    let data = tesseract_root()
+        .and_then(|root| linux_tessdata(&root, std::env::var_os("TESSDATA_PREFIX").as_deref()));
+    check_language_data(data.as_deref(), DEFAULT_OCR_LANG)
+}
+
 /// OCR a top-down BGRA frame (as produced by the screen-capture crop) and
 /// return the recognised UTF-8 text.
 ///
@@ -158,14 +184,7 @@ pub fn run_ocr(bgra: &[u8], width: u32, height: u32, lang: &str) -> Result<Strin
         lang
     };
     #[cfg(target_os = "linux")]
-    if let Some(tessdata) = &tessdata {
-        let missing = missing_language_packages(lang, |language| {
-            tessdata.join(format!("{language}.traineddata")).is_file()
-        });
-        if !missing.is_empty() {
-            return Err(OcrFailure::MissingLanguageData(missing.join(", ")).into());
-        }
-    }
+    check_language_data(tessdata.as_deref(), lang)?;
     let bmp = bgra_to_bmp(bgra, width, height);
 
     let mut child = spawn_tesseract(&exe, tessdata.as_deref(), lang).context("spawn tesseract")?;
@@ -380,6 +399,23 @@ mod tests {
         assert_eq!(linux_tessdata(&bin, None), Some(data));
         let custom = temp.path().join("custom");
         assert_eq!(linux_tessdata(&bin, Some(custom.as_os_str())), Some(custom));
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn preflight_detects_missing_data_and_rechecks_after_install() -> std::io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let data = temp.path();
+        std::fs::write(data.join("eng.traineddata"), b"fixture")?;
+        assert_eq!(
+            check_language_data(Some(data), DEFAULT_OCR_LANG),
+            Err(OcrFailure::MissingLanguageData("tesseract-data-rus".into()))
+        );
+        assert!(check_language_data(Some(data), "eng").is_ok());
+        std::fs::write(data.join("rus.traineddata"), b"fixture")?;
+        assert!(check_language_data(Some(data), DEFAULT_OCR_LANG).is_ok());
+        assert!(check_language_data(None, DEFAULT_OCR_LANG).is_ok());
         Ok(())
     }
 

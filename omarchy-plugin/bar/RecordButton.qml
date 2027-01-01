@@ -2,7 +2,6 @@ import QtQuick
 import QtQuick.Layouts
 import qs.Commons
 import qs.Commons as Commons
-import qs.Ui as Ui
 import "../icons" as Icons
 
 // Slint RecordBtn: hold, swipe up to lock, then click again to stop/send.

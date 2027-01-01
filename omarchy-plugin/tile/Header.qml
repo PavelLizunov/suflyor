@@ -134,9 +134,9 @@ RowLayout {
         background: Rectangle {
           // Basic.Menu relies on its background for intrinsic width; ListView has none.
           implicitWidth: {
-            var width = Commons.Style.space(200)
-            for (var i = 0; i < actions.count; i++) {
-              var item = actions.itemAt(i)
+            let width = Commons.Style.space(200)
+            for (let i = 0; i < actions.count; i++) {
+              const item = actions.itemAt(i)
               if (item && item.visible) width = Math.max(width, item.implicitWidth + actions.leftPadding + actions.rightPadding)
             }
             return width

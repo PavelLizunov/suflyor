@@ -97,8 +97,8 @@ PanelWindow {
   }
 
   function screenAt(x, y) {
-    for (var i = 0; i < Quickshell.screens.length; i++) {
-      var s = Quickshell.screens[i]
+    for (let i = 0; i < Quickshell.screens.length; i++) {
+      const s = Quickshell.screens[i]
       if (x >= s.x && x < s.x + s.width && y >= s.y && y < s.y + s.height) return s
     }
     return null

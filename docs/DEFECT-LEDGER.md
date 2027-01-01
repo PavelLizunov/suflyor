@@ -151,6 +151,15 @@ distinct finding, independent of the number of repeated frames.
 | D-387 | P3 | Source verified | The text question and follow-up inputs in Slint rely on disappearing placeholder text for their names. The Omarchy memory editor has no accessible name. |
 | D-388 | P3 | Source verified | A long question on an Omarchy tile is cut off after two or five lines with no way to scroll the prompt. |
 | D-389 | P3 | Source verified | The copy action in a code block is indistinguishable by name from the full-answer copy action on Omarchy. |
+| D-390 | P2 | Source verified | With the Omarchy bar at the bottom or right of the screen the dismissal layer forwards screen coordinates to a bar-local hit test. A second click can miss the intended target. |
+| D-391 | P2 | Source verified | A forwarded click through the dismissal surface can reach items disabled or clipped by their parents. Extra mouse buttons are forwarded as well. |
+| D-392 | P2 | Source verified | The Components tab marks system Tesseract ready when its language files are absent. When the executable is missing the Linux row promises a Windows-only installation action. |
+| D-393 | P3 | Reproduced | The same drag for description, translation and reading has identical outlines on Omarchy. The system selector also gives no size feedback while the user adjusts the rectangle. |
+| D-394 | P3 | Source verified | Omarchy help directs readers to install OCR through an unavailable Components action. The two shortcuts for reading a region appear unrelated. |
+| D-395 | P3 | Reproduced | Russian readiness statuses use the same masculine adjective after recognition, plural hotkeys and stealth. The same issue occurs in the manual wizard. |
+| D-396 | P3 | Reproduced | During untested diagnostics a dash occupies the middle third of each Omarchy row. The device name, long shortcut list and screen-sharing warning share the remaining narrow columns. |
+| D-397 | P3 | Component fixture | Readiness and wizard rows print the check or result again when the detail equals the heading, readiness label or generic success. |
+| D-398 | P3 | Component fixture | The wizard summary on a short setup card reserves a separate detail line for a placeholder dash. |
 
 ## Settings and model discovery, 2026-12-31
 

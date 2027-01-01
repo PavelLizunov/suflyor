@@ -107,6 +107,11 @@ Item {
         Tile.Label { Layout.fillWidth: true; text: root.tr("3) Stop and review — click the timer with the stop icon ('Stop session'), then open the session archive ({}) for transcripts and summaries.", [root.labels[12]]); }
         Tile.Label {
           Layout.fillWidth: true
+          visible: !root.mac
+          text: root.tr("The outline shows the action. Thin blue asks AI, gold translates and thick green reads text. Press Esc to cancel.")
+        }
+        Tile.Label {
+          Layout.fillWidth: true
           visible: root.labels.length > 16 && root.labels[16] !== root.tr("Unavailable")
           text: visible ? root.tr("Taking a break? {} pauses and resumes the same session. Pause the video separately.", [root.labels[16]]) : ""
         }
@@ -133,7 +138,7 @@ Item {
         Tile.Label {
           Layout.fillWidth: true
           text: root.mac ? root.tr("{} — read the selected text aloud; {} — recognize a screen region with Apple Vision and read it; {} — pause/resume. Voices are configured in Settings → TTS; Apple Vision is built into macOS. Compact reader mode uses the collapse chip on the bar. Listening mode in Settings → Auto-tiles mutes automatic tiles.", [root.labels[7], root.labels[8], root.labels[9]])
-            : root.tr("{} — read the selected text aloud; {} — recognize text in a screen region and read it; {} — pause or resume. Voices are set up in Settings → TTS, text recognition is installed in Settings → Components. Compact mode keeps only the main buttons on the bar. Listening mode (the lock on the bar or Settings → Auto-tiles) keeps recording without opening tiles.", [root.labels[7], root.labels[8], root.labels[9]])
+            : root.tr("{} reads selected text. {} and {} both read a screen region. {} pauses or resumes. Set up voices in Settings → TTS. Check the Tesseract language packs in Settings → Components.", [root.labels[7], root.labels[6], root.labels[8], root.labels[9]])
         }
       }
     }

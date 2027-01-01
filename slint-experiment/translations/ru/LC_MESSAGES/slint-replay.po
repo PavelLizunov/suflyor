@@ -3453,3 +3453,12 @@ msgstr "Конспект"
 
 msgid "Your question"
 msgstr "Ваш вопрос"
+
+msgid "The outline shows the action. Thin blue asks AI, gold translates and thick green reads text. Press Esc to cancel."
+msgstr "Тонкая голубая рамка — вопрос ИИ, жёлтая — перевод, толстая зелёная — чтение. Отменить выделение можно клавишей Esc."
+
+msgid "{} reads selected text. {} and {} both read a screen region. {} pauses or resumes. Set up voices in Settings → TTS. Check the Tesseract language packs in Settings → Components."
+msgstr "{} читает выделенный текст. {} и {} читают текст с экрана. {} ставит чтение на паузу и возобновляет его. Голоса находятся в «Настройки → TTS». Проверить языковые пакеты Tesseract можно в «Настройки → Компоненты»."
+
+msgid "On. Check the screen-sharing preview."
+msgstr "Вкл. Проверьте в предпросмотре демонстрации экрана."

@@ -1197,6 +1197,19 @@ pub(crate) fn component_row_copy(
                 ("Voices (TTS)", "Install here or in Settings → TTS")
             }
         }
+        ComponentKind::Ocr if cfg!(target_os = "linux") => {
+            if ru {
+                (
+                    "Распознавание текста (OCR)",
+                    "Установите пакеты tesseract, tesseract-data-rus и tesseract-data-eng",
+                )
+            } else {
+                (
+                    "Text recognition (OCR)",
+                    "Install tesseract, tesseract-data-rus and tesseract-data-eng",
+                )
+            }
+        }
         ComponentKind::Ocr => {
             if ru {
                 (
@@ -1309,6 +1322,19 @@ pub(crate) fn populate_component_rows(
                 hint.to_string()
             } else {
                 optional_speech_hint(&snap.stt_provider, ru)
+            };
+            #[cfg(target_os = "linux")]
+            let hint = if c.kind == ComponentKind::Ocr && c.installed {
+                match overlay_backend::ocr::check_default_language_data() {
+                    Ok(()) => hint,
+                    Err(failure) => {
+                        c.installed = false;
+                        c.detail.clear();
+                        super::vision_capture::ocr_failure_text(&failure, ru)
+                    }
+                }
+            } else {
+                hint
             };
             ComponentRow {
                 name: SharedString::from(name),
@@ -2535,6 +2561,14 @@ mod tests {
             component_row_copy(ComponentKind::Voices, false).0,
             "Voices (TTS)"
         );
+        if cfg!(target_os = "linux") {
+            for ru in [true, false] {
+                let (_, hint) = component_row_copy(ComponentKind::Ocr, ru);
+                assert!(hint.contains("tesseract-data-rus"));
+                assert!(hint.contains("tesseract-data-eng"));
+                assert!(!hint.contains("53"));
+            }
+        }
         assert_eq!(
             component_row_copy(ComponentKind::Ocr, false).0,
             "Text recognition (OCR)"

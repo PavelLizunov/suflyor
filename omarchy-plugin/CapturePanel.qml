@@ -22,7 +22,7 @@ PanelWindow {
   property int padding: Style.spacing.popupPadding
   property int margin: Style.gapsOut
   property var borderSpec: Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2)))
-  default property alias contentItem: holder.children
+  default property alias panelItems: holder.children
 
   readonly property var anchorWindow: anchorItem ? anchorItem.QsWindow.window : null
   readonly property string barPos: bar ? bar.position : "top"
@@ -41,7 +41,7 @@ PanelWindow {
   function close() { if (owner && typeof owner.close === "function") owner.close(); else open = false }
   TransformWatcher { id: watcher; a: root.anchorWindow ? root.anchorWindow.contentItem : null; b: root.anchorItem }
   readonly property point anchorPosition: {
-    watcher.transform
+    const transform = watcher.transform // Re-evaluate the anchor after a bar move.
     return anchorWindow && anchorItem ? anchorItem.mapToItem(anchorWindow.contentItem, 0, 0) : Qt.point(0, 0)
   }
   readonly property point cardPosition: {
@@ -95,6 +95,7 @@ PanelWindow {
   Variants {
     model: root.shown ? Quickshell.screens : []
     delegate: PanelWindow {
+      id: dismissal
       required property var modelData
       screen: modelData
       visible: root.shown
@@ -108,19 +109,23 @@ PanelWindow {
         anchors.fill: parent
         acceptedButtons: Qt.AllButtons
         onClicked: function(mouse) {
-          var same = root.screen && modelData.name === root.screen.name
-          var edge = root.barThickness + root.margin
-          var inBar = same && (root.barPos === "bottom" ? mouse.y >= height - edge
+          const same = root.screen && dismissal.modelData.name === root.screen.name
+          const edge = root.barThickness + root.margin
+          const inBar = same && (root.barPos === "bottom" ? mouse.y >= height - edge
             : root.barPos === "left" ? mouse.x <= edge
             : root.barPos === "right" ? mouse.x >= width - edge : mouse.y <= edge)
-          if (inBar && root.bar && root.anchorWindow && root.bar.clickTargets) {
-            var targets = root.bar.clickTargets
-            for (var i = targets.length - 1; i >= 0; i--) {
-              var item = targets[i]
-              if (!item || !item.triggerPress || !item.visible || item.opacity === 0) continue
+          const click = mouse.button === Qt.LeftButton || mouse.button === Qt.MiddleButton || mouse.button === Qt.RightButton
+          if (click && inBar && root.bar && root.anchorWindow && root.bar.clickTargets) {
+            // Dismissal surfaces use screen coordinates. Match the shell's
+            // bar-local hit test, including clipping by collapsed drawers.
+            const px = root.barPos === "right" ? mouse.x - (root.screenW - root.anchorWindow.width) : mouse.x
+            const py = root.barPos === "bottom" ? mouse.y - (root.screenH - root.anchorWindow.height) : mouse.y
+            const targets = root.bar.clickTargets
+            for (let i = targets.length - 1; i >= 0; i--) {
+              const item = targets[i]
+              if (!item || !item.triggerPress || !item.mapFromItem) continue
               if (root.bar.targetBelongsToWindow && !root.bar.targetBelongsToWindow(item, root.anchorWindow)) continue
-              var point = item.mapFromItem(root.anchorWindow.contentItem, mouse.x, mouse.y)
-              if (point.x >= 0 && point.y >= 0 && point.x < item.width && point.y < item.height) {
+              if (Commons.Util.itemContainsPoint(item, root.anchorWindow.contentItem, px, py)) {
                 item.triggerPress(mouse.button)
                 return
               }

@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Layouts
 import qs.Commons
 import qs.Commons as Commons
 import "controls" as C
@@ -16,11 +17,11 @@ Column {
   readonly property var readiness: [
     { label: "AI (answers)", level: win ? win.prop("diag-ai-level", 0) : 0, detail: win ? win.prop("diag-ai-detail", "") : "" },
     { label: "Speech recognition (STT)", level: win ? win.prop("diag-stt-level", 0) : 0, detail: win ? win.prop("diag-stt-detail", "") : "" },
-    { label: "Screenshots", level: win ? win.prop("diag-vision-level", 3) : 3, detail: (win ? win.prop("diag-vision-detail", "") : "") || (service ? service.tr("off", []) : "") },
+    { label: "Screenshots", level: win ? win.prop("diag-vision-level", 3) : 3, detail: (win ? win.prop("diag-vision-detail", "") : "") || (service ? service.tr("Off", []) : "") },
     { label: "Microphone", level: win ? win.prop("diag-mic-level", 3) : 3, detail: (win ? win.prop("diag-mic-detail", "") : "") || (service ? service.tr("default", []) : "") },
     { label: "System audio", level: win ? win.prop("diag-sys-level", 3) : 3, detail: (win ? win.prop("diag-sys-detail", "") : "") || (service ? service.tr("default", []) : "") },
     { label: "Global hotkeys", level: hotkeysLevel, detail: hotkeysLevel === 3 ? (service ? service.tr("registering…", []) : "") : hotkeysFailed !== "" ? (service ? service.tr("conflict: {}", [hotkeysFailed]) : "") : hotkeysDetail !== "" ? hotkeysDetail : (service ? service.tr("hotkey system unavailable", []) : "") },
-    { label: "Stealth", level: 3, detail: service ? service.tr((win ? win.prop("diag-stealth-on", false) : false) ? "on — verify with a screen-share preview" : "off", []) : "" }
+    { label: "Stealth", level: 3, detail: service ? service.tr((win ? win.prop("diag-stealth-on", false) : false) ? "On. Check the screen-sharing preview." : "Off", []) : "" }
   ]
   height: implicitHeight
   padding: Style.space(20)
@@ -37,44 +38,49 @@ Column {
     C.SettingsSeparator {}
     Repeater {
       model: root.readiness
-      delegate: Item {
+      delegate: ColumnLayout {
         id: row
         required property var modelData
         width: parent.width
-        implicitHeight: Math.max(label.implicitHeight, levelText.implicitHeight, detail.implicitHeight) + Style.space(8)
-        height: implicitHeight
-        C.SettingsCaption {
-          id: label
-          x: Style.space(4)
-          y: Style.space(4)
-          width: Math.min(Style.space(150), row.width * 0.3)
-          text: root.service ? root.service.tr(row.modelData.label, []) : ""
-          color: Commons.Color.foreground
-          font.pixelSize: Style.font.body
-          font.weight: Font.DemiBold
+        spacing: Style.spacing.xs
+        readonly property string result: !root.service ? "" : root.service.tr(
+          modelData.level === 0 ? "Working"
+          : modelData.level === -1 ? "Checking…"
+          : modelData.level === 1 ? "No signal"
+          : modelData.level === 2 ? "Not set up"
+          : modelData.level === 4 ? "Error" : "", [])
+        RowLayout {
+          Layout.fillWidth: true
+          spacing: Style.spacing.lg
+          C.SettingsCaption {
+            id: label
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            Layout.alignment: Qt.AlignTop
+            text: root.service ? root.service.tr(row.modelData.label, []) : ""
+            color: Commons.Color.foreground
+            font.pixelSize: Style.font.body
+            font.weight: Font.DemiBold
+          }
+          C.SettingsCaption {
+            visible: text !== ""
+            Layout.maximumWidth: row.width * 0.48
+            Layout.minimumWidth: 0
+            Layout.alignment: Qt.AlignTop
+            text: row.result
+            horizontalAlignment: Text.AlignRight
+            color: row.modelData.level === 0 ? Commons.Color.accent
+              : row.modelData.level === -1 ? Commons.Color.foreground : Commons.Color.urgent
+            font.pixelSize: Style.font.body
+            font.bold: true
+          }
         }
         C.SettingsCaption {
-          id: levelText
-          x: label.x + label.width + Style.space(10)
-          y: Style.space(4)
-          width: Math.min(Style.space(100), row.width * 0.23)
-          text: root.service ? root.service.tr(row.modelData.level === 0 ? "Ready"
-            : row.modelData.level === -1 ? "checking…"
-            : row.modelData.level === 1 ? "No signal"
-            : row.modelData.level === 2 ? "Not configured"
-            : row.modelData.level === 4 ? "Error" : "—", []) : ""
-          color: row.modelData.level === 0 ? Commons.Color.accent
-            : row.modelData.level === 1 || row.modelData.level === 2 || row.modelData.level === 4 ? Commons.Color.urgent : Commons.Util.alpha(Commons.Color.foreground, 0.86)
-          font.pixelSize: Style.font.body
-          font.bold: true
-        }
-        C.SettingsCaption {
-          id: detail
-          x: levelText.x + levelText.width + Style.space(10)
-          y: Style.space(4)
-          width: Math.max(0, row.width - x - Style.space(4))
+          Layout.fillWidth: true
+          Layout.minimumWidth: 0
           text: row.modelData.detail
-          font.pixelSize: Style.font.body
+          visible: text !== "" && text !== label.text && text !== row.result
+            && !(row.modelData.level === 0 && root.service && [root.service.tr("OK", []), root.service.tr("Done", [])].includes(text))
         }
       }
     }

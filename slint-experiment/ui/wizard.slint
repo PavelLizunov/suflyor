@@ -166,7 +166,10 @@ component SummaryRow inherits Rectangle {
     private property <length> heading-height: max(name.preferred-height, result.preferred-height);
     horizontal-stretch: 1;
     min-width: 0px;
-    height: self.detail == "" ? self.heading-height
+    private property <bool> show-detail: self.detail != "" && self.detail != "—"
+        && self.detail != self.label && self.detail != self.status
+        && !(self.status == @tr("OK") && self.detail == @tr("Done"));
+    height: !self.show-detail ? self.heading-height
         : self.stacked ? self.heading-height + Metrics.space-xs + explanation.preferred-height
         : max(self.heading-height, explanation.preferred-height);
     name := Text {
@@ -187,7 +190,7 @@ component SummaryRow inherits Rectangle {
         color: root.tone;
     }
     explanation := Text {
-        text: root.detail;
+        text: root.show-detail ? root.detail : "";
         x: root.stacked ? 0px : result.x + result.width + Metrics.space-sm;
         y: root.stacked ? root.heading-height + Metrics.space-xs : 0px;
         width: max(0px, root.width - self.x);
@@ -318,9 +321,9 @@ export component WizardWindow inherits Window {
     // Maps a diagnostics level int → text + colour, identical convention to the
     // Diagnostics tab (-1 checking · 0 ok · 2 not-configured · 4 needs-attention).
     function level-text(lvl: int) -> string {
-        if (lvl == -1) { return @tr("checking…"); }
+        if (lvl == -1) { return @tr("Checking…"); }
         if (lvl == 0) { return @tr("OK"); }
-        if (lvl == 2) { return @tr("Not configured"); }
+        if (lvl == 2) { return @tr("Not set up"); }
         if (lvl == 4) { return @tr("Needs attention"); }
         return @tr("Not verified");
     }

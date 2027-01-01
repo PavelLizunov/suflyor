@@ -1372,12 +1372,12 @@ export component SettingsWindow inherits Window {
                         for row in [
                             { label: @tr("AI (answers)"), level: root.diag-ai-level, detail: root.diag-ai-detail },
                             { label: @tr("Speech recognition (STT)"), level: root.diag-stt-level, detail: root.diag-stt-detail },
-                            { label: @tr("Screenshots"), level: root.diag-vision-level, detail: root.diag-vision-detail == "" ? @tr("off") : root.diag-vision-detail },
+                            { label: @tr("Screenshots"), level: root.diag-vision-level, detail: root.diag-vision-detail == "" ? @tr("Off") : root.diag-vision-detail },
                             { label: @tr("Microphone"), level: root.diag-mic-level, detail: root.diag-mic-detail == "" ? @tr("default") : root.diag-mic-detail },
                             { label: @tr("System audio"), level: root.diag-sys-level, detail: root.diag-sys-detail == "" ? @tr("default") : root.diag-sys-detail },
                             // Detail precedence is load-bearing: registering (level 3) → conflict (failed non-empty) → ok list → unavailable. Keep `failed` checked BEFORE `detail` so a conflict is never hidden behind the registered list.
                             { label: @tr("Global hotkeys"), level: root.diag-hotkeys-level, detail: root.diag-hotkeys-level == 3 ? @tr("registering…") : (root.diag-hotkeys-failed != "" ? @tr("conflict: {}", root.diag-hotkeys-failed) : (root.diag-hotkeys-detail != "" ? root.diag-hotkeys-detail : @tr("hotkey system unavailable"))) },
-                            { label: @tr("Stealth"), level: 3, detail: root.diag-stealth-on ? @tr("on — verify with a screen-share preview") : @tr("off") },
+                            { label: @tr("Stealth"), level: 3, detail: root.diag-stealth-on ? @tr("On. Check the screen-sharing preview.") : @tr("Off") },
                         ] : WrapBlock {
                             spacing: Metrics.space-xs;
                             HorizontalLayout {
@@ -1392,7 +1392,7 @@ export component SettingsWindow inherits Window {
                                 }
                                 if row.level != 3 : Text {
                                     text: row.level == 0 ? @tr("Working")
-                                        : row.level == -1 ? @tr("checking…")
+                                        : row.level == -1 ? @tr("Checking…")
                                         : row.level == 1 ? @tr("No signal")
                                         : row.level == 2 ? @tr("Not set up")
                                         : @tr("Error");
@@ -1404,7 +1404,9 @@ export component SettingsWindow inherits Window {
                                     horizontal-alignment: right;
                                 }
                             }
-                            if row.detail != "" : Text {
+                            if row.detail != "" && row.detail != row.label
+                                && !(row.level == 0 && (row.detail == @tr("OK") || row.detail == @tr("Done") || row.detail == @tr("Working")))
+                                && !(row.level == -1 && row.detail == @tr("Checking…")) : Text {
                                 text: row.detail;
                                 font-size: Metrics.font-label;
                                 color: Theme.text-secondary;

@@ -110,14 +110,27 @@ fn check_slurp_status(output: &Output) -> Result<(), RegionSelectionError> {
     })
 }
 
+// Use slurp's own outline and dimensions. No identifying text, desktop
+// notification or additional surface can leak into the selected image.
+fn region_options(mode: overlay_backend::vision::VisionMode) -> [&'static str; 5] {
+    use overlay_backend::vision::VisionMode;
+    let (color, weight) = match mode {
+        VisionMode::Describe | VisionMode::TestPractice => ("#65DBFF", "2"),
+        VisionMode::Translate => ("#FFD46B", "3"),
+        VisionMode::Ocr => ("#96FFAC", "4"),
+    };
+    ["-d", "-c", color, "-w", weight]
+}
+
 /// Prompt the user to select a screen region via `slurp`, then capture it via `grim`.
 ///
 /// Runs `before_capture` after selection, immediately before starting `grim`.
 /// Returns the captured BGRA frame and the region's global origin `(x, y)`.
 pub fn capture_region(
+    mode: overlay_backend::vision::VisionMode,
     before_capture: impl FnOnce(),
 ) -> Result<(CapturedBgra, i32, i32), Box<dyn Error>> {
-    let slurp_out = run_cmd("120s", "slurp", &[])?;
+    let slurp_out = run_cmd("120s", "slurp", &region_options(mode))?;
     check_slurp_status(&slurp_out)?;
 
     let slurp_str =
@@ -438,6 +451,21 @@ fn parse_ppm(data: &[u8]) -> Result<CapturedBgra, Box<dyn Error>> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
+
+    #[test]
+    fn region_actions_differ_in_both_stroke_and_color() {
+        use overlay_backend::vision::VisionMode::{Describe, Ocr, TestPractice, Translate};
+        let modes = [Describe, Translate, Ocr];
+        for (i, &mode) in modes.iter().enumerate() {
+            let options = region_options(mode);
+            assert_eq!(options[0], "-d");
+            for &other in &modes[..i] {
+                assert_ne!(options[2], region_options(other)[2]);
+                assert_ne!(options[4], region_options(other)[4]);
+            }
+        }
+        assert_eq!(region_options(Describe), region_options(TestPractice));
+    }
 
     #[test]
     fn slurp_status_distinguishes_cancellation_from_failures() {

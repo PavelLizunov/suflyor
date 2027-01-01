@@ -58,9 +58,9 @@ Item {
   readonly property bool verified: checks.every(function(check) { return check.level === 0 })
   readonly property bool needsAttention: checks.some(function(check) { return check.level === 4 })
   function levelText(level) {
-    if (level === -1) return tr("checking…")
+    if (level === -1) return tr("Checking…")
     if (level === 0) return tr("OK")
-    if (level === 2) return tr("Not configured")
+    if (level === 2) return tr("Not set up")
     if (level === 4) return tr("Needs attention")
     return tr("Not verified")
   }
@@ -394,7 +394,9 @@ Item {
                       Layout.fillWidth: true
                       Layout.columnSpan: summaryRow.columns === 2 ? 2 : 1
                       Layout.minimumWidth: 0
-                      visible: text !== ""
+                      visible: text !== "" && text !== "—" && text !== summaryRow.modelData.title
+                        && text !== root.levelText(summaryRow.modelData.level)
+                        && !(summaryRow.modelData.level === 0 && text === root.tr("Done"))
                       text: summaryRow.modelData.summary
                     }
                   }
