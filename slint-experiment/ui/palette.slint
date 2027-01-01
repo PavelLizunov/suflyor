@@ -149,8 +149,8 @@ export component PaletteWindow inherits Window {
                         accessible-role: button;
                         accessible-label: chip;
                         accessible-action-default => { root.chip-clicked(chip); }
-                        border-color: keys.has-focus || hit.has-hover ? Theme.accent : Theme.border-strong;
-                        border-width: keys.has-focus ? 2px : 1px;
+                        border-color: chip-keys.has-focus || hit.has-hover ? Theme.accent : Theme.border-strong;
+                        border-width: chip-keys.has-focus ? 2px : 1px;
                         border-radius: Metrics.radius-control;
                         height: 26px;
                         Text {
@@ -163,7 +163,7 @@ export component PaletteWindow inherits Window {
                             horizontal-alignment: center;
                             overflow: elide;
                         }
-                        keys := FocusScope {
+                        chip-keys := FocusScope {
                             key-pressed(event) => {
                                 if event.text == Key.Return || event.text == Key.Space {
                                     if !event.repeat { root.chip-clicked(chip); }
