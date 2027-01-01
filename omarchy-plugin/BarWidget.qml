@@ -35,9 +35,16 @@ Ui.BarWidget {
   readonly property var hostWindow: root.QsWindow.window
   readonly property point markPosition: {
     const transform = markWatcher.transform // Invalidate when the bar moves.
-    return root.hostWindow ? root.mapToItem(root.hostWindow.contentItem, 0, 0) : Qt.point(0, 0)
+    if (!root.hostWindow || !root.hostWindow.screen) return Qt.point(0, 0)
+    const p = button.mapToItem(root.hostWindow.contentItem, 0, 0)
+    // The marker is a separate layer surface. Its margins start at the
+    // output origin, whereas mapToItem returns coordinates inside the bar.
+    const edge = root.hostWindow.surfaceEdge || (root.bar ? root.bar.position : "top")
+    const x = edge === "right" ? root.hostWindow.screen.width - root.hostWindow.width : 0
+    const y = edge === "bottom" ? root.hostWindow.screen.height - root.hostWindow.height : 0
+    return Qt.point(x + p.x, y + p.y)
   }
-  TransformWatcher { id: markWatcher; a: root.hostWindow ? root.hostWindow.contentItem : null; b: root }
+  TransformWatcher { id: markWatcher; a: root.hostWindow ? root.hostWindow.contentItem : null; b: button }
 
   readonly property bool sessionActive: running && p("timer-active", false)
   readonly property bool sessionPaused: sessionActive && p("session-paused", false)

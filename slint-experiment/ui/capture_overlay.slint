@@ -37,6 +37,7 @@ export component CaptureOverlay inherits Window {
     in-out property <bool> translate-mode: false;
     in-out property <bool> practice-mode: false;
     in property <bool> ocr-mode: false;
+    in property <bool> ocr-via-model: false;
 
     // Normalised selection rect.
     property <length> rx: min(root.sx, root.ex);
@@ -134,8 +135,10 @@ export component CaptureOverlay inherits Window {
         hint := Text {
             width: max(0px, parent.width - 20px);
             wrap: word-wrap;
-            text: @tr("Drag to select a region · Esc / right-click to cancel");
-            color: #e8e8ec;
+            text: root.ocr-mode && root.ocr-via-model
+                ? @tr("No local OCR. Drag to send the selection to your screenshot model. Esc cancels.")
+                : @tr("Drag to select a region · Esc / right-click to cancel");
+            color: root.ocr-mode && root.ocr-via-model ? #ffde8a : #e8e8ec;
             font-size: Metrics.font-body;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -216,16 +219,16 @@ export component CaptureOverlay inherits Window {
             padding: Metrics.border-focus;
             spacing: Metrics.border-thin;
             if root.ocr-mode : HorizontalLayout {
-            padding-left: Metrics.space-sm;
-            padding-right: Metrics.space-sm;
-            Text {
-                text: @tr("Screen text");
-                color: Theme.text-primary;
-                font-size: Metrics.font-body;
-                vertical-alignment: center;
+                padding-left: Metrics.space-sm;
+                padding-right: Metrics.space-sm;
+                Text {
+                    text: root.ocr-via-model ? @tr("Send to model") : @tr("Screen text");
+                    color: root.ocr-via-model ? Theme.warning : Theme.text-primary;
+                    font-size: Metrics.font-body;
+                    vertical-alignment: center;
+                }
             }
-        }
-        if !root.ocr-mode : HorizontalLayout {
+            if !root.ocr-mode : HorizontalLayout {
                 spacing: Metrics.border-thin;
                 for label[index] in [root.practice-mode ? @tr("Practice") : @tr("Description"), @tr("Translation")] : Rectangle {
                     private property <bool> active: root.translate-mode == (index == 1);

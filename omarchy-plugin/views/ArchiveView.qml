@@ -107,6 +107,7 @@ Item {
           }
         }
         Ui.Button {
+          focusable: true
           text: root.tr(root.managing ? "Done" : "Manage recordings")
           visible: !root.unavailable
           enabled: !root.p("retranscribe-busy", false) && root.renamingIndex < 0
@@ -132,12 +133,14 @@ Item {
           onTextEdited: root.set("storage-limit", text)
         }
         Ui.Button {
+          focusable: true
           visible: search.text === ""
           text: root.tr("Select latest")
           enabled: quantity.acceptableInput && results.rows.length > 0
           onClicked: root.call("storage-select", [-2, ""])
         }
         Ui.Button {
+          focusable: true
           enabled: root.p("storage-count", 0) > 0
           text: root.tr("Clear selection")
           onClicked: root.call("storage-select", [-1, ""])

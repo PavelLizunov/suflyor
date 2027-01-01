@@ -176,6 +176,14 @@ distinct finding, independent of the number of repeated frames.
 | D-412 | P2 | Source verified | Without an OCR executable, reading the screen can silently pass a region to a configured image model. The selection UI does not distinguish it from local OCR. |
 | D-413 | P2 | Reproduced | A paged toolbar leaves the last 39 units of the Russian microphone action at width 1050 or an 8-unit lock fragment at width 640. The clipped part remains clickable. |
 | D-414 | P3 | Reproduced | Previous and next controls in the paged bar sit 3 logical units lower than the actions in the same row. |
+| D-415 | P2 | Source verified | The setup summary and step indicator mark screen capture protection as complete without checking that the requested rule was applied. |
+| D-416 | P3 | Source verified | A panel uses the shell default thickness on screens with a larger cutout. The plugin API does not expose barSizeFor. |
+| D-417 | P2 | Source verified | Enter on a new Omarchy transcript search can arrive before the first result count and silently do nothing. |
+| D-418 | P2 | Source verified | Omarchy archive management and selection actions use pointer-only shell buttons. Keyboard navigation skips them. |
+| D-419 | P2 | Source verified | If opening the transcript player fails, a new player can start with the default rate and volume while the controls still display the edited values. |
+| D-420 | P2 | Source verified | The Omarchy player names the seek and volume controls but the shell sliders do not implement keyboard adjustment. |
+| D-421 | P3 | Source verified | The settings picker lacks the shell’s j and k traversal on an open list. Several detached selectors only announce the current option. |
+| D-422 | P2 | Source verified | Recording or transcription failures in follow-up questions use a short source badge. The distinguishing part of a long error is elided. |
 
 ## Settings and model discovery, 2026-12-31
 

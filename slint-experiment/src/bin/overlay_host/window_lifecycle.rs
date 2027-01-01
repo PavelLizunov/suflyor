@@ -646,7 +646,8 @@ impl WindowRegistry {
             if let Ok(hwnd) = grab_hwnd(wz.window()) {
                 apply_stealth_one(hwnd, on);
             }
-            wz.set_stealth_on(on);
+            wz.set_stealth_on(global_stealth());
+            wz.set_stealth_effective(global_stealth_effective());
         }
         // 🆘 Help window (FIX #6 — previously dropped from some loops).
         if let Some(h) = self.help.borrow().as_ref() {

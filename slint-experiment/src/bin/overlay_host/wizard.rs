@@ -686,6 +686,7 @@ pub(crate) fn open_wizard(
         if let Some(existing) = slot.as_ref() {
             RETURN_FROM_SETTINGS.with_borrow_mut(|slot| *slot = None);
             if existing.window().is_visible() {
+                existing.set_stealth_effective(super::global_stealth_effective());
                 if !matches!(entry, WizardEntry::Resume) {
                     select_entry(existing, entry);
                 }
@@ -897,6 +898,7 @@ fn select_entry(w: &WizardWindow, entry: WizardEntry) {
 }
 
 fn present_wizard(win: &WizardWindow) {
+    win.set_stealth_effective(super::global_stealth_effective());
     present_window_stealth_aware(win, |hwnd| {
         // Keep these transient overlay windows out of the taskbar + Alt-Tab,
         // like the bar/tiles — otherwise under stealth they leak an existence

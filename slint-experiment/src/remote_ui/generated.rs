@@ -1893,6 +1893,7 @@ struct CaptureOverlayProps {
     dragging: bool,
     frozen: slint::Image,
     ocr_mode: bool,
+    ocr_via_model: bool,
     practice_mode: bool,
     shown: bool,
     translate_mode: bool,
@@ -1903,6 +1904,7 @@ impl Default for CaptureOverlayProps {
             dragging: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             frozen: Default::default(),
             ocr_mode: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            ocr_via_model: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             practice_mode: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             shown: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             translate_mode: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
@@ -1956,6 +1958,13 @@ impl CaptureOverlay {
     }
     pub fn get_ocr_mode(&self) -> bool {
         self.0.props.borrow().ocr_mode.clone()
+    }
+    pub fn set_ocr_via_model(&self, value: bool) {
+        self.0.base.send_prop("ocr-via-model", value.to_json());
+        self.0.props.borrow_mut().ocr_via_model = value;
+    }
+    pub fn get_ocr_via_model(&self) -> bool {
+        self.0.props.borrow().ocr_via_model.clone()
     }
     pub fn set_practice_mode(&self, value: bool) {
         self.0.base.send_prop("practice-mode", value.to_json());
@@ -2027,6 +2036,7 @@ impl RemoteObject for CaptureOverlayInner {
         m.insert("dragging".into(), p.dragging.to_json());
         m.insert("frozen".into(), p.frozen.to_json());
         m.insert("ocr-mode".into(), p.ocr_mode.to_json());
+        m.insert("ocr-via-model".into(), p.ocr_via_model.to_json());
         m.insert("practice-mode".into(), p.practice_mode.to_json());
         m.insert("shown".into(), p.shown.to_json());
         m.insert("translate-mode".into(), p.translate_mode.to_json());
@@ -18702,6 +18712,7 @@ struct WizardWindowProps {
     setup_action: i32,
     setup_busy: bool,
     setup_detail: slint::SharedString,
+    stealth_effective: bool,
     stealth_on: bool,
     step: i32,
     strata_tune_minutes: i32,
@@ -18755,6 +18766,7 @@ impl Default for WizardWindowProps {
             setup_action: Default::default(),
             setup_busy: Default::default(),
             setup_detail: Default::default(),
+            stealth_effective: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             stealth_on: Default::default(),
             step: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             strata_tune_minutes: Default::default(),
@@ -19079,6 +19091,13 @@ impl WizardWindow {
     }
     pub fn get_setup_detail(&self) -> slint::SharedString {
         self.0.props.borrow().setup_detail.clone()
+    }
+    pub fn set_stealth_effective(&self, value: bool) {
+        self.0.base.send_prop("stealth-effective", value.to_json());
+        self.0.props.borrow_mut().stealth_effective = value;
+    }
+    pub fn get_stealth_effective(&self) -> bool {
+        self.0.props.borrow().stealth_effective.clone()
     }
     pub fn set_stealth_on(&self, value: bool) {
         self.0.base.send_prop("stealth-on", value.to_json());
@@ -19721,6 +19740,7 @@ impl RemoteObject for WizardWindowInner {
         m.insert("setup-action".into(), p.setup_action.to_json());
         m.insert("setup-busy".into(), p.setup_busy.to_json());
         m.insert("setup-detail".into(), p.setup_detail.to_json());
+        m.insert("stealth-effective".into(), p.stealth_effective.to_json());
         m.insert("stealth-on".into(), p.stealth_on.to_json());
         m.insert("step".into(), p.step.to_json());
         m.insert(

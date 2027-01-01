@@ -28,8 +28,13 @@ PanelWindow {
   readonly property string barPos: bar ? bar.position : "top"
   readonly property real screenW: screen ? screen.width : 0
   readonly property real screenH: screen ? screen.height : 0
-  readonly property real barThickness: !bar ? 0
-    : (typeof bar.barSizeFor === "function" && screen ? bar.barSizeFor(screen.name) : bar.barSize)
+  readonly property real barThickness: {
+    if (!bar) return 0
+    // The plugin API exposes the default size only. Use this monitor's
+    // actual surface when the bar is taller to clear a display cutout.
+    const size = anchorWindow ? anchorWindow.surfaceThickness : 0
+    return size > 0 ? size : bar.barSize
+  }
   readonly property int insetY: padding * 2 + Border.top(borderSpec) + Border.bottom(borderSpec)
   readonly property int availableW: Math.max(1, screenW - ((barPos === "left" || barPos === "right") ? barThickness + margin * 2 : margin * 2))
   readonly property int availableH: Math.max(1, screenH - ((barPos === "top" || barPos === "bottom") ? barThickness + margin * 2 : margin * 2))

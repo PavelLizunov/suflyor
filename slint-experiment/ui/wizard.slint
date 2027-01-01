@@ -224,6 +224,8 @@ export component WizardWindow inherits Window {
     in-out property <int> mic-level: 3;   in-out property <string> mic-detail;
     in-out property <int> sys-level: 3;   in-out property <string> sys-detail;
     in-out property <bool> stealth-on;
+    in property <bool> stealth-effective: false;
+    private property <bool> stealth-warning: !Platform.is-macos && root.stealth-on && !root.stealth-effective;
     in-out property <string> summary-ai;
     in-out property <string> summary-stt;
     in-out property <string> summary-mic;
@@ -333,9 +335,9 @@ export component WizardWindow inherits Window {
         return Theme.text-secondary;
     }
     // Manual summary: a skipped check is "not verified", never "configured".
-    // "Done" is claimed only when all four live checks actually passed.
-    private property <bool> all-checks-passed: root.ai-level == 0 && root.stt-level == 0 && root.mic-level == 0 && root.sys-level == 0;
-    private property <bool> any-check-failed: root.ai-level == 4 || root.stt-level == 4 || root.mic-level == 4 || root.sys-level == 4;
+    // A requested protection rule must be applied as well as the four live checks.
+    private property <bool> all-checks-passed: root.ai-level == 0 && root.stt-level == 0 && root.mic-level == 0 && root.sys-level == 0 && !root.stealth-warning;
+    private property <bool> any-check-failed: root.ai-level == 4 || root.stt-level == 4 || root.mic-level == 4 || root.sys-level == 4 || root.stealth-warning;
     function summary-text(lvl: int) -> string {
         if (lvl == 0) { return @tr("OK"); }
         if (lvl == 4) { return @tr("Needs attention"); }
@@ -382,7 +384,7 @@ export component WizardWindow inherits Window {
                     RailStep { num: "3"; label: @tr("STT"); state: root.step == 2 ? 1 : (root.step > 2 ? 2 : 0); level: root.stt-level; }
                     RailStep { num: "4"; label: @tr("Microphone"); state: root.step == 3 ? 1 : (root.step > 3 ? 2 : 0); level: root.mic-level; }
                     RailStep { num: "5"; label: @tr("System audio"); state: root.step == 4 ? 1 : (root.step > 4 ? 2 : 0); level: root.sys-level; }
-                    RailStep { num: "6"; label: @tr("Stealth"); state: root.step == 5 ? 1 : (root.step > 5 ? 2 : 0); }
+                    RailStep { num: "6"; label: @tr("Stealth"); state: root.step == 5 ? 1 : (root.step > 5 ? 2 : 0); level: root.stealth-warning ? 4 : 0; }
                     RailStep { num: "7"; label: @tr("Done"); state: root.step == 6 ? 1 : 0; }
                     Rectangle { vertical-stretch: 1; }
                     Button {
@@ -686,6 +688,12 @@ export component WizardWindow inherits Window {
                                 Text { text: @tr("Hide Suflyor windows from screen capture"); color: Theme.text-primary; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; }
                                 Switch { horizontal-stretch: 0; checked <=> root.stealth-on; toggled => { root.stealth-toggled(self.checked); } }
                             }
+                            if root.stealth-warning : Text {
+                                text: @tr("Capture hiding unavailable");
+                                color: Theme.warning;
+                                font-weight: 700;
+                                wrap: word-wrap;
+                            }
                             Text {
                                 text: Platform.is-macos
                                     ? @tr("macOS has no public API that can hide the overlay from other screen-sharing apps. Suflyor only excludes its own windows from its own screenshots.")
@@ -736,6 +744,12 @@ export component WizardWindow inherits Window {
                                 status: root.summary-text(root.sys-level);
                                 tone: root.summary-color(root.sys-level);
                                 detail: root.summary-sys;
+                            }
+                            if root.stealth-warning : SummaryRow {
+                                label: @tr("Stealth");
+                                status: root.summary-text(4);
+                                tone: root.summary-color(4);
+                                detail: @tr("Capture hiding unavailable");
                             }
                             SettingsAction { caption: @tr("Open diagnostics"); clicked => { root.open-diagnostics(); } }
                         }

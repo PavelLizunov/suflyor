@@ -326,10 +326,10 @@ fn assert_paging_at_default_width(chips: &ChipLabels, back: &str, next: &str) {
     }
 }
 
-fn check_capture_picker(labels: [&str; 4]) {
+fn check_capture_picker(labels: [&str; 5]) {
     use slint::platform::{PointerEventButton, WindowEvent};
 
-    let [describe, practice, translate, ocr] = labels;
+    let [describe, practice, translate, ocr, send] = labels;
     let overlay = ui::CaptureOverlay::new().expect("create picker");
     let window = overlay.window();
     window.set_size(LogicalSize::new(1024.0, 768.0));
@@ -364,9 +364,16 @@ fn check_capture_picker(labels: [&str; 4]) {
         }
     }
     overlay.set_ocr_mode(true);
-    assert!(ElementHandle::find_by_accessible_label(&overlay, ocr)
-        .next()
-        .is_some());
+    for via_model in [false, true, false] {
+        overlay.set_ocr_via_model(via_model);
+        let (shown, hidden) = if via_model { (send, ocr) } else { (ocr, send) };
+        assert!(ElementHandle::find_by_accessible_label(&overlay, shown)
+            .next()
+            .is_some());
+        assert!(ElementHandle::find_by_accessible_label(&overlay, hidden)
+            .next()
+            .is_none());
+    }
     for name in [describe, practice, translate] {
         assert!(ElementHandle::find_by_accessible_label(&overlay, name)
             .next()
@@ -790,7 +797,13 @@ fn open_tile_controls_stay_inside_1280_in_english_and_russian() {
         "Save name",
         "Cancel",
     );
-    check_capture_picker(["Description", "Practice", "Translation", "Screen text"]);
+    check_capture_picker([
+        "Description",
+        "Practice",
+        "Translation",
+        "Screen text",
+        "Send to model",
+    ]);
     check_answer_transport([
         "Back 10 seconds",
         "Pause / resume reading aloud",
@@ -832,7 +845,13 @@ fn open_tile_controls_stay_inside_1280_in_english_and_russian() {
         "Сохранить название",
         "Отмена",
     );
-    check_capture_picker(["Описание", "Тренировка", "Перевод", "Текст с экрана"]);
+    check_capture_picker([
+        "Описание",
+        "Тренировка",
+        "Перевод",
+        "Текст с экрана",
+        "Отправить модели",
+    ]);
     check_answer_transport([
         "Назад на 10 секунд",
         "Пауза / продолжение озвучки",

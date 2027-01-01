@@ -3468,3 +3468,9 @@ msgstr "Показано только начало. Чтобы увидеть в
 
 msgid "Code"
 msgstr "Код"
+
+msgid "No local OCR. Drag to send the selection to your screenshot model. Esc cancels."
+msgstr "Распознавание на компьютере недоступно. Выделенную область получит модель для скриншотов. Esc для отмены."
+
+msgid "Send to model"
+msgstr "Отправить модели"

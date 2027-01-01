@@ -216,8 +216,21 @@ pub(crate) fn fire_f8_vision_capture(
         state.session_gen
     };
     let ocr_ready = matches!(mode, vision::VisionMode::Ocr) && local_ocr_available();
+    // slurp cannot disclose a change of destination before selection. Both
+    // Linux installers require Tesseract. If it disappears, keep the OCR
+    // command local even when a separate model is configured for screenshots.
     #[cfg(target_os = "linux")]
-    if ocr_ready {
+    if mode == vision::VisionMode::Ocr {
+        if !ocr_ready {
+            spawn_vision_notice(
+                events,
+                cfg,
+                "ocr_unavailable",
+                "Нет Tesseract. Установите tesseract, tesseract-data-rus и tesseract-data-eng. Снимок не отправлен.",
+                "Tesseract is missing. Install tesseract, tesseract-data-rus and tesseract-data-eng. No image was sent.",
+            );
+            return;
+        }
         if let Err(failure) = overlay_backend::ocr::check_default_language_data() {
             spawn_vision_notice(
                 events,
@@ -243,6 +256,15 @@ pub(crate) fn fire_f8_vision_capture(
             endpoint,
             mlx_pending,
         }
+    } else if mode == vision::VisionMode::Ocr {
+        spawn_vision_notice(
+            events,
+            cfg,
+            "ocr_unavailable",
+            "Для чтения с экрана установите Tesseract в разделе «Компоненты» или выберите модель в разделе «Скриншоты».",
+            "To read screen text, install Tesseract in Components or choose a model in Screenshots.",
+        );
+        return;
     } else {
         spawn_vision_notice(
             events,
@@ -420,6 +442,9 @@ pub(crate) fn fire_f8_vision_capture(
         win.set_translate_mode(mode == vision::VisionMode::Translate);
         win.set_practice_mode(mode == vision::VisionMode::TestPractice);
         win.set_ocr_mode(mode == vision::VisionMode::Ocr);
+        win.set_ocr_via_model(
+            mode == vision::VisionMode::Ocr && matches!(&route, CaptureRoute::Model { .. }),
+        );
         // Geometry is set on the still-hidden window, then show() lands it there.
         // GDI frames use physical pixels; ScreenCaptureKit is configured in macOS
         // screen points, matching Slint's logical coordinates on Retina displays.

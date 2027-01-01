@@ -129,7 +129,7 @@ Item {
             root.set("search-query", text)
             root.call("search-edited", [text])
           }
-          onAccepted: if (root.matches > 0) root.call("search-jump", [1])
+          onAccepted: if (text.trim()) root.call("search-jump", [1])
         }
         Tile.Label {
           visible: root.p("search-query", "") !== ""

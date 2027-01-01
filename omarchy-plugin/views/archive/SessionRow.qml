@@ -67,6 +67,7 @@ Rectangle {
         onVisibleChanged: if (visible) Qt.callLater(function() { if (rename.visible) rename.forceActiveFocus() })
       }
       Ui.Button {
+        focusable: true
         visible: root.renaming && !root.pending
         iconText: "\uf00c"
         text: root.view.tr("Save name")
@@ -74,6 +75,7 @@ Rectangle {
         onClicked: root.view.call("rename-confirmed", [root.rowIndex, root.row.id, rename.text])
       }
       Ui.Button {
+        focusable: true
         visible: root.renaming
         iconText: "\uf00d"
         text: root.view.tr("Cancel")

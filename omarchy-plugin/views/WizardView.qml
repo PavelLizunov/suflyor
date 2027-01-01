@@ -55,8 +55,11 @@ Item {
       summary: p("summary-sys", ""), button: tr("Check system audio"), callback: "sys-test-clicked",
       description: tr("Needed to hear the other side. Plays a short sound and checks that it is recorded.") }
   ]
-  readonly property bool verified: checks.every(function(check) { return check.level === 0 })
-  readonly property bool needsAttention: checks.some(function(check) { return check.level === 4 })
+  // The switch carries intent. Only the shell knows if Hyprland applied it.
+  readonly property bool protectionMissing: p("stealth-on", false)
+    && !(service && service.stealthRequested === true && service.stealthRuleApplied === true)
+  readonly property bool verified: !protectionMissing && checks.every(function(check) { return check.level === 0 })
+  readonly property bool needsAttention: protectionMissing || checks.some(function(check) { return check.level === 4 })
   function levelText(level) {
     if (level === -1) return tr("Checking…")
     if (level === 0) return tr("OK")
@@ -73,7 +76,7 @@ Item {
     { label: tr("STT"), level: p("stt-level", 3) },
     { label: tr("Microphone"), level: p("mic-level", 3) },
     { label: tr("System audio"), level: p("sys-level", 3) },
-    { label: tr("Stealth"), level: 0 },
+    { label: tr("Stealth"), level: protectionMissing ? 4 : 0 },
     { label: tr("Done"), level: 3 }
   ]
   // drag-start-requested / drag-moved are native-window chrome, owned by AuxLayer.
@@ -349,6 +352,13 @@ Item {
                   }
                 }
                 Tile.Label {
+                  visible: root.protectionMissing
+                  Layout.fillWidth: true
+                  text: root.tr("Capture hiding unavailable")
+                  color: Commons.Color.urgent
+                  font.bold: true
+                }
+                Tile.Label {
                   Layout.fillWidth: true
                   text: root.tr("Hyprland masks Suflyor windows and its bar mark with black rectangles in supported captures. It does not reveal the desktop behind them. Suflyor hides its own surfaces for its own screenshots. Other capture methods may ignore the rule.")
                 }
@@ -400,6 +410,13 @@ Item {
                       text: summaryRow.modelData.summary
                     }
                   }
+                }
+                Tile.Label {
+                  visible: root.protectionMissing
+                  Layout.fillWidth: true
+                  text: root.tr("Capture hiding unavailable")
+                  color: Commons.Color.urgent
+                  font.bold: true
                 }
                 Small.Action {
                   text: root.tr("Open diagnostics")
