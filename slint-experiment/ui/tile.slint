@@ -393,6 +393,9 @@ export component TileWindow inherits Window {
     private property <bool> reading-definition: root.tight && root.definition-open;
     private property <bool> scroll-question: root.tight && !root.select-mode;
     private property <bool> short-editor: root.short-tile && root.editing;
+    // At minimum height the dismissible notice temporarily uses the
+    // answer's space. Do not leave an interactive sliver behind it.
+    private property <bool> crowded: root.audio-notice != "" && root.editing && root.speak-active && root.height < 230px;
     private property <string> read-status: root.speak-loading ? @tr("Preparing voice...")
         : root.speak-paused ? @tr("Paused") : @tr("Reading aloud");
     private property <bool> definition-open: root.term-path.length > 0 && !root.select-mode && !root.defer-terms;
@@ -987,8 +990,10 @@ export component TileWindow inherits Window {
 
             if root.audio-notice != "" : HorizontalLayout {
                 spacing: Metrics.space-xs;
-                height: root.short-editor ? 26px : 36px;
+                height: root.crowded ? 30px : 36px;
                 warning := ScrollView {
+                    min-height: 0px;
+                    height: root.crowded ? 30px : 36px;
                     horizontal-stretch: 1;
                     content-width: self.visible-width;
                     content-height: max(self.visible-height, warning-text.preferred-height);
@@ -1061,7 +1066,7 @@ export component TileWindow inherits Window {
             // unconstrained → long Russian paragraphs overflowed the
             // dark fill area (user complaint "текст выходит за края").
             body-scroll := ScrollView {
-                visible: !root.select-mode && !root.reading-definition;
+                visible: !root.select-mode && !root.reading-definition && !root.crowded;
                 vertical-stretch: self.visible ? 1 : 0;
                 max-height: self.visible ? 100000px : 0px;
                 horizontal-stretch: 1;
@@ -1418,7 +1423,7 @@ export component TileWindow inherits Window {
                 }
             }
 
-            if root.select-mode && !root.capture-pending && root.select-shortened : Text {
+            if root.select-mode && !root.capture-pending && root.select-shortened && !root.crowded : Text {
                 text: @tr("Only the beginning is shown. Switch to Rich view for the full answer.");
                 color: Theme.warning;
                 font-size: Metrics.font-caption;
@@ -1430,7 +1435,8 @@ export component TileWindow inherits Window {
                 capture(a, c) => { root.capture-selection(-1, a, c); }
             }
 
-            if root.has-unread-followup && !root.capture-pending : HorizontalLayout {
+            if root.has-unread-followup && !root.capture-pending
+                && !(root.short-tile && (root.editing || root.audio-notice != "" || root.select-mode)) : HorizontalLayout {
                 alignment: center;
                 Rectangle {
                     min-width: followup-content.preferred-width;
@@ -1477,7 +1483,7 @@ export component TileWindow inherits Window {
             if root.editing : Rectangle {
                 private property <bool> single: root.marked-count == 1 || root.capture-pending;
                 height: !self.single ? review-actions.height
-                    : root.tight ? 56px : min(160px, root.height / 4) + Metrics.space-xs + review-actions.height;
+                    : root.crowded ? 46px : root.tight ? 56px : min(160px, root.height / 4) + Metrics.space-xs + review-actions.height;
                 if root.marked-count == 1 || root.capture-pending : TextEdit {
                     x: 0px;
                     y: 0px;

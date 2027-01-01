@@ -193,6 +193,7 @@ distinct finding, independent of the number of repeated frames.
 | D-429 | P2 | Source verified | An interrupted or declined transcribed follow-up can leave the recording status on the answer after capture ends. |
 | D-430 | P3 | Source verified | Unavailable answer regeneration and cloud actions appear enabled while the model is busy. Pressing either closes the menu with no result. |
 | D-431 | P2 | Reproduced | The voice test status paints instructions, pending work and successful verification in the same danger color as a failure. The status has no structured outcome in either frontend. |
+| D-432 | P2 | Reproduced on intermediate build | The native notice scroll view asks for 50 logical units in a 26-unit row. The compact memory editor and read-aloud controls can clip the send row by two units. Check an audio error, memory editor, countdown and active transport together at height 200. |
 
 ## Settings and model discovery, 2026-12-31
 

@@ -485,11 +485,24 @@ fn check_answer_transport(labels: [&str; 9]) {
         assert_eq!(attempts.get(), before + 1);
         assert!(!tile.get_voice_recording());
         assert!(!tile.get_voice_notice().is_empty());
-        assert!(unique(send).absolute_position().y + unique(send).size().height <= height + 0.5);
+        tile.set_capture_pending(true);
+        tile.set_capture_text("The example to remember".into());
+        for label in [send, record, dismiss, pause] {
+            let item = unique(label);
+            assert!(
+                item.absolute_position().y + item.size().height <= height + 0.5,
+                "audio message clipped {label} at {width}x{height}"
+            );
+        }
+        tile.set_capture_pending(false);
         press_key(window, slint::platform::Key::Return);
         assert_eq!(attempts.get(), before + 2);
+        tile.set_speak_error(true);
         click(dismiss);
         assert!(tile.get_voice_notice().is_empty());
+        assert!(tile.get_speak_error());
+        click(dismiss);
+        assert!(!tile.get_speak_error());
         assert_eq!(tile.get_followup_text(), "Keep this draft");
         click(back);
         assert_eq!(seek.get(), -10);
