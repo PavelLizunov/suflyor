@@ -134,15 +134,27 @@ export component SettingsRow inherits Rectangle {
 
 // Keep the native button's focus, keyboard and accessibility actions.
 // Long translations can use a second line instead of extending past the card.
-export component SettingsAction inherits Button {
+export component SettingsAction inherits Rectangle {
     in property <string> caption;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    callback clicked();
+    forward-focus: control;
     out property <length> natural-width: max(72px, copy.preferred-width + 2 * Metrics.space-md);
     min-width: 0px;
     preferred-width: self.natural-width;
     min-height: max(32px, copy.preferred-height + Metrics.space-md);
     preferred-height: self.min-height;
     horizontal-stretch: 1;
-    accessible-label: root.caption;
+    vertical-stretch: 0;
+    control := Button {
+        width: parent.width;
+        height: parent.height;
+        accessible-label: root.caption;
+        enabled: root.enabled;
+        primary: root.primary;
+        clicked => { root.clicked(); }
+    }
     copy := Text {
         width: max(0px, parent.width - 2 * Metrics.space-sm);
         height: parent.height;
