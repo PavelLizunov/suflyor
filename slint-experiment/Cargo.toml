@@ -175,7 +175,7 @@ clipboard-win = "5"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # Exercise the same D-Bus header decoder used by the desktop integrations.
-zbus = { version = "5.19.2", default-features = false }
+zbus = { version = "5.19.3", default-features = false }
 
 [dev-dependencies]
 # Read Rust calls in the Settings reset guard without counting commented-out code.
