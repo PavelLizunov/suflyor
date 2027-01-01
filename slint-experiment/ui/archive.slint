@@ -518,14 +518,14 @@ export component ArchiveWindow inherits Window {
                                                 placeholder-text: @tr("Session name");
                                                 horizontal-stretch: 1;
                                                 accepted => { root.rename-confirmed(i, row.id, root.rename-text); }
-
-                                                oot.renaming-index == i && !root.name-pending : ArchiveAction {
+                                            }
+                                            if root.renaming-index == i && !root.name-pending : ArchiveAction {
                                                 enabled: root.can-edit;
                                                 icon: @image-url("../assets/icons/check.svg");
                                                 a11y: @tr("Save name");
                                                 clicked => { root.rename-confirmed(i, row.id, root.rename-text); }
-
-                                                oot.renaming-index == i : ArchiveAction {
+                                            }
+                                            if root.renaming-index == i : ArchiveAction {
                                                 enabled: root.can-edit;
                                                 icon: @image-url("../assets/icons/x.svg");
                                                 a11y: @tr("Cancel rename");
