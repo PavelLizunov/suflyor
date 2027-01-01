@@ -638,10 +638,10 @@ fn check_archive_actions(actions: [&str; 8], save: &str, cancel: &str) {
     archive.hide().expect("hide archive");
 }
 
-fn check_transcript_actions(labels: [&str; 7]) {
+fn check_transcript_actions(labels: [&str; 8]) {
     use slint::platform::{PointerEventButton, WindowEvent};
 
-    let [copy_all, copy_selection, copied, next_match, select_all, play, cancel] = labels;
+    let [copy_all, copy_selection, copied, next_match, select_all, play, cancel, seek] = labels;
     let transcript = ui::TranscriptWindow::new().expect("create transcript");
     let window = transcript.window();
     let line = ui::TranscriptLine {
@@ -734,6 +734,21 @@ fn check_transcript_actions(labels: [&str; 7]) {
     assert_eq!(direction.get(), 1);
     // Even after tabbing, Escape closes the prompt and keeps the editor.
     use slint::platform::Key;
+    let seek_to = Rc::new(Cell::new(-1.0));
+    let observed = seek_to.clone();
+    transcript.on_seek_fraction(move |value| observed.set(value));
+    click(seek);
+    assert!((seek_to.get() - 0.8).abs() < 0.02);
+    transcript.set_progress(0.5);
+    for (key, target) in [
+        (Key::LeftArrow, 0.49),
+        (Key::RightArrow, 0.51),
+        (Key::Home, 0.0),
+        (Key::End, 1.0),
+    ] {
+        press_key(window, key);
+        assert!((seek_to.get() - target).abs() < 0.001);
+    }
     transcript.on_close_requested(|| panic!("confirmation closed the transcript"));
     transcript.on_run_diarization(|| panic!("speaker names must remain unchanged"));
     for key in [Key::Escape, Key::Return] {
@@ -821,6 +836,7 @@ fn open_tile_controls_stay_inside_1280_in_english_and_russian() {
         "Select all",
         "Play recording",
         "Cancel",
+        "Playback position",
     ]);
 
     slint::select_bundled_translation("ru").expect("select Russian translation");
@@ -869,6 +885,7 @@ fn open_tile_controls_stay_inside_1280_in_english_and_russian() {
         "Выделить всё",
         "Воспроизвести запись",
         "Отмена",
+        "Позиция воспроизведения",
     ]);
 }
 

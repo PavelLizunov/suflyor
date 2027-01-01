@@ -184,6 +184,8 @@ distinct finding, independent of the number of repeated frames.
 | D-420 | P2 | Source verified | The Omarchy player names the seek and volume controls but the shell sliders do not implement keyboard adjustment. |
 | D-421 | P3 | Source verified | The settings picker lacks the shell’s j and k traversal on an open list. Several detached selectors only announce the current option. |
 | D-422 | P2 | Source verified | Recording or transcription failures in follow-up questions use a short source badge. The distinguishing part of a long error is elided. |
+| D-423 | P2 | Source verified | The Omarchy player writes an unconfirmed seek position on release. The thumb can report a jump even if the recording failed to open. |
+| D-424 | P2 | Source verified | The native transcript position is exposed to assistive technology but does not receive keyboard focus or handle arrows, Home or End. |
 
 ## Settings and model discovery, 2026-12-31
 

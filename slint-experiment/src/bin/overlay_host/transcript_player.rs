@@ -434,16 +434,23 @@ pub(crate) fn unload() {
     PLAYER.with(|p| *p.borrow_mut() = None);
 }
 
-/// Lazily load the player for `session_id`'s mixed recording. Returns false when
-/// the recording or output device is unavailable. The caller reports failure.
-pub(crate) fn ensure(session_id: &str) -> bool {
+// Both frontends offer 1x through 3x in quarter steps.
+fn initial_speed(index: i32) -> f32 {
+    1.0 + index.clamp(0, 8) as f32 * 0.25
+}
+
+/// Open the sink with the current controls even after a failed attempt.
+/// The caller reports an unavailable device or recording.
+pub(crate) fn ensure(session_id: &str, speed_index: i32, volume: f32) -> bool {
     PLAYER.with(|p| {
         if p.borrow().is_some() {
             return true;
         }
         match overlay_backend::session_audio::load_mixed_session_audio(session_id) {
             Ok((pcm, sr)) => match TranscriptPlayer::new(pcm, sr) {
-                Ok(player) => {
+                Ok(mut player) => {
+                    player.set_speed(initial_speed(speed_index));
+                    player.set_volume(volume);
                     *p.borrow_mut() = Some(player);
                     true
                 }
@@ -609,6 +616,13 @@ mod tests {
         assert_eq!(PlayLine(20).target(100, 100, true), (20, true));
         assert_eq!(Play.target(100, 100, true), (0, true));
         assert_eq!(Play.target(0, 0, false), (0, false));
+    }
+
+    #[test]
+    fn opening_the_player_restores_the_selected_rate() {
+        for (index, rate) in [(-1, 1.0), (0, 1.0), (1, 1.25), (4, 2.0), (8, 3.0), (9, 3.0)] {
+            assert_eq!(initial_speed(index), rate);
+        }
     }
 
     #[test]

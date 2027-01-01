@@ -432,13 +432,13 @@ fn wire_transcript_player(
         return;
     }
 
-    // All five actions can be the first one after opening this session.
+    // Open the output device only for play and seek.
     let id = session_id.to_owned();
     let weak = win.as_weak();
     let rows = model.clone();
-    let apply = move |change_position: bool, action: &dyn Fn()| {
+    let apply = move |action: &dyn Fn()| {
         let Some(w) = weak.upgrade() else { return };
-        if !transcript_player::ensure(&id) {
+        if !transcript_player::ensure(&id, w.get_speed_index(), w.get_volume()) {
             w.set_playback_status(
                 if ru {
                     "Не удалось воспроизвести запись. Проверьте устройство вывода звука."
@@ -452,13 +452,11 @@ fn wire_transcript_player(
         w.set_playback_status(SharedString::default());
         action();
         // A paused seek has no periodic tick to update the cursor.
-        if change_position || w.get_time_text().is_empty() {
-            refresh_player(&w, &rows);
-        }
+        refresh_player(&w, &rows);
     };
     {
         let apply = apply.clone();
-        win.on_toggle_play(move || apply(true, &transcript_player::toggle));
+        win.on_toggle_play(move || apply(&transcript_player::toggle));
     }
     {
         let apply = apply.clone();
@@ -466,22 +464,14 @@ fn wire_transcript_player(
         win.on_play_line(move |idx| {
             let Ok(i) = usize::try_from(idx) else { return };
             let Some(row) = m.row_data(i) else { return };
-            apply(true, &|| {
-                transcript_player::seek_and_play(i64::from(row.start_ms))
-            });
+            apply(&|| transcript_player::seek_and_play(i64::from(row.start_ms)));
         });
     }
-    {
-        let apply = apply.clone();
-        win.on_seek_fraction(move |fraction| {
-            apply(true, &|| transcript_player::seek_fraction(fraction))
-        });
-    }
-    {
-        let apply = apply.clone();
-        win.on_set_speed(move |s| apply(true, &|| transcript_player::set_speed(s)));
-    }
-    win.on_set_volume(move |v| apply(false, &|| transcript_player::set_volume(v)));
+    win.on_seek_fraction(move |fraction| apply(&|| transcript_player::seek_fraction(fraction)));
+    // The controls own these values. Update a live player immediately, but
+    // don't load a recording or open a device just to adjust a preference.
+    win.on_set_speed(transcript_player::set_speed);
+    win.on_set_volume(transcript_player::set_volume);
 
     // 200 ms position poll → seek-bar / time / active-line / play state.
     let weak = win.as_weak();

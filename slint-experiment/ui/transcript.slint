@@ -825,9 +825,30 @@ export component TranscriptWindow inherits Window {
                         accessible-action-set-value(v) => { if v.is-float() { root.seek-fraction(clamp(v.to-float(), 0, 1)); } }
                         accessible-action-increment => { root.seek-fraction(min(root.progress + 0.01, 1)); }
                         accessible-action-decrement => { root.seek-fraction(max(root.progress - 0.01, 0)); }
+                        border-radius: 4px;
+                        border-color: Theme.accent;
+                        border-width: seek-keys.has-focus ? 1px : 0px;
+                        forward-focus: seek-keys;
+                        seek-keys := FocusScope {
+                            key-pressed(ev) => {
+                                if ev.text == Key.LeftArrow || ev.text == Key.DownArrow {
+                                    root.seek-fraction(max(0, root.progress - 0.01));
+                                } else if ev.text == Key.RightArrow || ev.text == Key.UpArrow {
+                                    root.seek-fraction(min(1, root.progress + 0.01));
+                                } else if ev.text == Key.Home {
+                                    root.seek-fraction(0);
+                                } else if ev.text == Key.End {
+                                    root.seek-fraction(1);
+                                } else {
+                                    return reject;
+                                }
+                                return accept;
+                            }
+                        }
                         seek-ta := TouchArea {
                             clicked => {
-                                root.seek-fraction(self.mouse-x / self.width);
+                                seek-keys.focus();
+                                root.seek-fraction(clamp(self.mouse-x / self.width, 0, 1));
                             }
                         }
                         Rectangle {
