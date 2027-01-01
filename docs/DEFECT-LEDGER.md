@@ -50,6 +50,16 @@ distinct finding, independent of the number of repeated frames.
 | D-286 | P2 | Reproduced | With the OCR executable present but no Russian language data, both Omarchy OCR commands fail on the Russian test image. |
 | D-287 | **P1** | Reproduced | Clicking the selected Description segment changes the screenshot request to Translation. The two labels share a single toggle. |
 | D-288 | P2 | Source verified | The OCR picker offers description and translation even though its host ignores both choices. Practice can revert to a misleading Description label after toggling. |
+| D-289 | P2 | Reproduced | At minimum width the components list cuts off Open or Install next to the package name and hint. |
+| D-290 | P2 | Reproduced | The recording limit editor can disappear past the audio card. Disk caps and the microphone test also exceed available space. |
+| D-291 | P2 | Reproduced | The server backup commands run past the right edge on the Updates page. |
+| D-292 | P2 | Reproduced | A long screenshot test result is cut off next to the action in the provider card. |
+| D-293 | P2 | Reproduced | At 480 units the model storage buttons, engine actions and bearer-token command exceed the card width. |
+| D-294 | P2 | Reproduced | The text and vision model installers offer unavailable actions beside the only usable one and crop the final action. |
+| D-295 | P2 | Reproduced | The model source buttons use two different column dividers. Translated labels can be truncated. |
+| D-296 | P2 | Reproduced | Profile template and Hermes actions leave too little room for their input or extend past the row. |
+| D-297 | P2 | Reproduced | The diagnostics board applies singular masculine Russian adjectives to plural and feminine labels. |
+| D-298 | P2 | Reproduced | The screenshot account commands compete for space with their selectors. A long provider test or API key action also exceeds the narrow card. |
 
 ## Settings and model discovery, 2026-12-31
 

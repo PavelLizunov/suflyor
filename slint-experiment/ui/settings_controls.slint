@@ -1,6 +1,6 @@
 // Shared UI controls and navigation widgets for Suflyor settings.
 
-import { Button, LineEdit, ComboBox, Slider } from "std-widgets.slint";
+import { Button, LineEdit, ComboBox, Slider, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Platform } from "platform.slint";
 import { Metrics } from "metrics.slint";
@@ -132,12 +132,72 @@ export component SettingsRow inherits Rectangle {
     }
 }
 
+// Keep the native button's focus, keyboard and accessibility actions.
+// Long translations can use a second line instead of extending past the card.
+export component SettingsAction inherits Button {
+    in property <string> caption;
+    out property <length> natural-width: max(72px, copy.preferred-width + 2 * Metrics.space-md);
+    min-width: 0px;
+    preferred-width: self.natural-width;
+    min-height: max(32px, copy.preferred-height + Metrics.space-md);
+    preferred-height: self.min-height;
+    horizontal-stretch: 1;
+    accessible-label: root.caption;
+    copy := Text {
+        width: max(0px, parent.width - 2 * Metrics.space-sm);
+        height: parent.height;
+        wrap: word-wrap;
+        text: root.caption;
+        color: root.primary ? Palette.accent-foreground : Palette.control-foreground;
+        opacity: root.enabled ? 1 : Metrics.disabled-opacity;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+// One editor and its command. Keep the same editor in the focus chain
+// when resizing. In a narrow card the command goes below the editor.
+export component SettingsFieldAction inherits Rectangle {
+    in property <string> action;
+    in property <bool> action-enabled: true;
+    in property <length> minimum-button-width;
+    private property <length> button-width: max(self.minimum-button-width, button.natural-width);
+    callback activated();
+    horizontal-stretch: 1;
+    min-width: 0px;
+    private property <bool> stacked: self.width < self.button-width + 160px + Metrics.space-sm;
+    min-height: max(fields.height, button.y + button.height);
+    preferred-height: self.min-height;
+
+    fields := VerticalLayout {
+        x: 0px;
+        y: 0px;
+        width: root.stacked ? root.width : max(0px, root.width - button.width - Metrics.space-sm);
+        height: self.preferred-height;
+        spacing: Metrics.space-xs;
+        @children
+    }
+    button := SettingsAction {
+        x: root.stacked ? 0px : root.width - self.width;
+        y: root.stacked ? fields.height + Metrics.space-xs : 0px;
+        width: root.stacked ? root.width : root.button-width;
+        height: self.preferred-height;
+        caption: root.action;
+        enabled: root.action-enabled;
+        clicked => { root.activated(); }
+    }
+}
+
 // Native buttons keep their own focus and accessibility semantics. Use
 // equal columns when all the translated labels fit, otherwise stack them.
 export component SettingsActions inherits Rectangle {
     in property <string> first;
     in property <string> second;
     in property <string> third;
+    in property <bool> first-primary;
+    in property <bool> second-primary;
+    in property <bool> single-column;
     in property <bool> first-enabled: true;
     in property <bool> second-enabled: true;
     in property <bool> third-enabled: true;
@@ -147,24 +207,27 @@ export component SettingsActions inherits Rectangle {
 
     private property <int> count: third != "" ? 3 : second != "" ? 2 : 1;
     private property <length> cell: (self.width + Metrics.space-sm) / self.count - Metrics.space-sm;
-    private property <bool> stacked: self.cell < max(a.min-width, b.min-width, c.min-width);
+    out property <length> needed: max(a.natural-width, b.natural-width, c.natural-width);
+    private property <bool> stacked: self.single-column || self.cell < self.needed;
     private property <length> row-height: max(32px, a.min-height, b.min-height, c.min-height);
     horizontal-stretch: 1;
     min-width: 0px;
     height: self.stacked ? (self.row-height + Metrics.space-xs) * self.count - Metrics.space-xs : self.row-height;
 
-    a := Button {
+    a := SettingsAction {
         x: 0px;
         y: 0px;
-        text: root.first;
+        caption: root.first;
+        primary: root.first-primary;
         width: root.stacked ? root.width : root.cell;
         height: root.row-height;
         enabled: root.first-enabled;
         clicked => { root.first-clicked(); }
     }
-    b := Button {
+    b := SettingsAction {
         visible: root.count >= 2;
-        text: root.second;
+        caption: root.second;
+        primary: root.second-primary;
         x: root.stacked ? 0px : a.width + Metrics.space-sm;
         y: root.stacked ? a.height + Metrics.space-xs : 0px;
         width: a.width;
@@ -172,9 +235,9 @@ export component SettingsActions inherits Rectangle {
         enabled: self.visible && root.second-enabled;
         clicked => { root.second-clicked(); }
     }
-    c := Button {
+    c := SettingsAction {
         visible: root.count == 3;
-        text: root.third;
+        caption: root.third;
         x: 2 * b.x;
         y: 2 * b.y;
         width: a.width;
@@ -221,8 +284,11 @@ export component LocalModelRow inherits Rectangle {
     content := VerticalLayout {
         padding: Metrics.space-xs;
         spacing: Metrics.space-xs;
-        HorizontalLayout {
-            spacing: Metrics.space-sm;
+        SettingsFieldAction {
+            action: root.action;
+            action-enabled: root.action-enabled;
+            minimum-button-width: 132px;
+            activated => { root.action-clicked(); }
             VerticalLayout {
                 horizontal-stretch: 1;
                 spacing: Metrics.space-xs;
@@ -233,29 +299,18 @@ export component LocalModelRow inherits Rectangle {
                     color: Theme.text-primary;
                     wrap: word-wrap;
                 }
-                Text {
+                if root.detail != "" : Text {
                     text: root.detail;
                     font-size: Metrics.font-caption;
                     color: Theme.text-muted;
                     wrap: word-wrap;
                 }
-            }
-            if root.chip != "" : Text {
-                width: 96px;
-                horizontal-stretch: 0;
-                text: root.chip;
-                font-size: Metrics.font-caption;
-                color: root.chip-tone == 1 ? Theme.success : root.chip-tone == 2 ? Theme.warning : Theme.text-muted;
-                wrap: word-wrap;
-                vertical-alignment: center;
-            }
-            Button {
-                width: 132px;
-                height: 30px;
-                y: (parent.height - self.height) / 2;
-                text: root.action;
-                enabled: root.action-enabled;
-                clicked => { root.action-clicked(); }
+                if root.chip != "" : Text {
+                    text: root.chip;
+                    font-size: Metrics.font-caption;
+                    color: root.chip-tone == 1 ? Theme.success : root.chip-tone == 2 ? Theme.warning : Theme.text-muted;
+                    wrap: word-wrap;
+                }
             }
         }
         if root.busy : HorizontalLayout {
@@ -267,6 +322,7 @@ export component LocalModelRow inherits Rectangle {
                 border-radius: Metrics.radius-field;
                 background: Theme.border;
                 Rectangle {
+                    x: 0px;
                     height: parent.height;
                     width: parent.width * clamp(root.progress, 0, 1);
                     border-radius: Metrics.radius-field;
@@ -276,7 +332,7 @@ export component LocalModelRow inherits Rectangle {
             if !root.progress-visible : Rectangle { horizontal-stretch: 1; }
             Button {
                 width: 132px;
-                height: 30px;
+                height: 32px;
                 text: @tr("Cancel");
                 clicked => { root.cancel-clicked(); }
             }
