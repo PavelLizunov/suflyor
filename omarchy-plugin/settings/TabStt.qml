@@ -18,7 +18,7 @@ Column {
   readonly property bool installed: win ? win.prop("stt-gigaam-installed", false) : false
   readonly property string keyAddress: win ? win.prop("stt-whisper-key-address", "") : ""
   readonly property bool hasWhisperKey: keyAddress !== "" && keyAddress === whisperUrl.text
-  function editWhisper(name, value) {
+  function editRecognizer(name, value) {
     if (!win || !service) return
     service.client.set(win.winId, name, value)
     if (win.prop("stt-test-result", "") !== "")
@@ -108,12 +108,16 @@ Column {
         text: root.service ? root.service.tr(root.activeModel === 2 ? "Selected: GigaAM v4 INT4"
           : root.activeModel === 1 ? "Selected: GigaAM v4 INT8" : "Selected: GigaAM v3 INT8", []) : ""
       }
+      C.SettingsCaption {
+        visible: root.provider === 1 && root.selectedModel === 0
+        text: root.service ? root.service.tr("Folder with model.int8.onnx and vocab.txt", []) : ""
+      }
       C.SettingsFieldRow {
         visible: root.provider === 1 && root.selectedModel === 0
         C.SettingsLineEdit {
           Layout.fillWidth: true
           Layout.minimumWidth: 0
-          placeholderText: root.service ? root.service.tr("GigaAM model dir — folder with model.int8.onnx + vocab.txt", []) : ""
+          placeholderText: root.service ? root.service.tr("GigaAM model folder", []) : ""
           text: root.win ? root.win.prop("stt-gigaam-dir-input", "") : ""
           onTextEdited: if (root.win && root.service) root.service.client.set(root.win.winId, "stt-gigaam-dir-input", text)
         }
@@ -168,14 +172,17 @@ Column {
     C.WrapBlock {
       visible: root.provider === 2
       spacing: Style.space(6)
+      C.SettingsCaption {
+        text: root.service ? root.service.tr("Server address", []) : ""
+      }
       C.SettingsFieldRow {
         C.SettingsLineEdit {
           id: whisperUrl
           Layout.fillWidth: true
           Layout.minimumWidth: 0
-          placeholderText: root.service ? root.service.tr("whisper-server URL — http://127.0.0.1:8081/v1", []) : ""
+          placeholderText: root.service ? root.service.tr("Example: http://127.0.0.1:8081/v1", []) : ""
           text: root.win ? root.win.prop("stt-whisper-url-input", "") : ""
-          onTextEdited: root.editWhisper("stt-whisper-url-input", text)
+          onTextEdited: root.editRecognizer("stt-whisper-url-input", text)
         }
         C.SettingsButton {
           compact: true
@@ -184,21 +191,18 @@ Column {
           onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "stt-whisper-url-save", [whisperUrl.text])
         }
       }
+      C.SettingsCaption {
+        text: root.service ? root.service.tr("Token (optional)", []) : ""
+      }
       C.SettingsFieldRow {
         C.SettingsLineEdit {
           id: whisperKey
           Layout.fillWidth: true
           Layout.minimumWidth: 0
           password: true
-          placeholderText: root.service ? root.service.tr(root.hasWhisperKey ? "Saved token for this address" : "whisper-server bearer token (optional)", []) : ""
+          placeholderText: root.service ? root.service.tr(root.hasWhisperKey ? "Saved token for this address" : "Paste the access token", []) : ""
           text: root.win ? root.win.prop("stt-whisper-bearer-input", "") : ""
-          onTextEdited: root.editWhisper("stt-whisper-bearer-input", text)
-        }
-        C.SettingsButton {
-          compact: true
-          visible: root.hasWhisperKey && whisperKey.text === ""
-          text: root.service ? root.service.tr("Delete", []) : ""
-          onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "stt-whisper-bearer-save", [""])
+          onTextEdited: root.editRecognizer("stt-whisper-bearer-input", text)
         }
         C.SettingsButton {
           compact: true
@@ -208,14 +212,22 @@ Column {
           onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "stt-whisper-bearer-save", [whisperKey.text])
         }
       }
+      C.SettingsButton {
+        visible: root.hasWhisperKey && whisperKey.text === ""
+        text: root.service ? root.service.tr("Delete saved token", []) : ""
+        onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "stt-whisper-bearer-save", [""])
+      }
+      C.SettingsCaption {
+        text: root.service ? root.service.tr("Server model ID", []) : ""
+      }
       C.SettingsFieldRow {
         C.SettingsLineEdit {
           id: whisperModel
           Layout.fillWidth: true
           Layout.minimumWidth: 0
-          placeholderText: root.service ? root.service.tr("Server model id (advanced) — e.g. whisper-large-v3-turbo", []) : ""
+          placeholderText: root.service ? root.service.tr("Example: whisper-large-v3-turbo", []) : ""
           text: root.win ? root.win.prop("stt-whisper-model-input", "") : ""
-          onTextEdited: root.editWhisper("stt-whisper-model-input", text)
+          onTextEdited: root.editRecognizer("stt-whisper-model-input", text)
         }
         C.SettingsButton {
           compact: true
@@ -235,20 +247,22 @@ Column {
       }
       C.SettingsFieldRow {
         C.SettingsLineEdit {
+          id: groqKey
           Layout.fillWidth: true
           Layout.minimumWidth: 0
           password: true
-          placeholderText: root.service ? root.service.tr("paste new Groq key then Save", []) : ""
+          placeholderText: root.service ? root.service.tr("Groq API key", []) : ""
           text: root.win ? root.win.prop("groq-api-key-input", "") : ""
-          onTextEdited: if (root.win && root.service) root.service.client.set(root.win.winId, "groq-api-key-input", text)
+          onTextEdited: root.editRecognizer("groq-api-key-input", text)
         }
         C.SettingsButton {
           compact: true
           iconName: "check"
+          enabled: groqKey.text !== ""
           text: root.service ? root.service.tr("Save", []) : ""
           onClicked: {
             if (!root.win || !root.service) return
-            root.service.client.call(root.win.winId, "groq-api-key-save", [root.win.prop("groq-api-key-input", "")])
+            root.service.client.call(root.win.winId, "groq-api-key-save", [groqKey.text])
             root.service.client.set(root.win.winId, "groq-api-key-input", "")
           }
         }

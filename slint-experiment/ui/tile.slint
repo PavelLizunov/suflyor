@@ -22,9 +22,22 @@ export struct MarkdownBlock {
     marked: bool,
 }
 
-// A2 (ТЗ 2026-07-02) — the quiet «⭐ В память» mark: a MUTED outline star (SVG so it
-// colorizes — the U+2B50 emoji the tester found "too bright" cannot). Accent + full
-// opacity when marked; quiet at rest; full on hover. Click toggles.
+component CloseTimer inherits Text {
+    in property <int> remaining;
+    private property <int> whole-seconds: floor(root.remaining / 10);
+    private property <int> tenths: root.remaining - self.whole-seconds * 10;
+    private property <bool> urgent: root.remaining >= 0 && root.remaining <= 50;
+    text: root.remaining < 0 ? @tr("Auto-close paused")
+        : @tr("Closes in {}.{} s", self.whole-seconds, self.tenths);
+    height: 14px;
+    overflow: elide;
+    vertical-alignment: center;
+    font-size: Metrics.font-caption;
+    font-weight: self.urgent ? 700 : 400;
+    color: self.urgent ? Theme.danger : Theme.text-secondary;
+}
+
+// A block can be marked independently of the current text selection.
 component StarMark inherits Rectangle {
     in property <bool> marked;
     // P5: carries whether SHIFT was held, for range-marking. `clicked` gives no modifiers, so latch
@@ -322,7 +335,7 @@ export component TileWindow inherits Window {
     private property <bool> tight: root.height < 314px || (root.height < 420px && (root.editing || root.speak-active));
     private property <bool> reading-definition: root.tight && root.definition-open && !root.editing;
     private property <bool> scroll-question: root.tight && !root.select-mode;
-    private property <bool> short-editor: root.short-tile && root.editing && root.speak-active;
+    private property <bool> short-editor: root.short-tile && root.editing;
     private property <string> read-status: root.speak-loading ? @tr("Preparing voice...")
         : root.speak-paused ? @tr("Paused") : @tr("Reading aloud");
     private property <bool> definition-open: root.term-path.length > 0 && !root.select-mode;
@@ -589,6 +602,8 @@ export component TileWindow inherits Window {
 
         VerticalLayout {
             padding: root.tight ? Metrics.space-sm : Metrics.space-md;
+            padding-top: root.short-editor ? Metrics.space-xs : root.tight ? Metrics.space-sm : Metrics.space-md;
+            padding-bottom: root.short-editor ? Metrics.space-xs : root.tight ? Metrics.space-sm : Metrics.space-md;
             spacing: root.tight ? Metrics.space-xs : Metrics.space-sm;
 
             // ===== Chrome row =====
@@ -895,7 +910,7 @@ export component TileWindow inherits Window {
                 }
             }
 
-            Rectangle {
+            if !root.short-editor : Rectangle {
                 background: Theme.border;
                 height: 1px;
             }
@@ -1374,20 +1389,26 @@ export component TileWindow inherits Window {
             // marked. N==1 exposes the edit buffer (trim-before-save, the flow the
             // tester accepted on the transcript); N>1 saves each marked block as its
             // own fact (edit later in Настройки → Память).
-            if root.editing : VerticalLayout {
-                spacing: Metrics.space-xs;
-                // Editor: the single-mark trim buffer OR a pending selection. A BOUNDED, scrollable
-                // multi-line TextEdit (was a LineEdit) — a big captured selection is editable + scrolls
-                // WITHIN 160px instead of filling the area and pushing «В память»/«Отмена» off (RS2).
+            if root.editing : Rectangle {
+                private property <bool> single: root.marked-count == 1 || root.capture-pending;
+                height: !self.single ? review-actions.height
+                    : root.tight ? 56px : min(160px, root.height / 4) + Metrics.space-xs + review-actions.height;
                 if root.marked-count == 1 || root.capture-pending : TextEdit {
+                    x: 0px;
+                    y: 0px;
+                    width: root.tight ? max(0px, parent.width - review-actions.width - Metrics.space-sm) : parent.width;
+                    height: root.tight ? parent.height : min(160px, root.height / 4);
+                    min-width: 0px;
+                    min-height: 0px;
                     text <=> root.capture-text;
                     wrap: word-wrap;
-                    min-height: root.short-editor ? 32px : 44px;
-                    max-height: root.tight ? (root.short-editor ? 32px : 52px) : min(160px, root.height / 4);
                 }
-                HorizontalLayout {
-                    spacing: Metrics.space-sm;
-                    Rectangle { horizontal-stretch: 1; }
+                review-actions := HorizontalLayout {
+                    width: self.preferred-width;
+                    height: self.preferred-height;
+                    x: parent.width - self.width;
+                    y: root.tight ? (parent.height - self.height) / 2 : parent.height - self.height;
+                    spacing: root.tight ? Metrics.space-xs : Metrics.space-sm;
                     Button {
                         text: root.capture-pending ? @tr("To memory") : @tr("To memory ({})", root.marked-count);
                         clicked => {
@@ -1395,9 +1416,12 @@ export component TileWindow inherits Window {
                             else { root.save-marked(); }
                         }
                     }
-                    // P5 — copy the marked blocks (only when marking, not for a pending selection
-                    // which the user can already Ctrl+C from the editor above).
-                    if root.marked-count >= 1 : Button {
+                    if root.marked-count >= 1 && root.tight : TilePlayerButton {
+                        icon: @image-url("../assets/icons/copy.svg");
+                        a11y: @tr("Copy");
+                        clicked => { root.copy-marked(); }
+                    }
+                    if root.marked-count >= 1 && !root.tight : Button {
                         text: @tr("Copy");
                         clicked => { root.copy-marked(); }
                     }
@@ -1438,14 +1462,21 @@ export component TileWindow inherits Window {
                     HorizontalLayout {
                         height: 30px;
                         spacing: Metrics.space-xs;
-                        if root.tight : Text {
-                            text: root.read-status;
-                            color: root.speak-loading ? Theme.accent : Theme.text-secondary;
-                            font-size: Metrics.font-label;
-                            overflow: elide;
-                            vertical-alignment: center;
+                        if root.tight : VerticalLayout {
+                            alignment: center;
                             min-width: 0px;
                             horizontal-stretch: 1;
+                            Text {
+                                text: root.read-status;
+                                color: root.speak-loading ? Theme.accent : Theme.text-secondary;
+                                font-size: Metrics.font-label;
+                                overflow: elide;
+                                vertical-alignment: center;
+                                height: 14px;
+                            }
+                            if root.tile-idle-seconds > 0 : CloseTimer {
+                                remaining: root.tile-idle-deciseconds;
+                            }
                         }
                         transport := HorizontalLayout {
                             horizontal-stretch: 0;
@@ -1619,19 +1650,9 @@ export component TileWindow inherits Window {
                 }
             }
 
-            if root.tile-idle-seconds > 0 : Text {
-                property <int> whole-seconds: floor(root.tile-idle-deciseconds / 10);
-                property <int> tenths: root.tile-idle-deciseconds - self.whole-seconds * 10;
-                property <bool> urgent: root.tile-idle-deciseconds >= 0 && root.tile-idle-deciseconds <= 50;
-                text: root.tile-idle-deciseconds < 0 ? @tr("Auto-close paused")
-                    : @tr("Closes in {}.{} s", self.whole-seconds, self.tenths);
-                height: 14px;
+            if root.tile-idle-seconds > 0 && !(root.tight && root.speak-active) : CloseTimer {
+                remaining: root.tile-idle-deciseconds;
                 horizontal-alignment: right;
-                vertical-alignment: center;
-                font-family: Theme.font-mono;
-                font-size: Metrics.font-caption;
-                font-weight: self.urgent ? 700 : 400;
-                color: self.urgent ? Theme.danger : Theme.text-secondary;
             }
         }
     }

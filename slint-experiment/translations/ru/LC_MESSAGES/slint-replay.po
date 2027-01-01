@@ -3390,3 +3390,24 @@ msgstr "Увеличить число собеседников"
 
 msgid "Record a follow-up"
 msgstr "Записать уточнение"
+
+msgid "Folder with model.int8.onnx and vocab.txt"
+msgstr "Папка с файлами model.int8.onnx и vocab.txt"
+
+msgid "GigaAM model folder"
+msgstr "Папка модели GigaAM"
+
+msgid "Example: http://127.0.0.1:8081/v1"
+msgstr "Например, http://127.0.0.1:8081/v1"
+
+msgid "Delete saved token"
+msgstr "Удалить сохранённый токен"
+
+msgid "Server model ID"
+msgstr "Идентификатор модели на сервере"
+
+msgid "Example: whisper-large-v3-turbo"
+msgstr "Например, whisper-large-v3-turbo"
+
+msgid "Groq API key"
+msgstr "Ключ API Groq"

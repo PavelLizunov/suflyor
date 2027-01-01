@@ -189,7 +189,7 @@ export component SettingsWindow inherits Window {
     callback shortcut-cancel();
     changed active-tab => {
         if root.active-tab != 2 && root.shortcut-edit >= 0 { root.shortcut-cancel(); }
-        content-scroll.viewport-y = 0;
+        content-scroll.content-y = 0;
         if root.active-tab == 4 { root.backup-status-requested(); }
         keyboard.focus();
     }
@@ -3303,12 +3303,13 @@ export component SettingsWindow inherits Window {
                             }
                             SettingsFieldAction {
                                 action: @tr("Save");
+                                action-enabled: root.ai-bearer-input != "";
                                 activated => {
                                     root.ai-bearer-save(root.ai-bearer-input);
                                     root.ai-bearer-input = "";
                                 }
                                 SettingsLineEdit {
-                                    placeholder-text: @tr("paste new bearer token then Save");
+                                    placeholder-text: @tr("Paste the access token");
                                     text <=> root.ai-bearer-input;
                                     input-type: password;
                                     horizontal-stretch: 1;
@@ -4735,18 +4736,24 @@ export component SettingsWindow inherits Window {
                             color: Theme.text-secondary;
                             wrap: word-wrap;
                         }
-                        if root.stt-provider-index == 1 && root.stt-gigaam-model-index == 0 : HorizontalLayout {
-                            spacing: 6px;
-                            SettingsLineEdit {
-                                placeholder-text: @tr("GigaAM model dir — folder with model.int8.onnx + vocab.txt");
-                                text <=> root.stt-gigaam-dir-input;
-                                horizontal-stretch: 1;
+                        if root.stt-provider-index == 1 && root.stt-gigaam-model-index == 0 : WrapBlock {
+                            spacing: Metrics.space-xs;
+                            Text {
+                                text: @tr("Folder with model.int8.onnx and vocab.txt");
+                                font-size: Metrics.font-label;
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
                             }
-                            Button {
-                                text: @tr("Save");
-                                enabled: !root.stt-gigaam-installing;
-                                clicked => {
+                            SettingsFieldAction {
+                                action: @tr("Save");
+                                action-enabled: !root.stt-gigaam-installing;
+                                activated => {
                                     root.stt-gigaam-dir-save(root.stt-gigaam-dir-input);
+                                }
+                                SettingsLineEdit {
+                                    placeholder-text: @tr("GigaAM model folder");
+                                    text <=> root.stt-gigaam-dir-input;
+                                    horizontal-stretch: 1;
                                 }
                             }
                         }
@@ -4818,55 +4825,73 @@ export component SettingsWindow inherits Window {
                                 root.stt-gigaam-gpu-changed(v);
                             }
                         }
-                        if root.stt-provider-index == 2 : HorizontalLayout {
-                            spacing: 6px;
-                            SettingsLineEdit {
-                                placeholder-text: @tr("whisper-server URL — http://127.0.0.1:8081/v1");
-                                text <=> root.stt-whisper-url-input;
-                                edited => { root.stt-test-result = ""; }
-                                horizontal-stretch: 1;
+                        if root.stt-provider-index == 2 : WrapBlock {
+                            spacing: Metrics.space-xs;
+                            Text {
+                                text: @tr("Server address");
+                                font-size: Metrics.font-label;
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
                             }
-                            Button {
-                                text: @tr("Save");
-                                clicked => {
+                            SettingsFieldAction {
+                                action: @tr("Save");
+                                activated => {
                                     root.stt-whisper-url-save(root.stt-whisper-url-input);
                                 }
-                            }
-                        }
-                        if root.stt-provider-index == 2 : HorizontalLayout {
-                            spacing: 6px;
-                            SettingsLineEdit {
-                                placeholder-text: root.whisper-has-key ? @tr("Saved token for this address")
-                                    : @tr("whisper-server bearer token (optional)");
-                                input-type: password;
-                                text <=> root.stt-whisper-bearer-input;
-                                edited => { root.stt-test-result = ""; }
-                                horizontal-stretch: 1;
-                            }
-                            if root.whisper-has-key && root.stt-whisper-bearer-input == "" : Button {
-                                text: @tr("Delete");
-                                clicked => { root.stt-whisper-bearer-save(""); }
-                            }
-                            Button {
-                                text: @tr("Save");
-                                enabled: root.stt-whisper-bearer-input != "";
-                                clicked => {
-                                    root.stt-whisper-bearer-save(root.stt-whisper-bearer-input);
+                                SettingsLineEdit {
+                                    placeholder-text: @tr("Example: http://127.0.0.1:8081/v1");
+                                    text <=> root.stt-whisper-url-input;
+                                    edited => { root.stt-test-result = ""; }
+                                    horizontal-stretch: 1;
                                 }
                             }
                         }
-                        if root.stt-provider-index == 2 : HorizontalLayout {
-                            spacing: 6px;
-                            SettingsLineEdit {
-                                placeholder-text: @tr("Server model id (advanced) — e.g. whisper-large-v3-turbo");
-                                text <=> root.stt-whisper-model-input;
-                                edited => { root.stt-test-result = ""; }
-                                horizontal-stretch: 1;
+                        if root.stt-provider-index == 2 : WrapBlock {
+                            spacing: Metrics.space-xs;
+                            Text {
+                                text: @tr("Token (optional)");
+                                font-size: Metrics.font-label;
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
                             }
-                            Button {
-                                text: @tr("Save");
-                                clicked => {
+                            SettingsFieldAction {
+                                action: @tr("Save");
+                                action-enabled: root.stt-whisper-bearer-input != "";
+                                activated => {
+                                    root.stt-whisper-bearer-save(root.stt-whisper-bearer-input);
+                                }
+                                SettingsLineEdit {
+                                    placeholder-text: root.whisper-has-key ? @tr("Saved token for this address")
+                                        : @tr("Paste the access token");
+                                    input-type: password;
+                                    text <=> root.stt-whisper-bearer-input;
+                                    edited => { root.stt-test-result = ""; }
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                            if root.whisper-has-key && root.stt-whisper-bearer-input == "" : Button {
+                                text: @tr("Delete saved token");
+                                clicked => { root.stt-whisper-bearer-save(""); }
+                            }
+                        }
+                        if root.stt-provider-index == 2 : WrapBlock {
+                            spacing: Metrics.space-xs;
+                            Text {
+                                text: @tr("Server model ID");
+                                font-size: Metrics.font-label;
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
+                            }
+                            SettingsFieldAction {
+                                action: @tr("Save");
+                                activated => {
                                     root.stt-whisper-model-save(root.stt-whisper-model-input);
+                                }
+                                SettingsLineEdit {
+                                    placeholder-text: @tr("Example: whisper-large-v3-turbo");
+                                    text <=> root.stt-whisper-model-input;
+                                    edited => { root.stt-test-result = ""; }
+                                    horizontal-stretch: 1;
                                 }
                             }
                         }
@@ -4882,20 +4907,19 @@ export component SettingsWindow inherits Window {
                             color: Theme.text-secondary;
                             wrap: word-wrap;
                         }
-                        HorizontalLayout {
-                            spacing: 6px;
+                        SettingsFieldAction {
+                            action: @tr("Save");
+                            action-enabled: root.groq-api-key-input != "";
+                            activated => {
+                                root.groq-api-key-save(root.groq-api-key-input);
+                                root.groq-api-key-input = "";
+                            }
                             SettingsLineEdit {
-                                placeholder-text: @tr("paste new Groq key then Save");
+                                placeholder-text: @tr("Groq API key");
                                 text <=> root.groq-api-key-input;
+                                edited => { root.stt-test-result = ""; }
                                 input-type: password;
                                 horizontal-stretch: 1;
-                            }
-                            Button {
-                                text: @tr("Save");
-                                clicked => {
-                                    root.groq-api-key-save(root.groq-api-key-input);
-                                    root.groq-api-key-input = "";
-                                }
                             }
                         }
                         HorizontalLayout {

@@ -1130,6 +1130,20 @@ pub(crate) fn refresh_codex_account_status(
     });
 }
 
+// Apply the new speech-recognition key only after the configuration is durable.
+fn save_groq_key(
+    live: &mut overlay_backend::config::Config,
+    value: &str,
+    save: impl FnOnce(&overlay_backend::config::Config) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(!value.trim().is_empty(), "blank key");
+    let mut next = live.clone();
+    next.groq_api_key = value.trim().to_owned();
+    save(&next)?;
+    *live = next;
+    Ok(())
+}
+
 #[cfg(any(test, not(target_os = "macos")))]
 fn save_local_token(
     live: &mut overlay_backend::config::Config,
@@ -1426,22 +1440,26 @@ pub(crate) fn wire_ai_settings(
         let cfg_c = cfg.clone();
         let weak_for_refresh = win.as_weak();
         win.on_groq_api_key_save(move |new_value| {
-            let trimmed = new_value.trim().to_string();
-            if trimmed.is_empty() {
-                eprintln!("[overlay-host] groq_api_key save skipped: empty input");
-                return;
-            }
-            {
+            let (saved, ru) = {
                 let mut c = cfg_c.write();
-                c.groq_api_key = trimmed;
-                if let Err(e) = overlay_backend::config::save(&c) {
-                    eprintln!("[overlay-host] groq_api_key save failed: {e:#}");
-                    return;
-                }
-            }
-            eprintln!("[overlay-host] groq_api_key saved to config.json");
+                let result =
+                    save_groq_key(&mut c, new_value.as_str(), overlay_backend::config::save);
+                (result.is_ok(), c.ui_is_ru())
+            };
             if let Some(w) = weak_for_refresh.upgrade() {
-                populate_token_status(&w, &cfg_c);
+                w.set_stt_test_result(SharedString::default());
+                if saved {
+                    populate_token_status(&w, &cfg_c);
+                } else {
+                    w.set_groq_api_key_status(
+                        if ru {
+                            "Не удалось сохранить ключ Groq. Введите его ещё раз."
+                        } else {
+                            "Could not save the Groq key. Enter it again."
+                        }
+                        .into(),
+                    );
+                }
             }
         });
     }
@@ -3137,6 +3155,23 @@ mod tests {
         assert!(reasoning_normalization_notice(true, "low", "low", false).is_none());
         assert!(reasoning_normalization_notice(true, "", "", true).is_none());
         assert!(reasoning_normalization_notice(false, "high", "", true).is_none());
+    }
+
+    #[test]
+    fn groq_save_keeps_the_active_key_on_failure_or_blank_input() {
+        let mut c = overlay_backend::config::Config {
+            groq_api_key: "original".into(),
+            ..Default::default()
+        };
+        assert!(super::save_groq_key(&mut c, "   ", |_| Ok(())).is_err());
+        assert!(super::save_groq_key(&mut c, " draft ", |next| {
+            assert_eq!(next.groq_api_key, "draft");
+            anyhow::bail!("synthetic write failure")
+        })
+        .is_err());
+        assert_eq!(c.groq_api_key, "original");
+        assert!(super::save_groq_key(&mut c, " new ", |_| Ok(())).is_ok());
+        assert_eq!(c.groq_api_key, "new");
     }
 
     #[test]
