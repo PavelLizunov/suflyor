@@ -15,7 +15,7 @@ Rectangle {
   signal accepted()
   signal cancelled()
   color: Commons.Color.menu.scrim
-  onVisibleChanged: if (visible) Qt.callLater(function() { cancel.forceActiveFocus() })
+  onVisibleChanged: if (visible) Qt.callLater(function() { if (root.visible) cancel.forceActiveFocus() })
   MouseArea { anchors.fill: parent; onClicked: root.cancelled() }
   Rectangle {
     anchors.centerIn: parent
@@ -43,13 +43,14 @@ Rectangle {
         visible: root.subject !== ""
         Layout.fillWidth: true
         text: root.subject
-        color: Commons.Color.muted
+        color: Commons.Color.foreground
         horizontalAlignment: Text.AlignHCenter
       }
       Tile.Label {
+        visible: root.explanation !== ""
         Layout.fillWidth: true
         text: root.explanation
-        color: root.destructive ? Commons.Color.urgent : Commons.Color.muted
+        color: root.destructive ? Commons.Color.urgent : Commons.Util.alpha(Commons.Color.foreground, 0.88)
         horizontalAlignment: Text.AlignHCenter
       }
       RowLayout {

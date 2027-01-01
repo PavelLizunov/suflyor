@@ -3411,3 +3411,15 @@ msgstr "Например, whisper-large-v3-turbo"
 
 msgid "Groq API key"
 msgstr "Ключ API Groq"
+
+msgid "Playback speed"
+msgstr "Скорость воспроизведения"
+
+msgid "Volume"
+msgstr "Громкость"
+
+msgid "Playback position"
+msgstr "Позиция воспроизведения"
+
+msgid "Tile #{} is busy"
+msgstr "Тайл №{} занят"

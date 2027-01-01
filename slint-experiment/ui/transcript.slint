@@ -814,6 +814,15 @@ export component TranscriptWindow inherits Window {
                     Rectangle {
                         horizontal-stretch: 1;
                         height: 28px;
+                        accessible-role: slider;
+                        accessible-label: @tr("Playback position");
+                        accessible-value: root.progress;
+                        accessible-value-minimum: 0;
+                        accessible-value-maximum: 1;
+                        accessible-value-step: 0.01;
+                        accessible-action-set-value(v) => { if v.is-float() { root.seek-fraction(clamp(v.to-float(), 0, 1)); } }
+                        accessible-action-increment => { root.seek-fraction(min(root.progress + 0.01, 1)); }
+                        accessible-action-decrement => { root.seek-fraction(max(root.progress - 0.01, 0)); }
                         seek-ta := TouchArea {
                             clicked => {
                                 root.seek-fraction(self.mouse-x / self.width);
@@ -845,6 +854,7 @@ export component TranscriptWindow inherits Window {
                         // Fixed width (not stretch) so the seek-bar keeps the lion's share
                         // of the row (owner: seek ≈ 4/6, speed ≈ 1/6, volume ≈ 1/6).
                         width: 80px;
+                        accessible-label: @tr("Playback speed");
                         horizontal-stretch: 0;
                         model: ["1×", "1.25×", "1.5×", "1.75×", "2×", "2.25×", "2.5×", "2.75×", "3×"];
                         current-index <=> root.speed-index;
@@ -867,6 +877,7 @@ export component TranscriptWindow inherits Window {
                     Slider {
                         // Fixed width (not stretch) — see the ComboBox note above.
                         width: 90px;
+                        accessible-label: @tr("Volume");
                         horizontal-stretch: 0;
                         minimum: 0;
                         maximum: 3.0;

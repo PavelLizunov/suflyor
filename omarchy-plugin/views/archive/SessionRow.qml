@@ -19,7 +19,11 @@ Rectangle {
   border.color: selected ? Commons.Color.accent : Commons.Style.normalBorderColor
   radius: Commons.Style.cornerRadius
   MouseArea {
-    anchors.fill: parent
+    // Only the header and subtitle open a session. Gaps between actions are inert.
+    width: parent.width
+    height: root.view.managing ? parent.height : content.y + subtitle.y + subtitle.height
+    enabled: !root.renaming
+    cursorShape: Qt.PointingHandCursor
     onClicked: root.view.call(root.view.managing ? "storage-select" : "result-activated", [root.rowIndex, root.row.id])
   }
   ColumnLayout {
@@ -81,6 +85,7 @@ Rectangle {
       }
     }
     Tile.Label {
+      id: subtitle
       Layout.fillWidth: true
       text: root.row.subtitle
       color: Commons.Util.alpha(Commons.Color.foreground, 0.82)

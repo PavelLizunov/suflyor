@@ -88,8 +88,9 @@ component QuestionRow inherits Rectangle {
         }
         QueueNote {
             text: root.item.answered-number > 0 ? @tr("Answered in Tile #{}", root.item.answered-number)
+                : root.item.target-number > 0 && root.item.target-busy ? @tr("Tile #{} is busy", root.item.target-number)
                 : root.item.target-number > 0 ? @tr("Target: Tile #{} - {}", root.item.target-number, root.item.target-title) : "";
-            color: root.item.answered-number > 0 ? Theme.success : Theme.text-muted;
+            color: root.item.answered-number > 0 ? Theme.success : Theme.text-secondary;
             font-weight: root.item.answered-number > 0 ? 600 : 400;
             wrap: no-wrap;
             overflow: elide;
@@ -282,7 +283,7 @@ export component QuestionsQueueWindow inherits Window {
                 if root.selected-target-number > 0 : Button {
                     height: 32px;
                     primary: true;
-                    text: @tr("-> Tile #{}", root.selected-target-number);
+                    text: self.enabled ? @tr("-> Tile #{}", root.selected-target-number) : @tr("Tile #{} is busy", root.selected-target-number);
                     enabled: !root.selected-target-busy;
                     clicked => { root.answer-requested(root.selected-key, true); }
                 }

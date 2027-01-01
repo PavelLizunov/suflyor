@@ -73,7 +73,7 @@ FocusScope {
   }
 
   component Note: Tile.Label {
-    color: Commons.Color.muted
+    color: Commons.Util.alpha(Commons.Color.foreground, 0.82)
     font.pixelSize: Commons.Style.font.caption
     wrapMode: Text.Wrap
   }
@@ -209,9 +209,10 @@ FocusScope {
               Layout.fillWidth: true
               visible: text !== ""
               text: questionRow.answeredNumber > 0 ? root.tr("Answered in Tile #{}", [questionRow.answeredNumber])
+                : questionRow.targetNumber > 0 && questionRow.item["target-busy"] ? root.tr("Tile #{} is busy", [questionRow.targetNumber])
                 : questionRow.targetNumber > 0 ? root.tr("Target: Tile #{} - {}", [questionRow.targetNumber, questionRow.item["target-title"] || ""])
                 : ""
-              color: questionRow.answeredNumber > 0 ? Commons.Color.accent : Commons.Color.muted
+              color: questionRow.answeredNumber > 0 ? Commons.Color.accent : Commons.Util.alpha(Commons.Color.foreground, 0.88)
               wrapMode: Text.NoWrap
               elide: Text.ElideRight
             }
@@ -299,7 +300,7 @@ FocusScope {
         Archive.Action {
           visible: root.selectedTargetNumber > 0
           enabled: !root.p("selected-target-busy", false)
-          text: root.tr("-> Tile #{}", [root.selectedTargetNumber])
+          text: enabled ? root.tr("-> Tile #{}", [root.selectedTargetNumber]) : root.tr("Tile #{} is busy", [root.selectedTargetNumber])
           onClicked: root.call("answer-requested", [root.selectedKey, true])
         }
         Archive.Action {

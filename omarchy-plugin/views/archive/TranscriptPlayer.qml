@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import qs.Ui as Ui
 import qs.Commons as Commons
 import "../../tile" as Tile
+import "../../settings/controls" as Settings
 
 RowLayout {
   id: root
@@ -20,6 +21,7 @@ RowLayout {
   Ui.PanelSlider {
     Layout.fillWidth: true
     Layout.minimumWidth: Commons.Style.space(60)
+    Accessible.name: root.view.service ? root.view.service.tr("Playback position", []) : ""
     value: root.view.p("progress", 0)
     // PanelSlider resets liveValue to value on release; seek's host callback
     // updates playback but not this property until the next player poll.
@@ -34,19 +36,16 @@ RowLayout {
     font.pixelSize: Commons.Style.font.caption
     color: Commons.Color.foreground
   }
-  Ui.Dropdown {
-    Layout.preferredWidth: Commons.Style.space(90)
-    showLabel: false
-    options: ["1×", "1.25×", "1.5×", "1.75×", "2×", "2.25×", "2.5×", "2.75×", "3×"]
-    // Dropdown assigns value internally. Reattach the binding after selection
-    // so reopening another session also resets the displayed speed.
-    value: options[root.view.p("speed-index", 0)] || options[0]
-    onChanged: function(next) {
-      var index = options.indexOf(next)
-      if (index < 0) return
+  Settings.SettingsComboBox {
+    Layout.preferredWidth: Commons.Style.space(104)
+    Layout.minimumWidth: Commons.Style.space(90)
+    preferAbove: true
+    accessibleName: root.view.service ? root.view.service.tr("Playback speed", []) : ""
+    model: ["1×", "1.25×", "1.5×", "1.75×", "2×", "2.25×", "2.5×", "2.75×", "3×"]
+    currentIndex: root.view.p("speed-index", 0)
+    onSelected: function(index) {
       root.view.set("speed-index", index)
       root.view.call("set-speed", [1 + index * 0.25])
-      value = Qt.binding(function() { return options[root.view.p("speed-index", 0)] || options[0] })
     }
   }
   Tile.Label { text: "\uf028"; color: Commons.Color.accent }
@@ -54,6 +53,7 @@ RowLayout {
     Layout.preferredWidth: Commons.Style.space(90)
     minimum: 0
     maximum: 3
+    Accessible.name: root.view.service ? root.view.service.tr("Volume", []) : ""
     value: root.view.p("volume", 1)
     trackColor: Commons.Style.normalBorderColor
     fillColor: Commons.Color.accent

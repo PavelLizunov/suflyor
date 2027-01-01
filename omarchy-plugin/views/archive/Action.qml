@@ -1,10 +1,15 @@
 import QtQuick
 import QtQuick.Layouts
-import qs.Ui as Ui
+import "../../icons" as Icons
 import qs.Commons as Commons
 
 // Action rows share their available width, independent of translated label lengths.
-Ui.Button {
+Icons.ActionButton {
+  wrapLabel: true
+  horizontalPadding: Commons.Style.spacing.sm
+  verticalPadding: Commons.Style.spacing.xs
+  Layout.minimumHeight: Math.max(Commons.Style.spacing.controlHeight, implicitHeight)
+  Layout.fillHeight: parent instanceof RowLayout
   Layout.fillWidth: true
   Layout.preferredWidth: 1
   Layout.minimumWidth: 0

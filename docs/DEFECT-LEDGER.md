@@ -79,6 +79,7 @@ distinct finding, independent of the number of repeated frames.
 | D-315 | P2 | Source verified | A failed Groq configuration write retained the unsaved key in memory while the field was cleared and the previous status remained visible. |
 | D-316 | P2 | Reproduced | In a short tile with a pending excerpt, timer and active narration, the editor collapses to a sliver of text and the countdown falls outside the window. |
 | D-317 | P2 | Reproduced | At the transcript minimum height the speaker name fields are only partly visible even with two short names and spare space for rows. |
+| D-318 | P3 | Source verified | The queue disables sending to an occupied answer tile without explaining why the target is unavailable. |
 
 ## Settings and model discovery, 2026-12-31
 

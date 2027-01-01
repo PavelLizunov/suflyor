@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import qs.Ui as Ui
 import qs.Commons as Commons
 import "../../tile" as Tile
+import "../../settings/controls" as Settings
 
 ColumnLayout {
   id: root
@@ -19,19 +20,20 @@ ColumnLayout {
     visible: root.view.p("nemotron-available", false)
     Layout.fillWidth: true
     spacing: Commons.Style.spacing.sm
-    Ui.Dropdown {
+    Settings.SettingsComboBox {
       Layout.fillWidth: true
-      options: [root.view.service.tr("NVIDIA Nemotron 3", []), root.view.service.tr("Pyannote + WeSpeaker", [])]
-      value: options[root.view.p("use-nemotron", false) ? 0 : 1]
+      Layout.minimumWidth: 0
+      model: root.view.service ? [root.view.service.tr("NVIDIA Nemotron 3", []), root.view.service.tr("Pyannote + WeSpeaker", [])] : []
+      currentIndex: root.view.p("use-nemotron", false) ? 0 : 1
       enabled: !root.busy && !root.view.p("installing-diar-models", false)
-      onChanged: function(next) {
-        root.view.call("select-diar-engine", [options.indexOf(next) === 0])
-        value = Qt.binding(function() { return options[root.view.p("use-nemotron", false) ? 0 : 1] })
-      }
+      onSelected: function(index) { root.view.call("select-diar-engine", [index === 0]) }
     }
     Action {
       visible: root.busy && root.view.p("use-nemotron", false)
-      text: root.view.service.tr("Cancel", [])
+      Layout.fillWidth: false
+      Layout.minimumWidth: implicitWidth
+      Layout.preferredWidth: implicitWidth
+      text: root.view.service ? root.view.service.tr("Cancel", []) : ""
       onClicked: root.view.call("cancel-diarization")
     }
   }
@@ -94,8 +96,9 @@ ColumnLayout {
     Tile.ActionButton {
       visible: !root.view.p("use-nemotron", false)
       iconText: "\uf068"
-      label: root.view.service ? root.view.service.tr("Speakers (besides you):", []) : ""
-      onClicked: if (root.view.p("speaker-count", 2) > 0) root.view.set("speaker-count", root.view.p("speaker-count", 2) - 1)
+      label: root.view.service ? root.view.service.tr("Fewer speakers", []) : ""
+      enabled: !root.busy && root.view.p("speaker-count", 2) > 0
+      onClicked: root.view.set("speaker-count", root.view.p("speaker-count", 2) - 1)
     }
     Tile.Label {
       visible: !root.view.p("use-nemotron", false)
@@ -108,8 +111,9 @@ ColumnLayout {
     Tile.ActionButton {
       visible: !root.view.p("use-nemotron", false)
       iconText: "\uf067"
-      label: root.view.service ? root.view.service.tr("Speakers (besides you):", []) : ""
-      onClicked: if (root.view.p("speaker-count", 2) < 8) root.view.set("speaker-count", root.view.p("speaker-count", 2) + 1)
+      label: root.view.service ? root.view.service.tr("More speakers", []) : ""
+      enabled: !root.busy && root.view.p("speaker-count", 2) < 8
+      onClicked: root.view.set("speaker-count", root.view.p("speaker-count", 2) + 1)
     }
     Action {
       enabled: !root.busy
