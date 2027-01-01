@@ -9,7 +9,7 @@
 
 import { ListView, Palette, LineEdit, TextEdit, Button, ScrollView, ComboBox, Slider } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { CloseButton, DragGrip, SelectableText, WindowHeader } from "controls.slint";
+import { CloseButton, ConfirmationKeys, DragGrip, SelectableText, WindowHeader } from "controls.slint";
 import { Metrics } from "metrics.slint";
 import { DarkCheck } from "settings_panel.slint";
 
@@ -37,6 +37,7 @@ export struct SpeakerRow {
 component TranscriptButton inherits Rectangle {
     in property <string> caption;
     in property <string> description: root.caption;
+    out property <bool> focused: keys.has-focus;
     in property <bool> primary;
     in property <bool> checkable;
     in property <bool> enabled: true;
@@ -241,6 +242,7 @@ export component TranscriptWindow inherits Window {
     // wipes custom names, so `confirm-rediar` shows a confirm card first (clones archive resummary).
     in-out property <bool> has-speaker-names: false;
     in-out property <bool> confirm-rediar: false;
+    changed confirm-rediar => { if !root.confirm-rediar { fs.focus(); } }
     // Progress / error line under the diarize controls.
     in-out property <string> diar-status: "";
     // The host restores the saved speaker count or 0 (Auto) before showing the window.
@@ -902,10 +904,15 @@ export component TranscriptWindow inherits Window {
         // F (fable) — «Re-detect speakers?» confirm, an overlay sibling of `fs` (clones the
         // archive resummary scrim). Shown only when a result with custom names exists — a re-run
         // wipes the names (cluster ids permute), so guard it. Scrim-click / Cancel / Esc dismiss.
-        if root.confirm-rediar : Rectangle {
+        if root.confirm-rediar : ConfirmationKeys {
             width: 100%;
             height: 100%;
-            background: Theme.scrim;
+            dismiss => { root.confirm-rediar = false; }
+            cycle => {
+                if cancel-rediar.focused { accept-rediar.focus(); }
+                else { cancel-rediar.focus(); }
+            }
+            Rectangle { background: Theme.scrim; }
             TouchArea { clicked => { root.confirm-rediar = false; } }
             Rectangle {
                 width: 380px;
@@ -937,13 +944,14 @@ export component TranscriptWindow inherits Window {
                     }
                     HorizontalLayout {
                         spacing: Metrics.space-sm;
-                        TranscriptButton {
+                        cancel-rediar := TranscriptButton {
+                            init => { self.focus(); }
                             height: 32px;
                             horizontal-stretch: 1;
                             caption: @tr("Cancel");
                             clicked => { root.confirm-rediar = false; }
                         }
-                        TranscriptButton {
+                        accept-rediar := TranscriptButton {
                             height: 32px;
                             horizontal-stretch: 1;
                             caption: @tr("Re-detect");

@@ -15,6 +15,24 @@
 import { Theme } from "theme.slint";
 import { Metrics } from "metrics.slint";
 
+// Both confirmation buttons are keyboard targets. Keep traversal inside the
+// card, including after a pointer click, and leave the underlying editor alone.
+export component ConfirmationKeys inherits FocusScope {
+    callback dismiss();
+    callback cycle();
+    key-pressed(event) => {
+        if event.text == Key.Escape {
+            if !event.repeat { root.dismiss(); }
+            return accept;
+        }
+        if event.text == Key.Tab || event.text == Key.Backtab {
+            root.cycle();
+            return accept;
+        }
+        return reject;
+    }
+}
+
 export component CloseButton inherits Rectangle {
     in property <length> box: 30px;
     in property <length> glyph: 16px;

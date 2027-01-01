@@ -16,7 +16,7 @@
 
 import { Button, LineEdit, ListView, ScrollView, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { CloseButton, DragGrip, WindowHeader } from "controls.slint";
+import { CloseButton, ConfirmationKeys, DragGrip, WindowHeader } from "controls.slint";
 import { Metrics } from "metrics.slint";
 
 // One archive row — a past SESSION or a SEARCH HIT (the Rust side fills both
@@ -46,6 +46,7 @@ component ArchiveAction inherits Rectangle {
     in property <length> span: root.caption == "" ? 28px : max(28px, content.preferred-width + 16px);
     callback clicked();
     forward-focus: keys;
+    out property <bool> focused: keys.has-focus;
     accessible-role: button;
     accessible-label: root.a11y;
     accessible-enabled: root.enabled;
@@ -647,10 +648,15 @@ export component ArchiveWindow inherits Window {
         }
 
         // Keep cancellation first in keyboard order. The underlying row cannot receive Enter.
-        if root.confirming : Rectangle {
+        if root.confirming : ConfirmationKeys {
             width: parent.width;
             height: parent.height;
-            background: Theme.scrim;
+            dismiss => { root.dismiss-confirmation(); }
+            cycle => {
+                if rs-cancel-ta.focused { accept-action.focus(); }
+                else { rs-cancel-ta.focus(); }
+            }
+            Rectangle { background: Theme.scrim; }
             TouchArea {
                 clicked => { root.dismiss-confirmation(); }
             }
@@ -708,17 +714,15 @@ export component ArchiveWindow inherits Window {
                             caption: @tr("Cancel");
                             clicked => { root.dismiss-confirmation(); }
                         }
-                        if root.confirm-delete-index >= 0 : ArchiveAction {
+                        accept-action := ArchiveAction {
                             span: 144px;
-                            caption: @tr("Delete");
-                            destructive: true;
-                            clicked => { root.delete-confirmed(root.confirm-delete-index); }
-                        }
-                        if root.confirm-delete-index < 0 : ArchiveAction {
-                            span: 144px;
-                            caption: @tr("Recreate");
-                            emphasized: true;
-                            clicked => { root.resummary-confirmed(root.confirm-resummary-index); }
+                            caption: root.confirm-delete-index >= 0 ? @tr("Delete") : @tr("Recreate");
+                            destructive: root.confirm-delete-index >= 0;
+                            emphasized: !self.destructive;
+                            clicked => {
+                                if root.confirm-delete-index >= 0 { root.delete-confirmed(root.confirm-delete-index); }
+                                else { root.resummary-confirmed(root.confirm-resummary-index); }
+                            }
                         }
                     }
                 }

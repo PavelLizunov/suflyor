@@ -167,6 +167,13 @@ distinct finding, independent of the number of repeated frames.
 | D-403 | P3 | Source verified | Fences without a language produce an empty code heading next to a row of icons. |
 | D-404 | P2 | Reproduced | The default code font is a Windows Terminal font. On macOS, equally padded cells in an answer table start at different x positions. The fallback is proportional. |
 | D-405 | P2 | Source verified | The native Linux setup window receives only the macOS flag. The screen-sharing step falls back to Windows guidance and omits the Hyprland mask warning. |
+| D-406 | P2 | Source verified | Archive delete and summary dialogs give focus to a Cancel control outside the Escape handler. Tab can move to the underlying session. |
+| D-407 | P2 | Source verified | Speaker re-detection can leave keyboard focus behind the confirmation, including the editable speaker names. Escape does not reach a sibling focus scope. |
+| D-408 | P2 | Source verified | A Groq connection test may show success for the saved key while a different, unsaved value is in the editor. |
+| D-409 | P2 | Source verified | In a short answer a marked paragraph keeps the editor open while a term can start loading without a visible definition or Back. Read-aloud may switch to the hidden term. |
+| D-410 | P2 | Source verified | On a bottom or right Omarchy bar the separate protected mark uses window-local coordinates as absolute screen offsets. Its visible pixels no longer follow the button. |
+| D-411 | P3 | Source verified | An inapplicable archive operation leaves a count referring to the old selection after the user deselects or checks other sessions. |
+| D-412 | P2 | Source verified | Without an OCR executable, reading the screen can silently pass a region to a configured image model. The selection UI does not distinguish it from local OCR. |
 
 ## Settings and model discovery, 2026-12-31
 

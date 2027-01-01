@@ -74,6 +74,7 @@ struct Selection {
     sizes: HashMap<String, Size>,
     chosen: HashSet<String>,
     pending: Option<PendingBatch>,
+    ineligible_notice: Option<SharedString>,
 }
 impl Selection {
     fn show(&self, w: &ArchiveWindow, ru: bool) {
@@ -156,6 +157,14 @@ pub(super) fn wire(
         }
         let mut s = list.borrow_mut();
         s.pending = None;
+        // Only this message describes the previous selection. Preserve the
+        // result of a completed operation or a different, more recent error.
+        if s.ineligible_notice
+            .take()
+            .is_some_and(|n| n == w.get_notice())
+        {
+            w.set_notice(SharedString::default());
+        }
         w.set_storage_confirmation("".into());
         w.set_storage_action(-1);
         if index < 0 {
@@ -218,7 +227,9 @@ pub(super) fn wire(
         let scope = confirmation_scope(action, selected, n, ru);
         w.set_notice_ok(false);
         if n == 0 {
-            w.set_notice(scope.into());
+            let message = SharedString::from(scope);
+            s.ineligible_notice = Some(message.clone());
+            w.set_notice(message);
             return;
         }
         let what = match (action, ru) {

@@ -474,21 +474,22 @@ fn check_answer_transport(labels: [&str; 7]) {
     tile.hide().expect("hide answer");
 }
 
+fn press_key(window: &slint::Window, key: slint::platform::Key) {
+    use slint::platform::WindowEvent;
+    let text: slint::SharedString = key.into();
+    window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    window.dispatch_event(WindowEvent::KeyReleased { text });
+}
+
 fn check_tray_keyboard() {
-    use slint::platform::{Key, WindowEvent};
+    use slint::platform::Key;
 
     let tray = ui::TrayMenuWindow::new().expect("create tray menu");
     let selection = Rc::new(Cell::new(-1));
     let action = selection.clone();
     tray.on_action_selected(move |index| action.set(index));
     tray.show().expect("show menu");
-    let key = |k: Key| {
-        let text: slint::SharedString = k.into();
-        tray.window()
-            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
-        tray.window()
-            .dispatch_event(WindowEvent::KeyReleased { text });
-    };
+    let key = |k| press_key(tray.window(), k);
     key(Key::Return);
     assert_eq!(selection.get(), -1);
     key(Key::DownArrow);
@@ -512,6 +513,7 @@ fn check_tray_keyboard() {
 fn check_archive_actions(actions: [&str; 8], save: &str, cancel: &str) {
     use slint::platform::{PointerEventButton, WindowEvent};
 
+    use slint::platform::Key;
     let archive = ui::ArchiveWindow::new().expect("create archive");
     let window = archive.window();
     let title = "A long lecture title about server capacity and response times";
@@ -539,6 +541,14 @@ fn check_archive_actions(actions: [&str; 8], save: &str, cancel: &str) {
     let count = Rc::new(Cell::new(0));
     let played = count.clone();
     archive.on_play_recording_requested(move |_, _| played.set(played.get() + 1));
+    let dismissed = Rc::new(Cell::new(0));
+    let deletion = dismissed.clone();
+    archive.on_delete_cancelled(move || deletion.set(1));
+    let summary = dismissed.clone();
+    archive.on_resummary_cancelled(move || summary.set(2));
+    archive.on_delete_confirmed(|_| panic!("delete was not requested"));
+    archive.on_resummary_confirmed(|_| panic!("summary was not requested"));
+    archive.on_close_requested(|| panic!("confirmation closed the archive"));
     archive.show().expect("show archive");
     let find = |name| {
         ElementHandle::find_by_accessible_label(&archive, name)
@@ -601,7 +611,17 @@ fn check_archive_actions(actions: [&str; 8], save: &str, cancel: &str) {
         let keep = find(cancel);
         let pos = keep.absolute_position();
         assert!(pos.y >= 0. && pos.y + keep.size().height <= 320.);
+        press_key(window, Key::Tab);
+        press_key(window, Key::Escape);
+        assert_eq!(dismissed.replace(0), 1);
         archive.set_confirm_delete_index(-1);
+        archive.set_confirm_resummary_index(0);
+        let _ = find(cancel);
+        press_key(window, Key::Tab);
+        press_key(window, Key::Tab);
+        press_key(window, Key::Return);
+        assert_eq!(dismissed.replace(0), 2);
+        archive.set_confirm_resummary_index(-1);
     }
     archive.hide().expect("hide archive");
 }
@@ -700,6 +720,20 @@ fn check_transcript_actions(labels: [&str; 7]) {
     transcript.set_search_count(2);
     click(next_match);
     assert_eq!(direction.get(), 1);
+    // Even after tabbing, Escape closes the prompt and keeps the editor.
+    use slint::platform::Key;
+    transcript.on_close_requested(|| panic!("confirmation closed the transcript"));
+    transcript.on_run_diarization(|| panic!("speaker names must remain unchanged"));
+    for key in [Key::Escape, Key::Return] {
+        transcript.set_confirm_rediar(true);
+        let _ = find(cancel);
+        press_key(window, Key::Tab);
+        if key == Key::Return {
+            press_key(window, Key::Tab);
+        }
+        press_key(window, key);
+        assert!(!transcript.get_confirm_rediar());
+    }
     transcript.hide().expect("hide transcript");
 }
 

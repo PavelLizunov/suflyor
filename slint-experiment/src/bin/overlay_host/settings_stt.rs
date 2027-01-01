@@ -325,6 +325,11 @@ fn test_matches_editor(w: &SettingsWindow, config: &Config) -> bool {
     if w.get_stt_provider_index() != stt_provider_index(&config.stt_provider) {
         return false;
     }
+    if w.get_stt_provider_index() == 0 {
+        // The probe uses the saved credential. Never present its result as
+        // validation of a draft, including edits made during the request.
+        return w.get_groq_api_key_input().is_empty();
+    }
     if config.stt_provider == "gigaam" && w.get_stt_gigaam_model_index() == 0 {
         return w.get_stt_gigaam_dir_input().trim() == config.stt_gigaam_dir.trim();
     }
@@ -760,6 +765,24 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
+
+    #[cfg(not(feature = "remote-ui"))]
+    #[test]
+    fn cloud_probe_cannot_validate_an_unsaved_edit() -> Result<(), slint::PlatformError> {
+        i_slint_backend_testing::init_no_event_loop();
+        let editor = SettingsWindow::new()?;
+        let config = Config {
+            stt_provider: "cloud".into(),
+            ..Default::default()
+        };
+        editor.set_stt_provider_index(0);
+        assert!(test_matches_editor(&editor, &config));
+        editor.set_groq_api_key_input("draft".into());
+        assert!(!test_matches_editor(&editor, &config));
+        editor.set_groq_api_key_input(SharedString::default());
+        assert!(test_matches_editor(&editor, &config));
+        Ok(())
+    }
 
     #[test]
     fn cloud_model_mapping_is_bounded() {
