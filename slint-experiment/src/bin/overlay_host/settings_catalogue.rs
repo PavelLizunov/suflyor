@@ -1,6 +1,7 @@
 //! The native Settings catalogue. Discovery supplies identities and paths.
 //! A filtered row retains its original action and exact connection identity.
 use super::{discovery_incomplete, listed_auth_servers, listed_servers, SettingsWindow};
+use crate::settings_controller::{MODEL_ENGINE_SETUP, MODEL_OVERVIEW, MODEL_PICKER};
 use crate::ui::CatalogueRow;
 use local_ai::catalog::{self as catalog, EngineId, FitGrade, Goal, SwitchErrorKind};
 use overlay_backend::config::{Config, SharedConfig};
@@ -813,10 +814,20 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
     let is_local = cfg.ai_provider == "local";
     let managed = is_local && local_ai::is_managed_llama_config(cfg);
     let page = w.get_model_source_page();
+    let picker = page == MODEL_PICKER || (page == MODEL_OVERVIEW && w.get_now_state() == 4);
+    let disk = page == 0;
+    let downloads = page == 3;
     let mut rows = Vec::new();
     let (catalog_busy, quarantined_bytes) = INVENTORY.with_borrow(|i| {
         for item in &i.engines {
-            rows.push(item.row(cfg, i.job.as_ref()))
+            if disk
+                || downloads
+                || page == 4
+                || (picker && item.installed)
+                || i.job.as_ref() == Some(&item.pick)
+            {
+                rows.push(item.row(cfg, i.job.as_ref()))
+            }
         }
         (i.job.is_some(), i.quarantine.bytes())
     });
@@ -897,7 +908,7 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
 
     INVENTORY.with_borrow(|i| {
         let checking = w.get_strata_busy() && w.get_local_strata_job() == CHECK_STRATA_JOB;
-        if checking || (i.upstream.runtime.is_none() && !i.upstream.rows.is_empty()) {
+        if checking || (downloads && i.upstream.runtime.is_none() && !i.upstream.rows.is_empty()) {
             let mut row = Row::new(
                 tr("Check Strata models", "Проверка моделей Strata"),
                 tr("Install Strata tools to check compatibility. No models will be downloaded.",
@@ -926,44 +937,48 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
             }
             rows.push(row);
         }
-        let running = listed_servers();
-        let auth_servers = listed_auth_servers(cfg);
-        let conflict_index = local_ai::RunningModelIndex::new(&running);
-        let chosen = PathBuf::from(&cfg.ai_local_custom_gguf);
-        for path in &i.disk.ggufs {
-            let title = path.file_name().unwrap_or_default().to_string_lossy();
-            let library = &i.disk.library;
-            let relative = path
-                .parent()
-                .and_then(|dir| dir.strip_prefix(library).ok())
-                .filter(|p| !p.as_os_str().is_empty());
-            let mut detail = relative.map_or_else(
-                || "GGUF · llama.cpp".to_owned(),
-                |p| format!("GGUF · {}", p.display()),
-            );
-            if let Some(conflict) = conflict_index.find_conflict(path) {
-                detail.push_str(&if ru {
-                    format!(
-                        " · возможно, уже загружена на сервере (порт {}) — запуск загрузит копию в память",
-                        conflict.port
-                    )
-                } else {
-                    format!(
-                        " · may already be loaded on server (port {}) — starting loads a second copy",
-                        conflict.port
-                    )
-                });
+        if disk {
+            let running = listed_servers();
+            let conflict_index = local_ai::RunningModelIndex::new(&running);
+            let chosen = PathBuf::from(&cfg.ai_local_custom_gguf);
+            for path in &i.disk.ggufs {
+                let title = path.file_name().unwrap_or_default().to_string_lossy();
+                let library = &i.disk.library;
+                let relative = path
+                    .parent()
+                    .and_then(|dir| dir.strip_prefix(library).ok())
+                    .filter(|p| !p.as_os_str().is_empty());
+                let mut detail = relative.map_or_else(
+                    || "GGUF · llama.cpp".to_owned(),
+                    |p| format!("GGUF · {}", p.display()),
+                );
+                if let Some(conflict) = conflict_index.find_conflict(path) {
+                    detail.push_str(&if ru {
+                        format!(
+                            " · возможно, уже загружена на сервере (порт {}) — запуск загрузит копию в память",
+                            conflict.port
+                        )
+                    } else {
+                        format!(
+                            " · may already be loaded on server (port {}) — starting loads a second copy",
+                            conflict.port
+                        )
+                    });
+                }
+                let mut row = Row::new(title, detail, true, Action::File(path.clone()));
+                row.active = managed && path == &chosen;
+                if !w.get_llama_installed() {
+                    row.group = 6;
+                    row.action = Action::Setup;
+                    row.button = tr("What to install?", "Что установить?").into();
+                }
+                rows.push(row);
             }
-            let mut row = Row::new(title, detail, true, Action::File(path.clone()));
-            row.active = managed && path == &chosen;
-            if !w.get_llama_installed() {
-                row.detail.push_str(tr(" · needs the built-in engine", " · нужен встроенный движок"));
-                row.action = Action::Setup;
-                row.button = tr("Setup options", "К установке").into();
-            }
-            rows.push(row);
         }
         for f in &i.disk.configs {
+            if !(disk || picker || i.activating.as_ref() == Some(f)) {
+                continue;
+            }
             let folder = f
                 .dir
                 .parent()
@@ -997,14 +1012,13 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
             rows.push(row);
         }
         if page == 4 {
-            rows.extend(server_rows(cfg, &running, &auth_servers, i));
+            rows.extend(server_rows(cfg, &listed_servers(), &listed_auth_servers(cfg), i));
         }
-        let mut variants: Vec<_> = i
-            .upstream
-            .rows
-            .iter()
-            .map(|v| (i.upstream.runtime.as_ref(), v))
-            .collect();
+        let mut variants: Vec<_> = if downloads {
+            i.upstream.rows.iter().map(|v| (i.upstream.runtime.as_ref(), v)).collect()
+        } else {
+            Vec::new()
+        };
         if let Some((dir, v)) = &i.installing {
             if !variants
                 .iter()
@@ -1070,13 +1084,14 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
     let query = w.get_model_search().trim().to_lowercase();
     let unavailable = rows
         .iter()
-        .filter(|row| row.group == 3 && !row.installed)
+        .filter(|row| matches!(row.group, 3 | 5) && !row.installed)
         .count();
     w.set_unavailable_model_count(unavailable as i32);
     let show_more = w.get_show_unavailable_models();
     // The native tools view replaces the list. Keep the original job rows
     // and their action indices together. Omarchy handles this in its delegate.
     let tools_open = !cfg!(feature = "remote-ui") && w.get_model_advanced_open();
+    let mut suggestions = 0;
     rows.retain(|r| {
         // Keep the job and its own Cancel action reachable on every page.
         if r.job != 0 {
@@ -1085,12 +1100,34 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
         if tools_open {
             return false;
         }
+        if picker {
+            // Offer a short list of alternatives with a runtime and weights.
+            // Raw files, auxiliary downloads and connection templates stay in
+            // their own views. Disk discovery validates Strata off the UI thread.
+            if suggestions >= 3 || !r.installed || r.active || r.group != 1 {
+                return false;
+            }
+            if matches!(
+                r.action,
+                Action::Profile(_, true)
+                    | Action::Config(_)
+                    | Action::Catalog(Pick {
+                        download: false,
+                        ..
+                    })
+            ) {
+                suggestions += 1;
+                return true;
+            }
+            return false;
+        }
         let in_page = match page {
             0 => r.installed,
+            MODEL_ENGINE_SETUP => matches!(r.action, Action::Engine),
             3 => {
                 !r.installed
-                    && (matches!(r.group, 2 | 5)
-                        || (r.group == 3 && (show_more || !query.is_empty())))
+                    && (r.group == 2
+                        || (matches!(r.group, 3 | 5) && (show_more || !query.is_empty())))
             }
             4 => r.group == 0 || (r.group == 4 && show_more),
             _ => false,
@@ -1127,6 +1164,7 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
                 match r.group {
                     0..=2 => "",
                     5 => tr("Compatibility not checked", "Совместимость не проверена"),
+                    6 => tr("Needs the built-in engine", "Нужен встроенный движок"),
                     3 => tr("Unavailable on this PC", "Недоступно на этом ПК"),
                     _ => tr("Connection templates", "Шаблоны подключения"),
                 }
@@ -1195,7 +1233,7 @@ pub(super) fn wire(
             Action::None => {}
             Action::Catalog(pick) => start_job(&w, &shared, &row_state, &overlay, pick),
             Action::Engine => w.invoke_install_local_ai_clicked(),
-            Action::Setup => w.invoke_model_source_browse(3),
+            Action::Setup => w.invoke_model_source_browse(MODEL_ENGINE_SETUP),
             Action::CheckStrata => check_strata(&w, &shared, &row_state),
             Action::Bootstrap => w.invoke_strata_install_clicked(),
             Action::Vision => w.invoke_download_vision12b_clicked(),
@@ -1547,6 +1585,14 @@ mod tests {
         let disk = page(0);
         assert_eq!(disk.len(), 1);
         assert!(disk[0].installed && disk[0].title == "chat.gguf");
+        assert_eq!(disk[0].section, "Needs the built-in engine");
+        assert_eq!(disk[0].action, "What to install?");
+        assert!(page(MODEL_OVERVIEW).is_empty());
+        assert!(page(MODEL_PICKER).is_empty());
+        let setup = page(MODEL_ENGINE_SETUP);
+        assert_eq!(setup.len(), 1);
+        assert!(setup[0].detail.contains("7 GB") && setup[0].enabled);
+        assert!(INVENTORY.with_borrow(|i| matches!(i.actions.as_slice(), [Action::Engine])));
         assert!(win.get_catalogue_note().is_empty());
         let servers = page(4);
         assert_eq!(servers.len(), 1);
@@ -1568,11 +1614,24 @@ mod tests {
         let disk = page(0);
         assert_eq!(disk.len(), 2);
         assert!(disk.iter().all(|row| !row.title.contains("Vision")));
+        assert!(page(MODEL_ENGINE_SETUP).is_empty());
+        win.set_now_state(5);
+        assert!(page(MODEL_OVERVIEW).is_empty());
+        let alternatives = page(MODEL_PICKER);
+        assert_eq!(alternatives.len(), 1);
+        assert!(alternatives[0].installed && alternatives[0].enabled);
+        assert!(INVENTORY.with_borrow(|i| matches!(
+            i.actions.as_slice(),
+            [Action::Profile(ManagedModel::Primary26B, true)]
+        )));
+        win.set_now_state(4);
+        assert_eq!(page(MODEL_OVERVIEW).len(), 1);
         win.set_model_search("zzz".into());
         assert!(page(0).is_empty());
         win.set_quality_downloading(true);
         win.set_local_download_profile(1);
-        for index in 0..=4 {
+        win.set_quality_model_present(false);
+        for index in 0..=MODEL_ENGINE_SETUP {
             let rows = page(index);
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].job, 2);
@@ -1612,8 +1671,7 @@ mod tests {
                 .iter()
                 .any(|row| row.title.contains("Catalogue fixture") && !row.enabled)
         };
-        // Only the hardware-gated bootstrap is unavailable.
-        assert_eq!(win.get_unavailable_model_count(), 1);
+        // Neither the bootstrap nor an unchecked variant is an installed model.
         assert!(!visible());
         win.set_show_unavailable_models(true);
         render(&win, &cfg);
@@ -1623,12 +1681,14 @@ mod tests {
         assert!(visible());
         win.set_show_unavailable_models(false);
         render(&win, &cfg);
+        assert_eq!(win.get_unavailable_model_count(), 2);
+        assert!(!visible());
+        win.set_model_search("fixture".into());
+        render(&win, &cfg);
         assert!(win
             .get_catalogue_rows()
             .iter()
             .any(|r| r.action == "Unchecked" && !r.enabled));
-        win.set_model_search("fixture".into());
-        render(&win, &cfg);
         assert!(win
             .get_catalogue_rows()
             .iter()

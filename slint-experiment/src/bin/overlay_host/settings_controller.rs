@@ -78,16 +78,30 @@ pub(crate) fn apply_tile_idle_seconds(tiles: &TileWindows, seconds: i32) {
     }
 }
 
+// Keep these in sync with SettingsWindow and TabAiProviders. Pages describe
+// navigation only. Neither a page nor a provider preview is a saved route.
+pub(crate) const MODEL_OVERVIEW: i32 = 5;
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) const MODEL_PICKER: i32 = 6;
+pub(crate) const MODEL_ENGINE_SETUP: i32 = 7;
+
 fn open_model_source(win: &SettingsWindow, cfg: &overlay_backend::config::SharedConfig) {
-    #[cfg(not(target_os = "macos"))]
-    {
-        let c = cfg.read();
-        // Opening Settings is not an invitation to edit the saved connection.
-        win.set_model_advanced_open(false);
-        super::settings_ai::open_server_form(win, &c, 0);
-    }
-    #[cfg(target_os = "macos")]
-    let _ = (win, cfg);
+    win.set_model_advanced_open(false);
+    super::settings_ai::open_server_form(win, &cfg.read(), MODEL_OVERVIEW);
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn refresh_mac_answer_summary(win: &SettingsWindow, c: &config::Config) {
+    let ru = c.ui_is_ru();
+    let ep = c.ai_endpoint(false);
+    let provider = provider_name(&c.ai_provider, ru);
+    // A configured endpoint is not proof of a successful live request.
+    let ready = endpoint_ready(&ep, c.endpoint_has_auth(&ep));
+    let name = ep.model.rsplit(['/', '\\']).next().unwrap_or_default();
+    win.set_now_title(name.into());
+    win.set_now_detail(provider.into());
+    win.set_now_notice(SharedString::default());
+    win.set_now_state(if ready { 5 } else { 4 });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1350,6 +1364,8 @@ pub(crate) fn populate_component_rows(
         .collect();
     win.set_component_rows(ModelRc::new(VecModel::from(rows)));
     win.set_active_rows(ModelRc::new(VecModel::from(active_rows(snap))));
+    #[cfg(target_os = "macos")]
+    refresh_mac_answer_summary(win, snap);
 }
 
 /// Display name of a text or screenshot provider id from the Settings lists.

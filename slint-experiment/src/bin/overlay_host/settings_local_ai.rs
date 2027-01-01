@@ -344,7 +344,10 @@ pub(crate) fn wire_local_ai(
             // Keep the launch guard for the existing local-provider path.
             let download_only = {
                 let c = cfg_c.read();
-                let only = install_without_switching(&c, w.get_model_source_page() == 3);
+                let only = install_without_switching(
+                    &c,
+                    matches!(w.get_model_source_page(), 3 | super::settings_controller::MODEL_ENGINE_SETUP),
+                );
                 if !only && c.deep_lock {
                     let ru = c.ui_is_ru();
                     w.set_local_ai_status(SharedString::from(
@@ -515,6 +518,12 @@ pub(crate) fn wire_local_ai(
                                 ));
                                 refresh_local_context_controls(&w, &c);
                                 refresh_local_engine_controls(&w, &c);
+                                drop(c);
+                                // The file still needs an explicit selection. Respect navigation
+                                // away from setup while the download was running.
+                                if w.get_model_source_page() == super::settings_controller::MODEL_ENGINE_SETUP {
+                                    w.invoke_model_source_browse(0);
+                                }
                             }
                         });
                     }
@@ -2634,7 +2643,9 @@ fn discover_models(
         }
         if let Some(found) = adopted {
             disk.configs.extend(ai::strata_in_folder(&found.dir));
-            disk.configs.push(found);
+            if found.usable() {
+                disk.configs.push(found);
+            }
         }
         disk.configs.retain(ai::FoundStrata::has_configured_weights);
         let mut legacy = ai::find_existing_strata(&root)

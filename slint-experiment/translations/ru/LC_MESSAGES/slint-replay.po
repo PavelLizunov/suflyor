@@ -3480,3 +3480,48 @@ msgstr "Закрыть сообщение о звуке"
 
 msgid "Stop and send recording"
 msgstr "Остановить и отправить запись"
+
+msgid "Model for answers"
+msgstr "Модель для ответов"
+
+msgid "Change model"
+msgstr "Сменить модель"
+
+msgid "Check connection"
+msgstr "Проверить связь"
+
+msgid "Advanced"
+msgstr "Дополнительно"
+
+msgid "Back to models"
+msgstr "К моделям"
+
+msgid "Back to files"
+msgstr "К файлам"
+
+msgid "Installed models"
+msgstr "Установленные модели"
+
+msgid "Open a GGUF file"
+msgstr "Открыть файл GGUF"
+
+msgid "The engine is installed. Go back and choose a file."
+msgstr "Движок установлен. Вернитесь к файлам и выберите модель."
+
+msgid "The built-in engine comes with Gemma. After installation, choose your file. Your current model will stay selected."
+msgstr "Для запуска файла нужен встроенный движок. Он устанавливается вместе с Gemma. После установки выберите свой файл. Текущая модель сама не сменится."
+
+msgid "Use a GGUF file…"
+msgstr "Выбрать файл GGUF…"
+
+msgid "Show unchecked or unavailable models ({})"
+msgstr "Показать непроверенные и недоступные модели ({})"
+
+msgid "More options"
+msgstr "Другие варианты"
+
+msgid "Choose a model for answers"
+msgstr "Выберите модель для ответов"
+
+msgid "Models on this Mac (MLX)"
+msgstr "Модели на этом Mac (MLX)"

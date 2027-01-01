@@ -83,10 +83,13 @@ fn macos_settings_open_manual_setup_without_managed_local_actions() {
         .unwrap()
         .1;
     let (windows, macos) = local
-        .split_once("if Platform.is-macos : WrapBlock {")
+        .split_once("if Platform.is-macos && !root.model-advanced-open : WrapBlock {")
         .unwrap();
     assert!(windows.contains("if !Platform.is-macos : WrapBlock {"));
-    assert!(ui.contains("if !Platform.is-macos : SettingsCard {\n                            title: @tr(\"Now answering\")"));
+    assert!(ui.contains("root.model-source-page == 5 && root.now-state != 4 : SettingsCard"));
+    assert!(ui.contains("title: @tr(\"Model for answers\")"));
+    assert!(ui.contains("if root.show-model-picker : SettingsCard"));
+    assert!(settings.contains("open_server_form(win, &cfg.read(), MODEL_OVERVIEW)"));
     for title in ["What the model can do", "Show fine tuning"] {
         assert!(windows.contains(&format!("@tr(\"{title}\")")));
         assert!(!macos
@@ -180,7 +183,7 @@ fn windows_can_download_local_assets_without_selecting_local_answers() {
         .split_once("if !Platform.is-macos && (root.show-model-catalogue ||")
         .expect("the PC catalogue is available regardless of the selected provider")
         .1
-        .split_once("if Platform.is-macos || root.model-source-page")
+        .split_once("if root.show-model-picker : SettingsCard")
         .unwrap()
         .0;
     for content in [
@@ -425,9 +428,27 @@ fn macos_provider_catalogs_and_components_keep_platform_indices_honest() {
             "macOS {label} MLX preview must not mutate or persist provider state"
         );
     }
-    assert!(ui.contains(
-        "root.ai-provider-index = self.current-index;\n                                root.ai-provider-changed(self.current-index);"
-    ));
+    let cloud = ui
+        .split_once("if Platform.is-macos && root.model-source-page == 2 : SettingsComboBox")
+        .unwrap()
+        .1
+        .split_once("if !Platform.is-macos && root.model-source-page == 2")
+        .unwrap()
+        .0;
+    assert!(cloud.contains("if (root.ai-provider-index != 0)"));
+    assert!(!cloud.contains("root.ai-provider-changed(self.current-index)"));
+    assert!(ui.contains("clicked => { root.ai-provider-changed(0); }"));
+    let server = read("src/bin/overlay_host/settings_server.rs");
+    let preview = server
+        .split_once("let preview = match page")
+        .unwrap()
+        .1
+        .split_once("win.set_model_search")
+        .unwrap()
+        .0;
+    assert!(preview.contains("3 => 4"));
+    assert!(preview.contains("win.set_ai_provider_index(preview)"));
+    assert!(!preview.contains("invoke_ai_provider_changed"));
     let vision_binding = ui
         .split_once("current-index <=> root.vision-provider-index;")
         .expect("screenshot provider selection must update the shared index")
@@ -538,7 +559,7 @@ fn macos_mlx_models_are_opt_in_downloads_with_honest_state() {
             "(!root.mlx-{role}-active || root.mlx-{role}-failed)"
         )));
     }
-    assert!(ui.contains("if Platform.is-macos && root.ai-provider-index == 4 : SettingsCard"));
+    assert!(ui.contains("if Platform.is-macos && root.model-source-page == 3 && root.ai-provider-index == 4 : SettingsCard"));
     assert!(ui.contains("if Platform.is-macos && root.vision-provider-index == 6 : SettingsCard"));
     assert!(ui.contains("Download size: 4.52 GiB."));
     assert!(ui.contains("Download size: 1.63 GiB."));

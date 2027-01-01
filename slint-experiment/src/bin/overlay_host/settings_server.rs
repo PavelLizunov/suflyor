@@ -153,7 +153,26 @@ fn saved_server_vision(c: &Config, target: ModelTarget) -> bool {
 }
 
 pub(crate) fn open_server_form(win: &SettingsWindow, c: &Config, page: i32) {
+    super::invalidate_direct_test();
     reset_server_form(win);
+    #[cfg(target_os = "macos")]
+    {
+        super::clear_macos_local_draft();
+        win.set_ai_local_bearer_input(SharedString::default());
+        win.set_ai_local_base_url_input(c.ai_local_base_url.as_str().into());
+        win.set_ai_local_test_result(SharedString::default());
+        let saved = super::super::settings_controller::ai_provider_index(&c.ai_provider, true);
+        let preview = match page {
+            1 => 1,
+            2 if !matches!(saved, 2 | 3 | 5) => 0,
+            3 => 4,
+            _ => saved,
+        };
+        // Changing the index through ai-provider-changed would persist a
+        // bridge or local server before the user chose to use it.
+        win.set_ai_provider_index(preview);
+        super::refresh_mlx_activity(win, c);
+    }
     win.set_model_search("".into());
     win.set_show_unavailable_models(false);
     win.set_basalt_quarantine_pending(false);
@@ -808,9 +827,11 @@ pub(super) fn wire(
         if let Some(w) = weak.upgrade() {
             // Guided setup and the voice settings can jump here even when
             // the connection editor is hidden behind Omarchy's tools page.
-            #[cfg(feature = "remote-ui")]
+            if !(0..=super::super::settings_controller::MODEL_ENGINE_SETUP).contains(&page) {
+                return;
+            }
             w.set_model_advanced_open(false);
-            if (0..=4).contains(&page) && page != w.get_model_source_page() {
+            if page != w.get_model_source_page() {
                 open_server_form(&w, &shared.read(), page);
             }
         }
@@ -1251,9 +1272,14 @@ mod tests {
                 vision_verified: false,
             }),
         );
-        // An import returns to the disk list even when the imported answer
-        // route is in the cloud. Inspecting it must load the new saved draft.
-        assert_eq!(w.get_model_source_page(), 0);
+        // Imports return to the summary. Browsing the picker must not commit
+        // a draft or change the newly imported answer route.
+        assert_eq!(
+            w.get_model_source_page(),
+            crate::settings_controller::MODEL_OVERVIEW
+        );
+        w.invoke_model_source_browse(crate::settings_controller::MODEL_PICKER);
+        assert_eq!(shared.read().ai_endpoint(false).model, "imported-model");
         assert!(!w.get_model_advanced_open() && !w.get_show_unavailable_models());
         assert!(w.get_model_search().is_empty());
         assert!(w.get_server_token().is_empty() && w.get_server_status().is_empty());

@@ -359,8 +359,9 @@ export component SettingsWindow inherits Window {
     // Local AI provider (Phase 1): 0 = cloud bridge, 1 = local (Ollama/llama.cpp).
     in-out property <int> ai-provider-index: 0;
     // 0 installed, 1 server editor, 2 cloud, 3 downloads, 4 server list.
+    // 5 answer summary, 6 change model, 7 engine setup for a local file.
     // Browsing never changes the applied provider.
-    in-out property <int> model-source-page;
+    in-out property <int> model-source-page: 5;
     in-out property <bool> model-advanced-open;
     callback model-source-browse(int);
     in-out property <int> mlx-text-model-index: 0;
@@ -549,7 +550,13 @@ export component SettingsWindow inherits Window {
     in-out property <string> local-choice-status: "";
     callback builtin-model-use(int);
     in-out property <[CatalogueRow]> catalogue-rows: [];
-    private property <bool> show-model-catalogue: !root.model-advanced-open && (root.model-source-page == 0 || root.model-source-page >= 3);
+    private property <bool> show-model-picker: !root.model-advanced-open && (root.model-source-page == 6 || (root.model-source-page == 5 && root.now-state == 4));
+    private property <bool> has-installed-choices: root.show-model-picker && root.catalogue-rows.length > 0 && root.catalogue-rows[root.catalogue-rows.length - 1].job == 0;
+    private property <bool> show-model-catalogue: !root.model-advanced-open && (root.model-source-page == 0 || root.model-source-page == 3 || root.model-source-page == 4 || root.model-source-page == 7 || root.has-installed-choices);
+    private property <bool> can-check-answer: !Platform.is-macos && (root.ai-provider-index == 1 || root.ai-provider-index == 5);
+    private property <int> model-parent-page: root.model-source-page == 7 ? 0
+        : root.model-source-page == 1 && !Platform.is-macos ? 4
+        : root.model-source-page == 6 || root.now-state == 4 ? 5 : 6;
     in-out property <string> catalogue-note;
     in-out property <string> basalt-quarantine-size: "";
     in-out property <int> unavailable-model-count;
@@ -587,8 +594,13 @@ export component SettingsWindow inherits Window {
     pure callback model-options-with-prompt([string], string) -> [string];
     changed show-unavailable-models => { root.catalogue-state-changed(); }
     changed model-search => { root.catalogue-state-changed(); }
-    changed model-source-page => { root.catalogue-state-changed(); }
+    changed now-state => { if (root.model-source-page == 5) { root.catalogue-state-changed(); } }
+    changed model-source-page => {
+        if (root.active-tab == 11) { content-scroll.content-y = 0; }
+        root.catalogue-state-changed();
+    }
     changed model-advanced-open => {
+        if (root.active-tab == 11) { content-scroll.content-y = 0; }
         if (root.basalt-quarantine-pending) { root.basalt-quarantine-confirm(false); }
         root.catalogue-state-changed();
     }
@@ -2891,25 +2903,52 @@ export component SettingsWindow inherits Window {
                         min-width: 0px;
                         max-width: root.width - sidebar.width - 2 * Metrics.space-lg;
                         spacing: 10px;
-                        if !Platform.is-macos : SettingsCard {
-                            title: @tr("Now answering");
+                        if !root.model-advanced-open && root.model-source-page == 5 && root.now-state != 4 : SettingsCard {
+                            title: @tr("Model for answers");
                             Text { text: root.now-title; min-width: 0px; font-size: Metrics.font-body; font-weight: 700; color: Theme.text-primary; wrap: word-wrap; }
                             if root.now-detail != "" : Text { text: root.now-detail; min-width: 0px; font-size: Metrics.font-label; color: Theme.text-secondary; wrap: word-wrap; }
-                            if root.ai-provider-index == 1 || root.ai-provider-index == 5 : HorizontalLayout {
+                            HorizontalLayout {
                                 spacing: Metrics.space-sm;
-                                alignment: start;
                                 Text {
-                                    property <int> state: root.strata-busy || (root.builtin-busy && !root.model-speed-running) ? 2 : root.now-state;
-                                    text: self.state == 1 ? @tr("Working") : self.state == 2 ? @tr("Starting/Loading") : self.state == 3 ? @tr("Not answering") : self.state == 4 ? @tr("Not set up") : self.state == 5 ? @tr("Configured") : self.state == 6 ? @tr("Busy") : @tr("Checking…");
+                                    property <int> state: root.now-state;
+                                    text: self.state == 1 ? @tr("Working") : self.state == 2 ? @tr("Starting/Loading") : self.state == 3 ? @tr("Not answering") : self.state == 5 ? @tr("Configured") : self.state == 6 ? @tr("Busy") : @tr("Checking…");
                                     color: self.state == 3 ? Theme.danger : self.state == 1 ? Theme.success : self.state == 6 ? Theme.warning : Theme.text-secondary;
+                                    min-width: 0px;
+                                    horizontal-stretch: 1;
                                     font-size: Metrics.font-label;
                                     vertical-alignment: center;
                                     wrap: word-wrap;
                                 }
-                                Button { text: @tr("Check"); enabled: !root.builtin-busy && !root.strata-busy; clicked => { root.ai-local-test-clicked(); } }
+                                if root.can-check-answer : Button { text: @tr("Check connection"); enabled: !root.builtin-busy && !root.strata-busy; clicked => { root.ai-local-test-clicked(); } }
                             }
-                            if (root.ai-provider-index == 1 || root.ai-provider-index == 5) && root.ai-local-test-result != "" : Text { text: root.ai-local-test-result; min-width: 0px; font-size: Metrics.font-label; color: Theme.text-secondary; wrap: word-wrap; }
-                            if root.now-notice != "" : Text { text: root.now-notice; min-width: 0px; font-size: Metrics.font-caption; color: Theme.warning; wrap: word-wrap; }
+                            if root.can-check-answer && root.ai-local-test-result != "" : Text { text: root.ai-local-test-result; min-width: 0px; font-size: Metrics.font-label; color: Theme.text-secondary; wrap: word-wrap; }
+                            SettingsActions {
+                                first: @tr("Change model");
+                                first-primary: true;
+                                first-clicked => { root.model-source-browse(6); }
+                                second: @tr("Advanced");
+                                second-clicked => { root.model-advanced-open = true; }
+                            }
+                        }
+                        if root.model-advanced-open || (root.model-source-page != 5 && !(root.model-source-page == 6 && root.now-state == 4)) : HorizontalLayout {
+                            alignment: start;
+                            Button {
+                                text: root.model-advanced-open ? @tr("Back to models")
+                                    : root.model-source-page == 1 && !Platform.is-macos ? @tr("Back to servers")
+                                    : root.model-source-page == 7 ? @tr("Back to files") : @tr("Back");
+                                clicked => {
+                                    if (root.model-advanced-open) { root.model-advanced-open = false; }
+                                    else { root.model-source-browse(root.model-parent-page); }
+                                }
+                            }
+                        }
+                        if root.now-notice != "" : Text { text: root.now-notice; min-width: 0px; font-size: Metrics.font-caption; color: Theme.warning; wrap: word-wrap; }
+                        if root.local-choice-status != "" : Text { text: root.local-choice-status; min-width: 0px; font-size: Metrics.font-label; color: Theme.accent; wrap: word-wrap; }
+                        if Platform.is-macos && root.mlx-text-busy && root.model-source-page != 3 : SettingsActions {
+                            first: @tr("{} / {} MB downloaded", root.mlx-text-done, root.mlx-text-total);
+                            first-clicked => { root.model-source-browse(3); }
+                            second: @tr("Cancel");
+                            second-clicked => { root.mlx-text-cancel(); }
                         }
                         if !Platform.is-macos && (root.engine-updating || (!root.model-advanced-open && root.strata-update-job != 0)) : HorizontalLayout {
                             spacing: Metrics.space-sm;
@@ -2923,40 +2962,25 @@ export component SettingsWindow inherits Window {
                             }
                             Button { text: @tr("Cancel"); clicked => { root.cancel-local-ai-clicked(); } }
                         }
-                        if !Platform.is-macos : VerticalLayout {
-                            spacing: Metrics.space-xs;
-                            Text { text: @tr("Choose a model source"); color: Theme.text-secondary; font-size: Metrics.font-label; }
-                            sources-local := SettingsActions {
-                                single-column: (self.width - Metrics.space-sm) / 2 < max(self.needed, sources-remote.needed);
-                                first: @tr("On this PC");
-                                first-primary: !root.model-advanced-open && root.model-source-page == 0;
-                                first-clicked => { root.model-advanced-open = false; root.model-source-browse(0); }
-                                second: @tr("Download models");
-                                second-primary: !root.model-advanced-open && root.model-source-page == 3;
-                                second-clicked => { root.model-advanced-open = false; root.model-source-browse(3); }
-                            }
-                            sources-remote := SettingsActions {
-                                single-column: sources-local.single-column;
-                                first: @tr("Servers");
-                                first-primary: !root.model-advanced-open && (root.model-source-page == 1 || root.model-source-page == 4);
-                                first-clicked => { root.model-advanced-open = false; root.model-source-browse(4); }
-                                second: @tr("Cloud services");
-                                second-primary: !root.model-advanced-open && root.model-source-page == 2;
-                                second-clicked => { root.model-advanced-open = false; root.model-source-browse(2); }
-                            }
-                        }
-                        if !Platform.is-macos && root.model-source-page == 1 : Button {
-                            text: @tr("Back to servers");
-                            clicked => { root.model-source-browse(4); }
-                        }
-                        if !Platform.is-macos : DarkCheck {
-                            text: @tr("Advanced model settings");
-                            checked <=> root.model-advanced-open;
-                        }
                         if !Platform.is-macos && (root.show-model-catalogue || (root.catalogue-rows.length > 0 && root.catalogue-rows[0].job != 0)) : SettingsCard {
-                            title: !root.show-model-catalogue ? "" : root.model-source-page == 0 ? @tr("Models on this PC")
+                            title: !root.show-model-catalogue ? "" : root.has-installed-choices ? @tr("Installed models")
+                                : root.model-source-page == 7 ? @tr("Open a GGUF file")
+                                : root.model-source-page == 0 ? @tr("Models on this PC")
                                 : root.model-source-page == 4 ? @tr("Servers")
                                 : root.model-source-page == 3 ? @tr("Available to download") : "";
+                            if root.show-model-catalogue && root.model-source-page == 7 : Text {
+                                text: root.llama-installed ? @tr("The engine is installed. Go back and choose a file.")
+                                    : @tr("The built-in engine comes with Gemma. After installation, choose your file. Your current model will stay selected.");
+                                min-width: 0px; font-size: Metrics.font-label; color: Theme.text-secondary; wrap: word-wrap;
+                            }
+                            if root.show-model-catalogue && root.model-source-page == 0 : SettingsAction {
+                                caption: @tr("Use a GGUF file…");
+                                enabled: !root.builtin-busy && !root.strata-busy;
+                                clicked => {
+                                    if (root.llama-installed) { root.choose-custom-gguf-clicked(); }
+                                    else { root.model-source-browse(7); }
+                                }
+                            }
                             if root.show-model-catalogue && root.model-source-page == 4 : Button {
                                 text: @tr("Connect by address…");
                                 enabled: !root.server-busy && !root.builtin-busy && !root.strata-busy;
@@ -2980,7 +3004,7 @@ export component SettingsWindow inherits Window {
                                     clicked => { root.found-models-cancel(); }
                                 }
                             }
-                            if root.show-model-catalogue && (root.catalogue-rows.length > 4 || root.model-search != "") : HorizontalLayout {
+                            if root.show-model-catalogue && !root.show-model-picker && root.model-source-page != 7 && (root.catalogue-rows.length + root.unavailable-model-count > 4 || root.model-search != "") : HorizontalLayout {
                                 spacing: Metrics.space-sm;
                                 SettingsLineEdit { min-width: 0px; horizontal-stretch: 1; accessible-label: @tr("Search models…"); text <=> root.model-search; placeholder-text: @tr("Search models…"); }
                                 if root.model-search != "" : Button {
@@ -2993,7 +3017,6 @@ export component SettingsWindow inherits Window {
                                 enabled: !root.builtin-busy && !root.strata-busy;
                                 clicked => { root.open-model-search(root.model-search); }
                             }
-                            if root.local-choice-status != "" : Text { text: root.local-choice-status; font-size: Metrics.font-label; color: Theme.accent; wrap: word-wrap; }
                             if root.show-model-catalogue && root.model-source-page == 3 && root.basalt-quarantine-size != "" : WrapBlock {
                                 spacing: Metrics.space-sm;
                                 Text {
@@ -3027,7 +3050,7 @@ export component SettingsWindow inherits Window {
                                 }
                             }
                             if root.show-model-catalogue && root.catalogue-note != "" : Text { text: root.catalogue-note; font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
-                            if root.show-model-catalogue && root.catalogue-rows.length == 0 && !root.found-models-searching : Text {
+                            if root.show-model-catalogue && root.model-source-page != 7 && root.catalogue-rows.length == 0 && !root.found-models-searching : Text {
                                 text: root.model-search != "" ? @tr("No models match this filter.")
                                     : root.model-source-page == 4 ? @tr("No model servers found.")
                                     : root.model-source-page == 3 ? @tr("No downloads available for this computer.")
@@ -3055,7 +3078,7 @@ export component SettingsWindow inherits Window {
                                 }
                             }
                             if root.show-model-catalogue && root.model-source-page == 3 && root.unavailable-model-count > 0 && root.model-search == "" : DarkCheck {
-                                text: @tr("Show unavailable models ({})", root.unavailable-model-count);
+                                text: @tr("Show unchecked or unavailable models ({})", root.unavailable-model-count);
                                 checked <=> root.show-unavailable-models;
                             }
                             if root.show-model-catalogue && root.model-source-page == 4 : DarkCheck {
@@ -3063,29 +3086,53 @@ export component SettingsWindow inherits Window {
                                 checked <=> root.show-unavailable-models;
                             }
                         }
-                        if Platform.is-macos || root.model-source-page == 1 || root.model-source-page == 2 || root.model-advanced-open || root.model-speed-running : SettingsCard {
-                        frameless: !Platform.is-macos;
-                        if Platform.is-macos : Text {
-                            text: @tr("Choose a model source");
-                            font-size: Metrics.font-label;
-                            color: Theme.text-muted;
+                        if root.show-model-picker : SettingsCard {
+                            title: root.has-installed-choices ? @tr("More options") : @tr("Choose a model for answers");
+                            if !Platform.is-macos : SettingsActions {
+                                first: @tr("On this PC");
+                                first-clicked => { root.model-source-browse(0); }
+                                second: @tr("Download models");
+                                second-clicked => { root.model-source-browse(3); }
+                            }
+                            if Platform.is-macos : SettingsAction {
+                                caption: @tr("Models on this Mac (MLX)");
+                                clicked => { root.model-source-browse(3); }
+                            }
+                            SettingsActions {
+                                first: @tr("Servers");
+                                first-clicked => { root.model-source-browse(Platform.is-macos ? 1 : 4); }
+                                second: @tr("Cloud services");
+                                second-clicked => { root.model-source-browse(2); }
+                            }
+                            SettingsAction {
+                                caption: root.ai-provider-index == 5 ? @tr("Manage Ninitux AI") : @tr("Connect Ninitux AI");
+                                enabled: !root.server-busy && !root.builtin-busy && !root.strata-busy;
+                                clicked => { root.open-subscription-wizard(); }
+                            }
+                            if root.now-state == 4 : SettingsAction {
+                                caption: @tr("Advanced");
+                                clicked => { root.model-advanced-open = true; }
+                            }
                         }
-                        if Platform.is-macos : SettingsComboBox {
-                            accessible-label: @tr("Choose a model source");
-                            private property <int> configured-index: root.ai-provider-index;
-                            changed configured-index => { self.current-index = self.configured-index; }
+                        if root.model-source-page == 1 || root.model-source-page == 2 || (Platform.is-macos && root.model-source-page == 3) || root.model-advanced-open || root.model-speed-running : SettingsCard {
+                        frameless: !Platform.is-macos;
+                        if Platform.is-macos && root.model-source-page == 2 : SettingsComboBox {
+                            accessible-label: @tr("Cloud service");
+                            private property <int> service: root.ai-provider-index == 5 ? 3 : root.ai-provider-index == 3 ? 2 : root.ai-provider-index == 2 ? 1 : 0;
+                            changed service => { self.current-index = self.service; }
+                            current-index: self.service;
                             model: [
-                                @tr("Your server or bridge (OpenAI-compatible)"),
-                                @tr("Model on this PC"),
+                                @tr("OpenAI-compatible bridge"),
                                 @tr("OpenAI API (Responses)"),
                                 @tr("Anthropic API (Messages)"),
-                                @tr("Managed MLX (Apple silicon)"),
                                 @tr("Ninitux AI"),
                             ];
-                            current-index: root.ai-provider-index;
                             selected => {
-                                root.ai-provider-index = self.current-index;
-                                root.ai-provider-changed(self.current-index);
+                                // Preview only. The bridge has its own explicit activation.
+                                root.ai-provider-index = self.current-index == 3 ? 5 : self.current-index == 0 ? 0 : self.current-index + 1;
+                                root.ai-bridge-test-result = "";
+                                root.direct-apply-status = "";
+                                if (root.ai-provider-index != 0) { root.ai-provider-changed(root.ai-provider-index); }
                             }
                         }
                         if !Platform.is-macos && root.model-source-page == 2 : SettingsComboBox {
@@ -3109,7 +3156,7 @@ export component SettingsWindow inherits Window {
                                 if self.current-index == 3 { root.codex-models-refresh(); }
                             }
                         }
-                        if (Platform.is-macos && root.ai-provider-index == 5) || (!Platform.is-macos && root.model-source-page == 2 && root.cloud-service-index == 4) : SettingsCard {
+                        if (Platform.is-macos && root.model-source-page == 2 && root.ai-provider-index == 5) || (!Platform.is-macos && root.model-source-page == 2 && root.cloud-service-index == 4) : SettingsCard {
                             WrapBlock {
                                 Text {
                                     text: @tr("View subscription models or change your link. Saved links are checked automatically.");
@@ -3237,7 +3284,7 @@ export component SettingsWindow inherits Window {
                             color: Theme.warning;
                             wrap: word-wrap;
                         }
-                        if Platform.is-macos && root.ai-provider-index == 4 : SettingsCard {
+                        if Platform.is-macos && root.model-source-page == 3 && root.ai-provider-index == 4 : SettingsCard {
                             title: @tr("Managed MLX text model");
                             Text {
                                 text: @tr("MLX runs locally on Apple-silicon Macs only. Models are downloaded only when you ask.");
@@ -3317,10 +3364,9 @@ export component SettingsWindow inherits Window {
                                 clicked => { root.mlx-text-enable(); }
                             }
                         }
-                        if Platform.is-macos : Rectangle { background: Theme.border; height: 1px; }
 
                         // ============================ CLOUD ============================
-                        if Platform.is-macos && root.ai-provider-index == 0 : WrapBlock {
+                        if Platform.is-macos && root.model-source-page == 2 && root.ai-provider-index == 0 : WrapBlock {
                             spacing: Metrics.space-sm;
                             vertical-stretch: 0;
                             Text {
@@ -3387,6 +3433,12 @@ export component SettingsWindow inherits Window {
                                     }
                                 }
                             }
+                            SettingsAction {
+                                caption: @tr("Use for answers");
+                                enabled: root.ai-model-index >= 0 && root.ai-model-index < root.ai-models.length;
+                                primary: true;
+                                clicked => { root.ai-provider-changed(0); }
+                            }
                             if root.ai-models.length == 0 : Text {
                                 text: @tr("No models found — check the bridge URL/token, then press refresh.");
                                 font-size: Metrics.font-caption;
@@ -3427,7 +3479,7 @@ export component SettingsWindow inherits Window {
                         }
 
                         // ============================ OPENAI ============================
-                        if (Platform.is-macos && root.ai-provider-index == 2) || (!Platform.is-macos && root.model-source-page == 2 && root.cloud-service-index == 1) : WrapBlock {
+                        if (Platform.is-macos && root.model-source-page == 2 && root.ai-provider-index == 2) || (!Platform.is-macos && root.model-source-page == 2 && root.cloud-service-index == 1) : WrapBlock {
                             spacing: Metrics.space-sm;
                             vertical-stretch: 0;
                             Text { text: @tr("OpenAI Responses API"); font-size: Metrics.font-body; font-weight: 700; color: Theme.text-primary; }
@@ -3501,7 +3553,7 @@ export component SettingsWindow inherits Window {
                         }
 
                         // ============================ ANTHROPIC ============================
-                        if (Platform.is-macos && root.ai-provider-index == 3) || (!Platform.is-macos && root.model-source-page == 2 && root.cloud-service-index == 2) : WrapBlock {
+                        if (Platform.is-macos && root.model-source-page == 2 && root.ai-provider-index == 3) || (!Platform.is-macos && root.model-source-page == 2 && root.cloud-service-index == 2) : WrapBlock {
                             spacing: Metrics.space-sm;
                             vertical-stretch: 0;
                             Text { text: @tr("Anthropic Messages API"); font-size: Metrics.font-body; font-weight: 700; color: Theme.text-primary; }
@@ -3730,7 +3782,7 @@ export component SettingsWindow inherits Window {
                         }
 
 
-                        if Platform.is-macos || root.model-advanced-open : SettingsCard {
+                        if root.model-advanced-open : SettingsCard {
                             title: @tr("Model storage");
                             Text { text: @tr("Choose the Suflyor model folder on any mounted disk. AI, speech models and voices use it after restarting Suflyor. Existing files are not moved."); font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
                             SettingsLineEdit { text <=> root.models-directory; placeholder-text: @tr("Absolute model folder path; empty uses the default locations"); }
@@ -3935,7 +3987,7 @@ export component SettingsWindow inherits Window {
                                     }
                                 }
                             }
-                            if Platform.is-macos : WrapBlock {
+                            if Platform.is-macos && !root.model-advanced-open : WrapBlock {
                                 WrapBlock {
                                     spacing: Metrics.space-sm;
                                     SettingsAction {
@@ -4034,7 +4086,7 @@ export component SettingsWindow inherits Window {
                             }
 
                             // ----- switches shared by every engine -----
-                            if Platform.is-macos : DarkCheck {
+                            if Platform.is-macos && root.model-advanced-open : DarkCheck {
                                 text: @tr("Local model supports images (vision)");
                                 checked <=> root.ai-local-vision;
                                 enabled: root.ai-local-vision-available;
@@ -4042,21 +4094,21 @@ export component SettingsWindow inherits Window {
                                     root.ai-local-vision-changed(v);
                                 }
                             }
-                            if Platform.is-macos : DarkCheck {
+                            if Platform.is-macos && root.model-advanced-open : DarkCheck {
                                 text: @tr("Local model reasoning/thinking (slower, off = faster)");
                                 checked <=> root.ai-local-thinking;
                                 toggled(v) => {
                                     root.ai-local-thinking-changed(v);
                                 }
                             }
-                            if Platform.is-macos : DarkCheck {
+                            if Platform.is-macos && root.model-advanced-open : DarkCheck {
                                 text: @tr("Searches the knowledge base and personal memory");
                                 checked <=> root.ai-agent-tools;
                                 toggled(v) => {
                                     root.ai-agent-tools-changed(v);
                                 }
                             }
-                            if Platform.is-macos : DarkCheck {
+                            if Platform.is-macos && root.model-advanced-open : DarkCheck {
                                 text: @tr("Also search the web (DuckDuckGo)");
                                 checked <=> root.ai-web-search;
                                 enabled: root.ai-agent-tools;
@@ -4064,7 +4116,7 @@ export component SettingsWindow inherits Window {
                                     root.ai-web-search-changed(v);
                                 }
                             }
-                            if Platform.is-macos : WrapBlock {
+                            if Platform.is-macos && root.model-advanced-open : WrapBlock {
                                 Text {
                                     text: @tr("The model decides when to look something up; each lookup adds a few seconds. Web queries go to DuckDuckGo. A server without tool support answers as before.");
                                     font-size: Metrics.font-caption;

@@ -190,8 +190,14 @@ fn model_sources_keep_a_single_form_and_wrap_errors_in_both_languages() {
         check_settings_rows(ru);
         check_tab_navigation(ru);
         let tr = |en, russian| if ru { russian } else { en };
-        let now = tr("Now answering", "Сейчас отвечает");
-        let source = tr("Choose a model source", "Выберите источник модели");
+        let now = tr("Model for answers", "Модель для ответов");
+        let change = tr("Change model", "Сменить модель");
+        let picker = tr("Choose a model for answers", "Выберите модель для ответов");
+        let source = tr("On this PC", "На этом ПК");
+        let downloads = tr("Download models", "Скачать модели");
+        let cloud = tr("Cloud services", "Облачные сервисы");
+        let advanced = tr("Advanced", "Дополнительно");
+        let back = tr("Back", "Назад");
         let catalogue = tr("Models on this PC", "Модели на этом ПК");
         let address = tr("Server address", "Адрес сервера");
         let token = tr("Token (optional)", "Токен (необязательно)");
@@ -225,13 +231,57 @@ fn model_sources_keep_a_single_form_and_wrap_errors_in_both_languages() {
         for width in [720.0, 600.0, 480.0] {
             win.window().set_size(LogicalSize::new(width, 600.0));
             win.set_ai_provider_index(2);
-            win.set_model_source_page(0);
             win.set_model_advanced_open(false);
-            let local = page_matches(&win, width, &[now, source, catalogue, address]);
+            win.set_model_source_page(5);
+            win.set_now_state(5);
+            win.set_now_title("Fixture model".into());
+            let home = page_matches(
+                &win,
+                width,
+                &[now, change, advanced, picker, catalogue, address, downloads],
+            );
+            assert_eq!(home[0].len(), 1);
+            assert_eq!(home[1].len(), 1);
+            assert_eq!(home[2].len(), 1);
+            assert!(home[3..].iter().all(Vec::is_empty));
+            assert_inside(width, &home[1][0], change);
+            assert_inside(width, &home[2][0], advanced);
+            assert_separate(&home[1][0], &home[2][0], width);
+            for (page, state) in [(5, 4), (6, 5)] {
+                win.set_now_state(state);
+                win.set_model_source_page(page);
+                let choices = page_matches(
+                    &win,
+                    width,
+                    &[picker, source, downloads, cloud, address, catalogue, now],
+                );
+                for items in &choices[..4] {
+                    assert_eq!(items.len(), 1);
+                    assert_inside(width, &items[0], "model choice");
+                }
+                assert!(choices[4..].iter().all(Vec::is_empty));
+                assert_separate(&choices[1][0], &choices[2][0], width);
+                assert_eq!(win.get_ai_provider_index(), 2);
+            }
+            win.set_model_source_page(0);
+            let local = page_matches(&win, width, &[back, catalogue, address, downloads]);
             assert_eq!(local[0].len(), 1);
+            assert_eq!(local[1].len(), 1);
             assert!(local[0][0].absolute_position().y < local[1][0].absolute_position().y);
-            assert!(local[1][0].absolute_position().y < local[2][0].absolute_position().y);
-            assert!(local[3].is_empty());
+            assert!(local[2].is_empty() && local[3].is_empty());
+            win.set_model_source_page(7);
+            let setup = page_matches(
+                &win,
+                width,
+                &[
+                    tr("Open a GGUF file", "Открыть файл GGUF"),
+                    downloads,
+                    catalogue,
+                    address,
+                ],
+            );
+            assert_eq!(setup[0].len(), 1);
+            assert!(setup[1..].iter().all(Vec::is_empty));
             let storage = tr("Model storage", "Папка моделей");
             let engines = tr("Model files and engines", "Файлы моделей и движки");
             win.set_model_advanced_open(true);
@@ -247,7 +297,12 @@ fn model_sources_keep_a_single_form_and_wrap_errors_in_both_languages() {
             for page in [1, 2] {
                 win.set_model_source_page(page);
                 win.set_server_status("".into());
-                let labels = [address, token, id, list, apply, error, catalogue, source];
+                let parent = if page == 1 {
+                    tr("Back to servers", "К списку серверов")
+                } else {
+                    back
+                };
+                let labels = [address, token, id, list, apply, error, catalogue, parent];
                 let before = page_matches(&win, width, &labels);
                 assert!(before[5].is_empty() && before[6].is_empty());
                 let baseline: Vec<_> = before[..5]
@@ -271,7 +326,7 @@ fn model_sources_keep_a_single_form_and_wrap_errors_in_both_languages() {
                 let selector = &after[7][0];
                 assert!(
                     selector.absolute_position().x + selector.size().width <= width - 15.5,
-                    "source selector reaches the scrollbar on page {page} at {width}px"
+                    "back button reaches the scrollbar on page {page} at {width}px"
                 );
                 let message = &after[5][0];
                 let button = &after[4][0];

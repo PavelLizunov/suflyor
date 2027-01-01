@@ -17,7 +17,6 @@ mod settings_server;
 pub(crate) use settings_server::invalidate_pending as invalidate_pending_server;
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) use settings_server::open_discovered_server;
-#[cfg(not(target_os = "macos"))]
 pub(crate) use settings_server::open_server_form;
 
 /// The same resident Gemma can serve both cards, but enabling one route
@@ -72,6 +71,8 @@ pub(super) fn refresh_mlx_activity(window: &SettingsWindow, cfg: &overlay_backen
     if !cfg!(target_os = "macos") {
         return;
     }
+    #[cfg(target_os = "macos")]
+    super::settings_controller::refresh_mac_answer_summary(window, cfg);
     let resident = overlay_backend::mlx_runtime::selected_model();
     window.set_mlx_text_active(
         MlxRole::Text(window.get_mlx_text_model_index()).active(cfg, resident.as_deref()),

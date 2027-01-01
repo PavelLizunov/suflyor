@@ -30,7 +30,9 @@ Column {
   readonly property bool idle: !builtinBusy && !strataBusy
   readonly property var catalogueRows: p("catalogue-rows", [])
   readonly property string query: p("model-search", "")
-  readonly property int page: p("model-source-page", 0)
+  // See SettingsWindow.model-source-page. The choice screen is also the
+  // empty state, so a first-time user doesn't need to press Change first.
+  readonly property int page: p("model-source-page", 5)
   readonly property bool advanced: p("model-advanced-open", false)
   readonly property int cloudService: p("cloud-service-index", 0)
   readonly property bool subscriptionCard: !advanced && page === 2 && cloudService >= 4
@@ -38,10 +40,13 @@ Column {
   readonly property bool searching: p("found-models-searching", false)
   readonly property int unavailableCount: p("unavailable-model-count", 0)
   readonly property bool confirmCleanup: p("basalt-quarantine-pending", false)
-  readonly property bool showList: !advanced && (page === 0 || page === 3 || page === 4)
+  readonly property bool picker: !advanced && (page === 6 || (page === 5 && nowState === 4))
+  readonly property bool hasChoices: picker && catalogueRows.length > 0 && catalogueRows[catalogueRows.length - 1].job === 0
+  readonly property bool showList: !advanced && (page === 0 || page === 3 || page === 4 || page === 7 || hasChoices)
+  readonly property int parentPage: page === 7 ? 0 : page === 1 ? 4 : page === 6 || nowState === 4 ? 5 : 6
   readonly property bool hasJob: catalogueRows.length > 0 && catalogueRows[0].job !== 0
   readonly property bool canCheck: provider === 1 || provider === 5
-  readonly property int nowState: strataBusy || (builtinBusy && !p("model-speed-running", false)) ? 2 : p("now-state", 4)
+  readonly property int nowState: p("now-state", 4)
   function browse(next) {
     if (advanced) set("model-advanced-open", false)
     if (page !== next) call("model-source-browse", [next])
@@ -59,7 +64,7 @@ Column {
   // Mirror the Slint changed handlers. RemoteWindow.rev also changes for output
   // rows and progress ticks, so compare only the inputs that affect the list.
   readonly property string catalogueInputs: JSON.stringify([
-    query, page, p("show-unavailable-models", false), provider, modelProfile,
+    query, page, picker, p("show-unavailable-models", false), provider, modelProfile,
     llamaInstalled, fallbackPresent, legacyPresent, qualityPresent, p("quality-vision-present", false),
     p("strata-running", false), p("strata-hardware-fits", false), customActive,
     installing, qualityDownloading, p("local-download-profile", -1), visionDownloading,
@@ -155,7 +160,8 @@ Column {
 
   C.SettingsCard {
     width: Math.max(0, root.width - root.padding * 2)
-    title: root.tr("Now answering")
+    visible: !root.advanced && root.page === 5 && root.nowState !== 4
+    title: root.tr("Model for answers")
     C.SettingsFieldRow {
       Column {
         Layout.fillWidth: true
@@ -164,7 +170,6 @@ Column {
         C.SettingsCaption { text: root.p("now-title", ""); color: Commons.Color.foreground; font.pixelSize: Style.font.body; font.bold: true }
         C.SettingsCaption { text: root.p("now-detail", ""); visible: text !== "" }
         C.SettingsCaption {
-          visible: root.canCheck
           text: root.tr(root.nowState === 1 ? "Working" : root.nowState === 2 ? "Starting/Loading" : root.nowState === 3 ? "Not answering" : root.nowState === 4 ? "Not set up" : root.nowState === 5 ? "Configured" : root.nowState === 6 ? "Busy" : "Checking…")
           color: root.nowState === 1 ? Commons.Color.accent : root.nowState === 3 || root.nowState === 6 ? Commons.Color.urgent : Commons.Color.foreground
         }
@@ -172,12 +177,32 @@ Column {
       C.SettingsButton {
         compact: true
         visible: root.canCheck
-        text: root.tr("Check")
+        text: root.tr("Check connection")
         enabled: root.idle
         onClicked: root.call("ai-local-test-clicked")
       }
     }
     C.StatusLine { visible: root.canCheck && text !== ""; text: root.p("ai-local-test-result", "") }
+    C.SettingsButtonsRow {
+      C.SettingsButton { text: root.tr("Change model"); selected: true; onClicked: root.browse(6) }
+      C.SettingsButton { text: root.tr("Advanced"); onClicked: root.set("model-advanced-open", true) }
+    }
+  }
+
+  C.SettingsButtonsRow {
+    width: Math.max(0, root.width - root.padding * 2)
+    visible: root.advanced || (root.page !== 5 && !(root.page === 6 && root.nowState === 4))
+    C.SettingsButton {
+      text: root.tr(root.advanced ? "Back to models" : root.page === 1 ? "Back to servers" : root.page === 7 ? "Back to files" : "Back")
+      onClicked: {
+        if (root.advanced) root.set("model-advanced-open", false)
+        else root.browse(root.parentPage)
+      }
+    }
+  }
+  C.WrapBlock {
+    width: Math.max(0, root.width - root.padding * 2)
+    visible: implicitHeight > 0
     C.StatusLine { text: root.p("now-notice", ""); tone: "warning" }
     C.StatusLine { text: root.p("local-choice-status", ""); tone: "accent" }
     C.SettingsFieldRow {
@@ -194,31 +219,6 @@ Column {
         onClicked: root.call(root.measuring ? "cancel-model-speed" : "cancel-local-ai-clicked")
       }
     }
-    C.SettingsButtonsRow {
-      C.SettingsButton {
-        visible: !root.subscriptionCard
-        text: root.tr(root.provider === 5 ? "Manage Ninitux AI" : "Connect Ninitux AI")
-        enabled: root.canOpenSubscription
-        onClicked: root.openP100()
-      }
-      C.SettingsButton {
-        text: root.tr(root.advanced ? "Back to models" : "Advanced")
-        selected: root.advanced
-        onClicked: {
-          if (root.confirmCleanup) root.call("basalt-quarantine-confirm", [false])
-          root.set("model-advanced-open", !root.advanced)
-        }
-      }
-    }
-  }
-
-  C.SettingsButtonsRow {
-    width: Math.max(0, root.width - root.padding * 2)
-    columns: width < Style.space(280) ? 1 : 2
-    C.SettingsButton { text: root.tr("On this PC"); selected: !root.advanced && root.page === 0; onClicked: root.browse(0) }
-    C.SettingsButton { text: root.tr("Servers"); selected: !root.advanced && (root.page === 4 || root.page === 1); onClicked: root.browse(4) }
-    C.SettingsButton { text: root.tr("Download models"); selected: !root.advanced && root.page === 3; onClicked: root.browse(3) }
-    C.SettingsButton { text: root.tr("Cloud services"); selected: !root.advanced && root.page === 2; onClicked: root.browse(2) }
   }
 
   C.SettingsCard {
@@ -231,7 +231,8 @@ Column {
           Layout.fillWidth: true
           Layout.minimumWidth: 0
           font.bold: true
-          text: root.tr(root.page === 3 ? "Available to download" : root.page === 4 ? "Servers" : "Models on this PC")
+          text: root.tr(root.hasChoices ? "Installed models" : root.page === 7 ? "Open a GGUF file"
+            : root.page === 3 ? "Available to download" : root.page === 4 ? "Servers" : "Models on this PC")
         }
         C.SettingsButton {
           compact: true
@@ -242,7 +243,7 @@ Column {
         }
         C.SettingsButton {
           compact: true
-          visible: root.page !== 3
+          visible: root.page === 0 || root.page === 4
           text: root.tr(root.searching ? "Cancel" : "Refresh")
           onClicked: root.call(root.searching ? "found-models-cancel" : "catalogue-refresh")
         }
@@ -254,8 +255,19 @@ Column {
           onClicked: root.call("open-wizard-clicked")
         }
       }
+      C.SettingsCaption {
+        visible: root.page === 7
+        text: root.tr(root.llamaInstalled ? "The engine is installed. Go back and choose a file."
+          : "The built-in engine comes with Gemma. After installation, choose your file. Your current model will stay selected.")
+      }
+      C.SettingsButton {
+        visible: root.page === 0
+        text: root.tr("Use a GGUF file…")
+        enabled: root.idle
+        onClicked: root.llamaInstalled ? root.call("choose-custom-gguf-clicked") : root.browse(7)
+      }
       C.SettingsFieldRow {
-        visible: root.catalogueRows.length > 4 || root.query !== ""
+        visible: !root.picker && root.page !== 7 && (root.catalogueRows.length + root.unavailableCount > 4 || root.query !== "")
         C.SettingsLineEdit {
           Layout.fillWidth: true
           Layout.minimumWidth: 0
@@ -311,9 +323,9 @@ Column {
           }
         }
       }
-      C.SettingsCaption { visible: root.searching; text: root.tr("Searching…") }
+      C.SettingsCaption { visible: (root.page === 0 || root.page === 4) && root.searching; text: root.tr("Searching…") }
       C.SettingsCaption {
-        visible: !root.searching && root.catalogueRows.length === 0
+        visible: root.page !== 7 && !root.searching && root.catalogueRows.length === 0
         text: root.tr(root.query !== "" ? "No models match this filter."
           : root.page === 4 ? "No model servers found."
           : root.page === 3 ? "No downloads available for this computer."
@@ -358,10 +370,33 @@ Column {
       }
       C.DarkCheck {
         visible: root.showList && root.page === 3 && root.unavailableCount > 0 && root.query === ""
-        text: root.tr("Show unavailable models ({})", [root.unavailableCount])
+        text: root.tr("Show unchecked or unavailable models ({})", [root.unavailableCount])
         checked: root.p("show-unavailable-models", false)
         onToggled: function(checked) { root.set("show-unavailable-models", checked) }
       }
+    }
+  }
+
+  C.SettingsCard {
+    width: Math.max(0, root.width - root.padding * 2)
+    visible: root.picker
+    title: root.tr(root.hasChoices ? "More options" : "Choose a model for answers")
+    C.SettingsButtonsRow {
+      columns: width < Style.space(318) ? 1 : 2
+      C.SettingsButton { text: root.tr("On this PC"); onClicked: root.browse(0) }
+      C.SettingsButton { text: root.tr("Download models"); onClicked: root.browse(3) }
+      C.SettingsButton { text: root.tr("Servers"); onClicked: root.browse(4) }
+      C.SettingsButton { text: root.tr("Cloud services"); onClicked: root.browse(2) }
+    }
+    C.SettingsButton {
+      text: root.tr(root.provider === 5 ? "Manage Ninitux AI" : "Connect Ninitux AI")
+      enabled: root.canOpenSubscription
+      onClicked: root.openP100()
+    }
+    C.SettingsButton {
+      visible: root.nowState === 4
+      text: root.tr("Advanced")
+      onClicked: root.set("model-advanced-open", true)
     }
   }
 

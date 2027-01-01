@@ -15,7 +15,8 @@ Item {
   readonly property int activeTab: win ? win.prop("active-tab", 10) : 10
   // A selection far down the list can open a short connection form.
   // Move to its first field without moving the view on progress updates.
-  readonly property int modelPage: win && activeTab === 11 ? win.prop("model-source-page", 0) : -1
+  readonly property int modelPage: win && activeTab === 11
+    ? (win.prop("model-advanced-open", false) ? 8 : win.prop("model-source-page", 5)) : -1
   onModelPageChanged: if (modelPage >= 0) {
     const flickable = scroll.contentItem as Flickable
     if (flickable) flickable.contentY = 0

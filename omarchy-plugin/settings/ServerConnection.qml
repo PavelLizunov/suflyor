@@ -94,7 +94,6 @@ C.SettingsCard {
         enabled: !root.busy && root.view.idle
         onClicked: root.view.call("server-apply-text-only")
       }
-      C.SettingsButton { text: root.tr(root.page === 1 ? "Back to servers" : "Back to models"); onClicked: root.view.browse(root.page === 1 ? 4 : 0) }
     }
     C.StatusLine { text: root.p("server-status", "") }
     C.SettingsButton {
