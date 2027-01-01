@@ -80,6 +80,49 @@ fn assert_inside(width: f32, item: &ElementHandle, label: &str) {
     );
 }
 
+fn assert_separate(first: &ElementHandle, next: &ElementHandle, width: f32) {
+    let a = first.absolute_position();
+    let b = next.absolute_position();
+    let size = first.size();
+    assert!(
+        a.x + size.width + 3.5 <= b.x || a.y + size.height + 3.5 <= b.y,
+        "overlap at {width}px: {a:?} {size:?}, {b:?} {:?}",
+        next.size()
+    );
+}
+
+fn check_settings_rows(ru: bool) {
+    let win = ui::SettingsWindow::new().expect("create Settings");
+    let actions = if ru {
+        ["Проверить всё", "Копировать отчёт", "Собрать логи"]
+    } else {
+        ["Check all", "Copy report", "Collect logs"]
+    };
+    for width in [720.0, 480.0, 578.0, 900.0] {
+        win.window().set_size(LogicalSize::new(width, 720.0));
+        win.set_active_tab(13);
+        let buttons = page_matches(&win, width, &actions);
+        for (items, label) in buttons.iter().zip(actions) {
+            assert_eq!(items.len(), 1, "{label}");
+            let item = &items[0];
+            assert_inside(width, item, label);
+            assert!(item.size().height >= 24.0 && item.size().width >= 80.0);
+        }
+        for pair in buttons.windows(2) {
+            assert_separate(&pair[0][0], &pair[1][0], width);
+        }
+        win.set_active_tab(3);
+        scroll(&win, width, 100_000.0);
+        let label = if ru { "Язык" } else { "Language" };
+        let mut language = ElementHandle::find_by_accessible_label(&win, label);
+        let caption = language.next().expect("visible language caption");
+        let field = language.next().expect("language combo");
+        assert_inside(width, &caption, label);
+        assert_inside(width, &field, label);
+        assert_separate(&caption, &field, width);
+    }
+}
+
 #[test]
 fn model_sources_keep_a_single_form_and_wrap_errors_in_both_languages() {
     i_slint_backend_testing::init_no_event_loop();
@@ -87,6 +130,7 @@ fn model_sources_keep_a_single_form_and_wrap_errors_in_both_languages() {
         if ru {
             slint::select_bundled_translation("ru").expect("Russian UI");
         }
+        check_settings_rows(ru);
         let tr = |en, russian| if ru { russian } else { en };
         let now = tr("Now answering", "Сейчас отвечает");
         let source = tr("Choose a model source", "Выберите источник модели");

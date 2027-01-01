@@ -282,6 +282,32 @@ fn assert_confirming_geometry(bar: &ui::OverlayBarWindow, yes_label: &str, no_la
     bar.set_quit_armed(false);
 }
 
+fn assert_paging_at_default_width(chips: &ChipLabels, back: &str, next: &str) {
+    let bar = ui::OverlayBarWindow::new().expect("create crowded bar");
+    bar.set_timer_active(true);
+    bar.set_open_tiles(99);
+    bar.set_questions_queue_visible(true);
+    bar.set_questions_ready_count(99);
+    bar.set_status_text("Long active status ".repeat(6).into());
+    for width in [1279.0, 1280.0, 1281.0, 1312.0] {
+        bar.window().set_size(LogicalSize::new(width, 64.0));
+        let left = element(&bar, back);
+        let right = element(&bar, next);
+        for arrow in [&left, &right] {
+            assert!(arrow.size().width >= 24.0 && arrow.size().height >= 24.0);
+            let x = arrow.absolute_position().x;
+            assert!(x >= 0.0 && x + arrow.size().width <= width);
+        }
+        let quit = element(&bar, chips.quit);
+        let start = quit.absolute_position().x;
+        assert!(start + quit.size().width <= right.absolute_position().x);
+        left.invoke_accessible_default_action();
+        assert!(quit.absolute_position().x > start);
+        right.invoke_accessible_default_action();
+        assert!((quit.absolute_position().x - start).abs() < 0.5);
+    }
+}
+
 fn assert_queue_tab_selection() {
     let queue = ui::QuestionsQueueWindow::new().expect("create questions queue");
     queue.window().set_size(LogicalSize::new(650.0, 590.0));
@@ -313,6 +339,7 @@ fn open_tile_controls_stay_inside_1280_in_english_and_russian() {
     assert_memory_footer_geometry(&english, "App RAM");
     assert_confirming_geometry(&english, "Yes", "No");
     assert_questions_chip_geometry(&english, "Questions", &ENGLISH_CHIPS);
+    assert_paging_at_default_width(&ENGLISH_CHIPS, "Back", "Next");
     assert_queue_tab_selection();
 
     slint::select_bundled_translation("ru").expect("select Russian translation");
@@ -322,6 +349,7 @@ fn open_tile_controls_stay_inside_1280_in_english_and_russian() {
     assert_memory_footer_geometry(&russian, "RAM приложения");
     assert_confirming_geometry(&russian, "Да", "Нет");
     assert_questions_chip_geometry(&russian, "Вопросы", &RUSSIAN_CHIPS);
+    assert_paging_at_default_width(&RUSSIAN_CHIPS, "Назад", "Далее");
 }
 
 #[test]

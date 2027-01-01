@@ -112,6 +112,8 @@ export component SettingsRow inherits Rectangle {
     preferred-height: self.min-height;
 
     caption := Text {
+        x: 0px;
+        y: 0px;
         text: root.label;
         width: root.stacked ? root.width : root.label-width;
         height: root.stacked ? self.preferred-height : max(32px, self.preferred-height);
@@ -152,6 +154,8 @@ export component SettingsActions inherits Rectangle {
     height: self.stacked ? (self.row-height + Metrics.space-xs) * self.count - Metrics.space-xs : self.row-height;
 
     a := Button {
+        x: 0px;
+        y: 0px;
         text: root.first;
         width: root.stacked ? root.width : root.cell;
         height: root.row-height;
