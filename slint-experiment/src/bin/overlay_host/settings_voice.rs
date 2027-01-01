@@ -23,6 +23,14 @@ pub(crate) mod subscription;
 #[path = "settings_voice/zonos.rs"]
 pub(crate) mod zonos;
 
+// Sent along with the localized text. Never infer success from its wording
+// or from an accepted playback request that can still fail asynchronously.
+enum VoiceTone {
+    Note = 0,
+    Saved = 1,
+    Error = 2,
+}
+
 fn piper_selected(c: &overlay_backend::config::Config) -> bool {
     !byo::uses_online_voice(c)
         && !c.uses_zonos_tts()
@@ -58,6 +66,7 @@ fn reject_locked_edit(win: &SettingsWindow, cfg: &overlay_backend::config::Confi
         return false;
     }
     super::settings_controller::populate_tts_voices(win, cfg);
+    win.set_tts_test_tone(VoiceTone::Error as i32);
     win.set_tts_test_status(
         overlay_backend::deep_lock::lifecycle_guard_notice(cfg.ui_is_ru()).into(),
     );
@@ -252,10 +261,12 @@ pub(crate) fn wire_voice_settings(
                 next.tts_voice = id.clone();
                 if overlay_backend::config::save(&next).is_err() {
                     super::settings_controller::populate_tts_voices(&w, &c);
+                    w.set_tts_test_tone(VoiceTone::Error as i32);
                     w.set_tts_test_status(tts_unavailable_status(c.ui_is_ru()).into());
                     return;
                 }
                 *c = next;
+                w.set_tts_test_tone(0);
                 w.set_tts_test_status("".into());
             }
             if !cfg_snapshot.uses_zonos_tts() {
@@ -316,6 +327,7 @@ pub(crate) fn wire_voice_settings(
                 next.tts_engine = engine_raw.to_string();
                 if overlay_backend::config::save(&next).is_err() {
                     super::settings_controller::populate_tts_voices(&w, &current);
+                    w.set_tts_test_tone(VoiceTone::Error as i32);
                     w.set_tts_test_status(tts_unavailable_status(current.ui_is_ru()).into());
                     return;
                 }
@@ -330,6 +342,7 @@ pub(crate) fn wire_voice_settings(
             }
             overlay_backend::tts::set_engine(engine_raw);
             super::settings_controller::populate_tts_voices(&w, &cfg_c.read());
+            w.set_tts_test_tone(0);
             w.set_tts_test_status("".into());
             super::tile_copy::refresh_speak_availability();
             diag!("tts_engine -> {engine_raw}");
@@ -347,10 +360,12 @@ pub(crate) fn wire_voice_settings(
                 let message = rate_save_error(c.ui_is_ru());
                 if save_rate(&mut c, rate, overlay_backend::config::save).is_err() {
                     w.set_tts_rate_index(preset_for_tts_rate(c.tts_rate));
+                    w.set_tts_test_tone(VoiceTone::Error as i32);
                     w.set_tts_test_status(message.into());
                     return;
                 }
                 if w.get_tts_test_status() == message {
+                    w.set_tts_test_tone(0);
                     w.set_tts_test_status("".into());
                 }
                 !byo::uses_online_voice(&c) && !c.uses_zonos_tts()
@@ -385,6 +400,11 @@ pub(crate) fn wire_voice_settings(
             subscription::current_window(&weak, generation).is_some()
                 && super::tile_copy::play_subscription_sample(move |played| {
                     if let Some(w) = subscription::current_window(&weak, generation) {
+                        w.set_tts_test_tone(if played {
+                            VoiceTone::Note as i32
+                        } else {
+                            VoiceTone::Error as i32
+                        });
                         w.set_tts_test_status(SharedString::from(tts_test_status(played, ru)));
                     }
                 })
@@ -395,6 +415,11 @@ pub(crate) fn wire_voice_settings(
                 && overlay_backend::zonos::installed()
                 && super::tile_copy::play_zonos_sample(move |played| {
                     if let Some(w) = zonos::sample_current(&weak, generation) {
+                        w.set_tts_test_tone(if played {
+                            VoiceTone::Note as i32
+                        } else {
+                            VoiceTone::Error as i32
+                        });
                         w.set_tts_test_status(SharedString::from(tts_test_status(played, ru)));
                     }
                 })
@@ -405,6 +430,11 @@ pub(crate) fn wire_voice_settings(
         };
         let status = tts_test_status(accepted, ru);
         if let Some(w) = weak_test.upgrade() {
+            w.set_tts_test_tone(if accepted {
+                VoiceTone::Note as i32
+            } else {
+                VoiceTone::Error as i32
+            });
             w.set_tts_test_status(SharedString::from(status));
         }
         if !status.is_empty() {
@@ -504,6 +534,7 @@ pub(crate) fn wire_voice_settings(
                         next.tts_voice = namespaced.clone();
                         if overlay_backend::config::save(&next).is_err() {
                             super::settings_controller::populate_tts_voices(&w, &c);
+                            w.set_tts_test_tone(VoiceTone::Error as i32);
                             w.set_tts_test_status(tts_unavailable_status(c.ui_is_ru()).into());
                             return;
                         }

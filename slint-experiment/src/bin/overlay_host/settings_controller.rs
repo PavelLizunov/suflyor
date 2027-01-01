@@ -219,6 +219,7 @@ pub(crate) fn open_settings(
                 && (super::settings_voice::subscription::is_open()
                     || super::settings_voice::byo::is_pending())
             {
+                w.set_tts_test_tone(0);
                 w.set_tts_test_status("".into());
                 populate_tts_voices(&w, &cfg_tab.read());
             }
@@ -1920,6 +1921,7 @@ pub(crate) fn populate_token_status(
     super::settings_dialogs::populate_storage(win);
     win.set_hermes_more_open(false);
     win.set_kb_entry_count(overlay_backend::kb::all().len() as i32);
+    win.set_tts_test_tone(0);
     win.set_tts_test_status(SharedString::from(""));
     let codex_login_busy = win.get_codex_auth_busy();
     invalidate_codex_snapshot_ui();

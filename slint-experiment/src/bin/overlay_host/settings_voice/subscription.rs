@@ -181,6 +181,7 @@ fn browse(win: &SettingsWindow, cfg: &Config) {
     render_engines(win, ru, true);
     super::byo::append_choice(win, ru);
     render_voices(win, cfg, None, false);
+    win.set_tts_test_tone(super::VoiceTone::Note as i32);
     win.set_tts_test_status(message(
         ru,
         "Загружаем каталог голосов...",
@@ -227,6 +228,11 @@ fn browse(win: &SettingsWindow, cfg: &Config) {
                     "Subscription voices are unavailable.",
                 )
             };
+            win.set_tts_test_tone(if has_voices {
+                super::VoiceTone::Note as i32
+            } else {
+                super::VoiceTone::Error as i32
+            });
             win.set_tts_test_status(status);
         });
     });
@@ -288,6 +294,7 @@ pub(super) fn select_voice(win: &SettingsWindow, idx: i32) {
     } else {
         SharedString::default()
     };
+    win.set_tts_test_tone(super::VoiceTone::Note as i32);
     win.set_tts_test_status(status);
 }
 
@@ -314,6 +321,7 @@ pub(super) fn verify_pending(win: &SettingsWindow) -> bool {
     };
     let ru = cfg.ui_is_ru();
     BROWSE.with_borrow_mut(|state| state.verifying = true);
+    win.set_tts_test_tone(super::VoiceTone::Note as i32);
     win.set_tts_test_status(message(
         ru,
         "Проверяем голос...",
@@ -360,6 +368,11 @@ pub(super) fn verify_pending(win: &SettingsWindow) -> bool {
                     "Could not apply the voice. Your selection is unchanged.",
                 )
             };
+            win.set_tts_test_tone(if saved {
+                super::VoiceTone::Saved as i32
+            } else {
+                super::VoiceTone::Error as i32
+            });
             win.set_tts_test_status(status);
         });
     });

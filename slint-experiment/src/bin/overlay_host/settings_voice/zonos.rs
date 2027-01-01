@@ -126,6 +126,7 @@ pub(super) fn preview(win: &SettingsWindow, c: &Config) {
     super::byo::reset();
     super::subscription::reset();
     super::super::settings_controller::populate_tts_voices(win, c);
+    win.set_tts_test_tone(0);
     win.set_tts_test_status(SharedString::default());
 }
 
@@ -202,6 +203,7 @@ fn start_install(win: &SettingsWindow, cfg: &SharedConfig) -> bool {
     win.set_zonos_installing(true);
     win.set_zonos_install_phase(1);
     win.set_zonos_install_label(SharedString::default());
+    win.set_tts_test_tone(0);
     win.set_tts_test_status(SharedString::default());
 
     let weak = win.as_weak();
@@ -266,6 +268,7 @@ fn start_install(win: &SettingsWindow, cfg: &SharedConfig) -> bool {
                             &w,
                             &cfg_worker.read(),
                         );
+                        w.set_tts_test_tone(0);
                         w.set_tts_test_status(SharedString::default());
                         w.set_zonos_install_phase(6);
                         w.set_zonos_install_label(SharedString::default());

@@ -110,6 +110,7 @@ pub(crate) fn append_choice(win: &SettingsWindow, ru: bool) {
 pub(super) fn preview(win: &SettingsWindow, cfg: &Config) {
     super::super::settings_controller::populate_tts_voices(win, cfg);
     if !byo::is_available() && cfg.tts_engine != ENGINE {
+        win.set_tts_test_tone(super::VoiceTone::Error as i32);
         win.set_tts_test_status(unavailable(cfg.ui_is_ru()));
         return;
     }
@@ -136,6 +137,7 @@ pub(crate) fn populate_selected(win: &SettingsWindow, cfg: &Config) -> bool {
         win.set_tts_available(false);
         win.set_tts_voice_names(ModelRc::new(VecModel::<SharedString>::default()));
         win.set_tts_voice_index(-1);
+        win.set_tts_test_tone(super::VoiceTone::Error as i32);
         win.set_tts_test_status(label);
         return true;
     }
@@ -163,6 +165,11 @@ fn render(win: &SettingsWindow, ru: bool) {
     win.set_tts_available(available);
     win.set_tts_voice_names(ModelRc::new(VecModel::from(vec![voice])));
     win.set_tts_voice_index(0);
+    win.set_tts_test_tone(if available {
+        super::VoiceTone::Note as i32
+    } else {
+        super::VoiceTone::Error as i32
+    });
     win.set_tts_test_status(if available {
         message(
             ru,
@@ -183,6 +190,7 @@ pub(super) fn test(win: &SettingsWindow, cfg: &SharedConfig) -> bool {
     }
     let ru = cfg.read().ui_is_ru();
     if !byo::is_available() {
+        win.set_tts_test_tone(super::VoiceTone::Error as i32);
         win.set_tts_test_status(unavailable(ru));
         return true;
     }
@@ -199,6 +207,7 @@ pub(super) fn test(win: &SettingsWindow, cfg: &SharedConfig) -> bool {
     };
     if TRIAL.with_borrow(|trial| trial.open_key_settings) {
         super::super::settings_controller::populate_tts_voices(win, &cfg.read());
+        win.set_tts_test_tone(0);
         win.set_tts_test_status("".into());
         win.invoke_model_source_browse(2);
         win.set_cloud_service_index(1);
@@ -208,9 +217,11 @@ pub(super) fn test(win: &SettingsWindow, cfg: &SharedConfig) -> bool {
     }
 
     let Some((_, runtime)) = super::super::tile_copy::subscription_tts::context() else {
+        win.set_tts_test_tone(super::VoiceTone::Error as i32);
         win.set_tts_test_status(super::tts_unavailable_status(ru).into());
         return true;
     };
+    win.set_tts_test_tone(super::VoiceTone::Note as i32);
     win.set_tts_test_status(message(
         ru,
         "Проверяем голос OpenAI…",
@@ -251,11 +262,13 @@ fn finish(win: &SettingsWindow, cfg: &SharedConfig, before: Selection, result: a
         return;
     }
     if !byo::is_available() {
+        win.set_tts_test_tone(super::VoiceTone::Error as i32);
         win.set_tts_test_status(unavailable(ru));
         return;
     }
     if !before.can_apply(&current) {
         super::super::settings_controller::populate_tts_voices(win, &current);
+        win.set_tts_test_tone(super::VoiceTone::Error as i32);
         win.set_tts_test_status(message(
             ru,
             "Настройки озвучки изменились. Выберите голос ещё раз.",
@@ -272,6 +285,7 @@ fn finish(win: &SettingsWindow, cfg: &SharedConfig, before: Selection, result: a
                 next.tts_voice = VOICE.into();
                 next.subscription_tts_processor.clear();
                 if config::save(&next).is_err() {
+                    win.set_tts_test_tone(super::VoiceTone::Error as i32);
                     win.set_tts_test_status(message(
                         ru,
                         "Не удалось сохранить выбор. Текущий голос не изменён.",
@@ -285,6 +299,7 @@ fn finish(win: &SettingsWindow, cfg: &SharedConfig, before: Selection, result: a
             drop(current);
             super::super::tile_copy::stop_read_aloud();
             super::super::tile_copy::refresh_speak_availability();
+            win.set_tts_test_tone(super::VoiceTone::Saved as i32);
             win.set_tts_test_status(message(
                 ru,
                 "Coral · OpenAI (голос ИИ) проверен и сохранён. Повторная проверка снова отправит тестовую фразу за плату. Доступен до 6 января 2027 года (UTC).",
@@ -293,16 +308,20 @@ fn finish(win: &SettingsWindow, cfg: &SharedConfig, before: Selection, result: a
         }
         Err(error) if error.downcast_ref::<SpeechError>() == Some(&SpeechError::MissingKey) => {
             TRIAL.with_borrow_mut(|trial| trial.open_key_settings = true);
+            win.set_tts_test_tone(super::VoiceTone::Error as i32);
             win.set_tts_test_status(message(
                 ru,
                 "Нет ключа OpenAI. Нажмите «Проверить голос» ещё раз, чтобы открыть настройки ключа. Модель ответов не изменится.",
                 "No OpenAI API key. Click Test voice again to open the key settings without changing your answer model.",
             ));
         }
-        Err(_) => win.set_tts_test_status(message(
-            ru,
-            "Не удалось проверить голос OpenAI. Текущий голос не изменён.",
-            "Could not verify the OpenAI voice. Your current voice is unchanged.",
-        )),
+        Err(_) => {
+            win.set_tts_test_tone(super::VoiceTone::Error as i32);
+            win.set_tts_test_status(message(
+                ru,
+                "Не удалось проверить голос OpenAI. Текущий голос не изменён.",
+                "Could not verify the OpenAI voice. Your current voice is unchanged.",
+            ));
+        }
     }
 }

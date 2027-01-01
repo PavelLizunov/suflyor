@@ -192,6 +192,7 @@ distinct finding, independent of the number of repeated frames.
 | D-428 | P3 | Source verified | The shared close control has no focus indicator and cannot be reached with Tab. |
 | D-429 | P2 | Source verified | An interrupted or declined transcribed follow-up can leave the recording status on the answer after capture ends. |
 | D-430 | P3 | Source verified | Unavailable answer regeneration and cloud actions appear enabled while the model is busy. Pressing either closes the menu with no result. |
+| D-431 | P2 | Reproduced | The voice test status paints instructions, pending work and successful verification in the same danger color as a failure. The status has no structured outcome in either frontend. |
 
 ## Settings and model discovery, 2026-12-31
 

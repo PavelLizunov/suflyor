@@ -422,6 +422,7 @@ export component SettingsWindow inherits Window {
     in-out property <int> tts-rate-index: 1; // 0..4 preset, default «1.0×»
     in-out property <bool> tts-available: false;
     in-out property <string> tts-test-status;
+    in property <int> tts-test-tone: 0;
     in-out property <bool> tts-installing: false;
     in-out property <int> tts-install-phase: 0;
     in-out property <string> tts-install-label;
@@ -1771,7 +1772,8 @@ export component SettingsWindow inherits Window {
                         if root.tts-test-status != "" : Text {
                             text: root.tts-test-status;
                             font-size: Metrics.font-label;
-                            color: Theme.danger;
+                            color: root.tts-test-tone == 2 ? Theme.danger
+                                : root.tts-test-tone == 1 ? Theme.success : Theme.text-primary;
                             wrap: word-wrap;
                         }
                         }

@@ -7164,6 +7164,13 @@
             "prim": "string"
           }
         },
+        "tts-test-tone": {
+          "default": 0.0,
+          "dir": "in",
+          "type": {
+            "prim": "int"
+          }
+        },
         "tts-voice-index": {
           "default": 0.0,
           "dir": "in-out",

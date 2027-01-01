@@ -225,8 +225,9 @@ Column {
       onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "tts-test-clicked", [])
     }
     C.StatusLine {
+      readonly property int result: root.win ? root.win.prop("tts-test-tone", 0) : 0
       text: root.win ? root.win.prop("tts-test-status", "") : ""
-      tone: "danger"
+      tone: result === 2 ? "error" : result === 1 ? "success" : "neutral"
       font.pixelSize: Style.font.body
     }
   }

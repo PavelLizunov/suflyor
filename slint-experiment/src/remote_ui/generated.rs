@@ -5267,6 +5267,7 @@ struct SettingsWindowProps {
     tts_installing: bool,
     tts_rate_index: i32,
     tts_test_status: slint::SharedString,
+    tts_test_tone: i32,
     tts_voice_index: i32,
     tts_voice_names: slint::ModelRc<slint::SharedString>,
     ui_language_index: i32,
@@ -5821,6 +5822,7 @@ impl Default for SettingsWindowProps {
             tts_installing: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             tts_rate_index: <i32>::from_json(&serde_json::json!(1.0)).unwrap_or_default(),
             tts_test_status: Default::default(),
+            tts_test_tone: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             tts_voice_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             tts_voice_names: Default::default(),
             ui_language_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
@@ -8867,6 +8869,13 @@ impl SettingsWindow {
     }
     pub fn get_tts_test_status(&self) -> slint::SharedString {
         self.0.props.borrow().tts_test_status.clone()
+    }
+    pub fn set_tts_test_tone(&self, value: i32) {
+        self.0.base.send_prop("tts-test-tone", value.to_json());
+        self.0.props.borrow_mut().tts_test_tone = value;
+    }
+    pub fn get_tts_test_tone(&self) -> i32 {
+        self.0.props.borrow().tts_test_tone.clone()
     }
     pub fn set_tts_voice_index(&self, value: i32) {
         self.0.base.send_prop("tts-voice-index", value.to_json());
@@ -12752,6 +12761,7 @@ impl RemoteObject for SettingsWindowInner {
         m.insert("tts-installing".into(), p.tts_installing.to_json());
         m.insert("tts-rate-index".into(), p.tts_rate_index.to_json());
         m.insert("tts-test-status".into(), p.tts_test_status.to_json());
+        m.insert("tts-test-tone".into(), p.tts_test_tone.to_json());
         m.insert("tts-voice-index".into(), p.tts_voice_index.to_json());
         m.insert(
             "tts-voice-names".into(),
