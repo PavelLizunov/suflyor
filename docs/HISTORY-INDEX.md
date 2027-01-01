@@ -246,3 +246,4 @@ commit remains reachable through this closeout branch and its merge ancestry.
 | docs/audit-2026-12-29-live-answer/ | 6799f6e2ac4ef946f7060d669ece91e95e2b6e3e | Live answer latency experiments |
 | docs/audit-2026-12-31-settings/ | 3f29e3129e5e4d1f1ee92104120a97d03d8c5bcc | Settings and subscription checks |
 | docs/audit-2026-12-31-release/ | 491a2e57326b23ba54a64d077e9d805116c8e0da | Release settings baseline and acceptance criteria |
+| docs/audit-2027-01-01-ui-layout/ | ac175308c14a8746296b34c47a624d57d1dde46b | Desktop layout, input and navigation checks |
