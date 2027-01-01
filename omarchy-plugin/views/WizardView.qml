@@ -182,16 +182,14 @@ Item {
             anchors.margins: Commons.Style.spacing.lg
             contentWidth: availableWidth
             Controls.ScrollBar.horizontal.policy: Controls.ScrollBar.AlwaysOff
-            // Only one page is visible. Give it the viewport width directly so
-            // wrapped labels cannot resize a parent layout during its own pass.
-            Column {
+            ColumnLayout {
               id: cardPages
               width: Math.max(0, cardViewport.availableWidth - Commons.Style.spacing.lg)
               spacing: Commons.Style.spacing.lg
-              GuidedSetup { view: root; visible: root.guided; width: cardPages.width }
+              GuidedSetup { view: root; visible: root.guided }
               ColumnLayout {
                 visible: root.step === 0 && !root.manualMode && !root.guided
-                width: cardPages.width
+                Layout.fillWidth: true
                 Tile.Label { text: root.tr("Set up this computer"); font.pixelSize: Commons.Style.font.heading; font.bold: true }
                 Tile.Label { Layout.fillWidth: true; text: root.tr("Find a local model for fast answers during your calls. A Ninitux subscription lets the setup assistant choose a profile for this computer.") }
                 Tile.Label {
@@ -214,7 +212,7 @@ Item {
               }
               ColumnLayout {
                 visible: root.step === 0 && root.manualMode && !root.guided
-                width: cardPages.width
+                Layout.fillWidth: true
                 spacing: Commons.Style.spacing.sm
                 Tile.Label {
                   Layout.fillWidth: true
@@ -255,7 +253,7 @@ Item {
                   required property int index
                   readonly property var modelData: root.checks[index]
                   visible: root.step === modelData.step
-                  width: cardPages.width
+                  Layout.fillWidth: true
                   spacing: Commons.Style.spacing.lg
                   Tile.Label {
                     Layout.fillWidth: true
@@ -266,7 +264,7 @@ Item {
                   Tile.Label { Layout.fillWidth: true; text: checkPanel.modelData.description }
                   GridLayout {
                     Layout.fillWidth: true
-                    columns: width < Commons.Style.space(390) ? 1 : 2
+                    columns: cardPages.width < Commons.Style.space(390) ? 1 : 2
                     columnSpacing: Commons.Style.spacing.sm
                     rowSpacing: Commons.Style.spacing.sm
                     Small.Action {
@@ -321,7 +319,7 @@ Item {
               }
               ColumnLayout {
                 visible: root.step === 5
-                width: cardPages.width
+                Layout.fillWidth: true
                 spacing: Commons.Style.spacing.lg
                 Tile.Label {
                   Layout.fillWidth: true
@@ -370,7 +368,7 @@ Item {
               }
               ColumnLayout {
                 visible: root.step === 6
-                width: cardPages.width
+                Layout.fillWidth: true
                 spacing: Commons.Style.spacing.lg
                 Tile.Label {
                   Layout.fillWidth: true
@@ -380,13 +378,15 @@ Item {
                   font.bold: true
                 }
                 Repeater {
-                  model: root.checks.length
+                  // Keep hidden rows out of layout negotiation. The breakpoint
+                  // uses the viewport-backed page width, independent of the grid.
+                  model: root.step === 6 ? root.checks.length : 0
                   delegate: GridLayout {
                     id: summaryRow
                     required property int index
                     readonly property var modelData: root.checks[index]
                     Layout.fillWidth: true
-                    columns: width < Commons.Style.space(440) ? 2 : 3
+                    columns: cardPages.width < Commons.Style.space(440) ? 2 : 3
                     columnSpacing: Commons.Style.spacing.sm
                     rowSpacing: Commons.Style.spacing.xs
                     Tile.Label {

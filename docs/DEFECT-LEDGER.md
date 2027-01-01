@@ -213,6 +213,7 @@ the 186 entries in the original comparison.
 | D-441 | P2 | Reproduced on intermediate build | On a shell without the locale singleton the service and panel read the language and layout direction from an undefined object before the host reports its language. |
 | D-442 | P3 | Reproduced on intermediate build | The bar and two setup controls call a missing animation duration function on the original Quattro shell. |
 | D-443 | P2 | Reproduced on intermediate build | The scrollable wizard card repeatedly schedules its column layout from inside a layout pass. The two-language navigation test logged 300 such warnings on 9e962c49. |
+| D-444 | **P1** | Reproduced on unpublished build | On 4f4380a7 the guided setup card appears empty and does not respond to clicks in either language, although its actions still have coordinates in the item tree. Check the rendered card and navigate it in both directions. |
 
 ## Settings and model discovery, 2026-12-31
 
