@@ -257,7 +257,7 @@ Ui.Panel {
             enabled: root.ready
             spacing: Style.spacing.md
 
-            Ui.PanelSectionHeader { text: root.tr("SESSION") }
+            Ui.PanelSectionHeader { color: Commons.Color.foreground; text: root.tr("SESSION") }
             Bar.ButtonsRow {
               objectName: "bar-session-row"
               Action {
@@ -336,7 +336,7 @@ Ui.Panel {
             }
 
             Ui.PanelSeparator { visible: !root.compact }
-            Ui.PanelSectionHeader { text: root.tr("Audio"); visible: !root.compact }
+            Ui.PanelSectionHeader { color: Commons.Color.foreground; text: root.tr("Audio"); visible: !root.compact }
             Column {
               width: parent.width
               spacing: Style.spacing.sm
@@ -402,7 +402,7 @@ Ui.Panel {
             }
 
             Ui.PanelSeparator { visible: !root.compact }
-            Ui.PanelSectionHeader { text: root.tr("AI"); visible: !root.compact }
+            Ui.PanelSectionHeader { color: Commons.Color.foreground; text: root.tr("AI"); visible: !root.compact }
             Column {
               width: parent.width
               spacing: Style.spacing.sm
@@ -485,7 +485,7 @@ Ui.Panel {
               width: parent.width
               visible: root.lockMenuOpen
               spacing: Style.spacing.xxs
-              Ui.PanelSectionHeader { text: root.tr("Lock mode") }
+              Ui.PanelSectionHeader { color: Commons.Color.foreground; text: root.tr("Lock mode") }
               Action {
                 id: unlockedButton
                 width: parent.width
@@ -537,7 +537,7 @@ Ui.Panel {
             }
 
             Ui.PanelSeparator { visible: !root.compact || root.confirming }
-            Ui.PanelSectionHeader { text: root.tr("APP"); visible: !root.compact || root.confirming }
+            Ui.PanelSectionHeader { color: Commons.Color.foreground; text: root.tr("APP"); visible: !root.compact || root.confirming }
             Bar.ButtonsRow {
               visible: !root.compact && !root.confirming
               Action { objectName: "bar-settings"; text: root.tr("Settings"); iconText: "\u{f0493}"; selected: root.p("settings-open", false); checkable: true; onClicked: root.fire("open-settings-clicked") }
@@ -590,7 +590,7 @@ Ui.Panel {
             Readout { visible: root.p("app-memory", "") !== ""; text: root.tr("App RAM") + " " + root.p("app-memory", ""); color: root.secondaryInk; font.pixelSize: Style.font.caption }
             Readout { visible: root.p("mlx-memory", "") !== ""; text: root.tr("MLX") + " " + root.p("mlx-memory", ""); color: root.secondaryInk; font.pixelSize: Style.font.caption }
           }
-          Ui.PanelSectionHeader { visible: root.activeView; text: root.tr("Transcript") }
+          Ui.PanelSectionHeader { color: Commons.Color.foreground; visible: root.activeView; text: root.tr("Transcript") }
           Row {
             objectName: "bar-transcript"
             visible: root.activeView

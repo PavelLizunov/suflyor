@@ -157,7 +157,7 @@ Column {
                 width: line.contentWidth
                 service: root.view.service
                 onInteracted: root.view.interact()
-                onMenuOpenChanged: root.view.openMenus += menuOpen ? 1 : -1
+                onReadingChanged: root.view.readingSelections += reading ? 1 : -1
                 text: block.modelData["display-text"]
                 sourceText: block.modelData.text
                 noWrap: block.code || block.kind === 7
@@ -198,7 +198,7 @@ Column {
     visible: root.view.p("answer-terms", []).length > 0
     spacing: Commons.Style.spacing.sm
     topPadding: Commons.Style.spacing.lg
-    Ui.PanelSectionHeader { text: root.view.service.tr("Terms", []); foreground: Commons.Util.alpha(Commons.Color.foreground, 0.86) }
+    Ui.PanelSectionHeader { text: root.view.service.tr("Terms", []); color: Commons.Color.foreground }
     TermRows {
       width: parent.width
       rows: root.view.p("answer-terms", [])

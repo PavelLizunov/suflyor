@@ -11,6 +11,7 @@ Item {
   property var win
   property var service
   property int openMenus: 0
+  property int readingSelections: 0
   property real pendingRestoreY: -1
   property bool restoringScroll: false
   function maybeRestoreScroll() {
@@ -39,7 +40,7 @@ Item {
   property bool autoCloseEnabled: false
   property bool autoClosePaused: false
   property real idleSecondsRemaining: 0
-  readonly property bool idleHeld: interactionPoint.active || header.dragging || openMenus > 0
+  readonly property bool idleHeld: interactionPoint.active || header.dragging || openMenus > 0 || readingSelections > 0
     || answerScrollBar.pressed || selectionScrollBar.pressed || definition.holdingScroll
   function interact() { if (root.win) root.win.interacted() }
 
@@ -83,7 +84,7 @@ Item {
   readonly property string audioNotice: voiceNotice || (p("speak-error", false) && service
     ? service.tr("Read-aloud is unavailable. Check the installed voice and try again.", []) : "")
   readonly property bool compact: height < Commons.Style.space(320)
-    || ((memoryVisible || audioNotice) && height < Commons.Style.space(420))
+    || ((memoryVisible || audioNotice !== "") && height < Commons.Style.space(420))
   readonly property bool definitionOnly: definition.visible && compact
   readonly property bool showTrigger: !definition.visible && p("trigger-label", "") !== ""
     && p("trigger-label", "").toLowerCase() !== p("tile-title", "Untitled tile").toLowerCase()
@@ -285,7 +286,7 @@ Item {
         Controls.TextArea.flickable: Tile.SelectableText {
           service: root.service
           onInteracted: root.interact()
-          onMenuOpenChanged: root.openMenus += menuOpen ? 1 : -1
+          onReadingChanged: root.readingSelections += reading ? 1 : -1
           text: root.p("select-text", "")
           onCapture: function(anchor, cursor) { root.call("capture-selection", [-1, anchor, cursor]) }
         }

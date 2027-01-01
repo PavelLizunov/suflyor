@@ -11,9 +11,12 @@ Controls.TextArea {
   signal capture(int anchor, int cursor)
   signal interacted()
   property bool menuOpen: false
+  // A persistent selection is still useful after the pointer is released.
+  // Stop holding when this delegate is hidden, deselected or replaced.
+  property bool reading: menuOpen || (visible && sourceMatches && selectionStart !== selectionEnd)
   onSelectionStartChanged: interacted()
   onSelectionEndChanged: interacted()
-  Component.onDestruction: if (menuOpen) menuOpen = false
+  Component.onDestruction: if (reading) reading = false
 
   // Qt positions are UTF-16 code units; suflyord slices UTF-8 byte offsets.
   function byteOffset(position) {

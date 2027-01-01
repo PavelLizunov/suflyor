@@ -195,6 +195,8 @@ distinct finding, independent of the number of repeated frames.
 | D-431 | P2 | Reproduced | The voice test status paints instructions, pending work and successful verification in the same danger color as a failure. The status has no structured outcome in either frontend. |
 | D-432 | P2 | Reproduced on intermediate build | The native notice scroll view asks for 50 logical units in a 26-unit row. The compact memory editor and read-aloud controls can clip the send row by two units. Check an audio error, memory editor, countdown and active transport together at height 200. |
 | D-433 | P2 | Reproduced on intermediate build | The answer switches back to the expanded layout at 420 units with no allowance for simultaneous panels. The last 17 units of the input are lost at height 460 with playback, a definition, memory editor and an audio warning. |
+| D-434 | P2 | Source verified | Omarchy restarts the close timer on selection changes but allows the answer to disappear while the selected text is still in use. |
+| D-435 | P3 | Source verified | The shell applies a second darkening step to section headers, including the Terms label with an already attenuated color. The active theme can lose contrast against dark popups. |
 
 ## Settings and model discovery, 2026-12-31
 
