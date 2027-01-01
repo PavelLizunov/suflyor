@@ -16024,10 +16024,10 @@ struct TileWindowProps {
     source_label: slint::SharedString,
     speak_active: bool,
     speak_error: bool,
-    stealth_state: i32,
     speak_loading: bool,
     speak_paused: bool,
     speak_speed_label: slint::SharedString,
+    stealth_state: i32,
     term_busy: bool,
     term_definition: slint::SharedString,
     term_path: slint::ModelRc<slint::SharedString>,
@@ -16038,6 +16038,7 @@ struct TileWindowProps {
     tile_title: slint::SharedString,
     trigger_label: slint::SharedString,
     trigger_tone: TileTone,
+    voice_notice: slint::SharedString,
     voice_recording: bool,
 }
 impl Default for TileWindowProps {
@@ -16078,11 +16079,11 @@ impl Default for TileWindowProps {
                 .unwrap_or_default(),
             speak_active: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             speak_error: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
-            stealth_state: <i32>::from_json(&serde_json::json!(0)).unwrap_or_default(),
             speak_loading: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             speak_paused: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             speak_speed_label: <slint::SharedString>::from_json(&serde_json::json!("1.0x"))
                 .unwrap_or_default(),
+            stealth_state: <i32>::from_json(&serde_json::json!(0)).unwrap_or_default(),
             term_busy: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             term_definition: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
@@ -16098,6 +16099,8 @@ impl Default for TileWindowProps {
             trigger_label: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             trigger_tone: <TileTone>::from_json(&serde_json::json!("accent")).unwrap_or_default(),
+            voice_notice: <slint::SharedString>::from_json(&serde_json::json!(""))
+                .unwrap_or_default(),
             voice_recording: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
         }
     }
@@ -16115,6 +16118,7 @@ struct TileWindowCallbacks {
     drag_start_requested: Handler<dyn FnMut() -> ()>,
     escalate_clicked: Handler<dyn FnMut() -> ()>,
     followup_submitted: Handler<dyn FnMut(slint::SharedString) -> bool>,
+    followup_voice_cancelled: Handler<dyn FnMut() -> ()>,
     followup_voice_toggled: Handler<dyn FnMut() -> ()>,
     maximize_clicked: Handler<dyn FnMut() -> ()>,
     pin_clicked: Handler<dyn FnMut() -> ()>,
@@ -16368,13 +16372,6 @@ impl TileWindow {
     pub fn get_speak_error(&self) -> bool {
         self.0.props.borrow().speak_error.clone()
     }
-    pub fn set_stealth_state(&self, value: i32) {
-        self.0.base.send_prop("stealth-state", value.to_json());
-        self.0.props.borrow_mut().stealth_state = value;
-    }
-    pub fn get_stealth_state(&self) -> i32 {
-        self.0.props.borrow().stealth_state.clone()
-    }
     pub fn set_speak_loading(&self, value: bool) {
         self.0.base.send_prop("speak-loading", value.to_json());
         self.0.props.borrow_mut().speak_loading = value;
@@ -16395,6 +16392,13 @@ impl TileWindow {
     }
     pub fn get_speak_speed_label(&self) -> slint::SharedString {
         self.0.props.borrow().speak_speed_label.clone()
+    }
+    pub fn set_stealth_state(&self, value: i32) {
+        self.0.base.send_prop("stealth-state", value.to_json());
+        self.0.props.borrow_mut().stealth_state = value;
+    }
+    pub fn get_stealth_state(&self) -> i32 {
+        self.0.props.borrow().stealth_state.clone()
     }
     pub fn set_term_busy(&self, value: bool) {
         self.0.base.send_prop("term-busy", value.to_json());
@@ -16470,6 +16474,13 @@ impl TileWindow {
     }
     pub fn get_trigger_tone(&self) -> TileTone {
         self.0.props.borrow().trigger_tone.clone()
+    }
+    pub fn set_voice_notice(&self, value: slint::SharedString) {
+        self.0.base.send_prop("voice-notice", value.to_json());
+        self.0.props.borrow_mut().voice_notice = value;
+    }
+    pub fn get_voice_notice(&self) -> slint::SharedString {
+        self.0.props.borrow().voice_notice.clone()
     }
     pub fn set_voice_recording(&self, value: bool) {
         self.0.base.send_prop("voice-recording", value.to_json());
@@ -16615,6 +16626,18 @@ impl TileWindow {
         self.0
             .base
             .send_invoke("followup-submitted", vec![arg0.to_json()]);
+        Default::default()
+    }
+    pub fn on_followup_voice_cancelled(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().followup_voice_cancelled = Handler(Some(f));
+    }
+    pub fn invoke_followup_voice_cancelled(&self) -> () {
+        let handler = self.0.callbacks.borrow().followup_voice_cancelled.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("followup-voice-cancelled", vec![]);
         Default::default()
     }
     pub fn on_followup_voice_toggled(&self, f: impl FnMut() -> () + 'static) {
@@ -16882,10 +16905,10 @@ impl RemoteObject for TileWindowInner {
         m.insert("source-label".into(), p.source_label.to_json());
         m.insert("speak-active".into(), p.speak_active.to_json());
         m.insert("speak-error".into(), p.speak_error.to_json());
-        m.insert("stealth-state".into(), p.stealth_state.to_json());
         m.insert("speak-loading".into(), p.speak_loading.to_json());
         m.insert("speak-paused".into(), p.speak_paused.to_json());
         m.insert("speak-speed-label".into(), p.speak_speed_label.to_json());
+        m.insert("stealth-state".into(), p.stealth_state.to_json());
         m.insert("term-busy".into(), p.term_busy.to_json());
         m.insert("term-definition".into(), p.term_definition.to_json());
         m.insert(
@@ -16902,6 +16925,7 @@ impl RemoteObject for TileWindowInner {
         m.insert("tile-title".into(), p.tile_title.to_json());
         m.insert("trigger-label".into(), p.trigger_label.to_json());
         m.insert("trigger-tone".into(), p.trigger_tone.to_json());
+        m.insert("voice-notice".into(), p.voice_notice.to_json());
         m.insert("voice-recording".into(), p.voice_recording.to_json());
         self.base.snapshot(Value::Object(m))
     }
@@ -16961,12 +16985,12 @@ impl RemoteObject for TileWindowInner {
             }
             "speak-active" => p.speak_active = <bool>::from_json(value).ok_or("bad value")?,
             "speak-error" => p.speak_error = <bool>::from_json(value).ok_or("bad value")?,
-            "stealth-state" => p.stealth_state = <i32>::from_json(value).ok_or("bad value")?,
             "speak-loading" => p.speak_loading = <bool>::from_json(value).ok_or("bad value")?,
             "speak-paused" => p.speak_paused = <bool>::from_json(value).ok_or("bad value")?,
             "speak-speed-label" => {
                 p.speak_speed_label = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
+            "stealth-state" => p.stealth_state = <i32>::from_json(value).ok_or("bad value")?,
             "term-busy" => p.term_busy = <bool>::from_json(value).ok_or("bad value")?,
             "term-definition" => {
                 p.term_definition = <slint::SharedString>::from_json(value).ok_or("bad value")?
@@ -16990,6 +17014,9 @@ impl RemoteObject for TileWindowInner {
                 p.trigger_label = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
             "trigger-tone" => p.trigger_tone = <TileTone>::from_json(value).ok_or("bad value")?,
+            "voice-notice" => {
+                p.voice_notice = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
             "voice-recording" => p.voice_recording = <bool>::from_json(value).ok_or("bad value")?,
             _ => return Err(format!("not settable: {name}")),
         }
@@ -17089,6 +17116,13 @@ impl RemoteObject for TileWindowInner {
                 let handler = self.callbacks.borrow().followup_submitted.clone();
                 Ok(handler
                     .call(|f| f(a0))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "followup-voice-cancelled" => {
+                let handler = self.callbacks.borrow().followup_voice_cancelled.clone();
+                Ok(handler
+                    .call(|f| f())
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }

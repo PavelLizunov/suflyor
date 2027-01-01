@@ -3474,3 +3474,9 @@ msgstr "Распознавание на компьютере недоступн�
 
 msgid "Send to model"
 msgstr "Отправить модели"
+
+msgid "Dismiss audio message"
+msgstr "Закрыть сообщение о звуке"
+
+msgid "Stop and send recording"
+msgstr "Остановить и отправить запись"

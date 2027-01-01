@@ -381,10 +381,10 @@ fn check_capture_picker(labels: [&str; 5]) {
     }
 }
 
-fn check_answer_transport(labels: [&str; 7]) {
+fn check_answer_transport(labels: [&str; 9]) {
     use slint::platform::{PointerEventButton, WindowEvent};
 
-    let [back, pause, forward, stop, speed, read_part, send] = labels;
+    let [back, pause, forward, stop, speed, read_part, send, record, dismiss] = labels;
     let tile = ui::TileWindow::new().expect("create answer");
     let window = tile.window();
     tile.set_convo_id(4);
@@ -392,6 +392,15 @@ fn check_answer_transport(labels: [&str; 7]) {
     tile.set_can_speak(true);
     tile.set_speak_active(true);
     tile.set_question_text("What is DNS?".into());
+    let attempts = Rc::new(Cell::new(0));
+    let observed = attempts.clone();
+    let weak = tile.as_weak();
+    tile.on_followup_voice_toggled(move || {
+        observed.set(observed.get() + 1);
+        if let Some(window) = weak.upgrade() {
+            window.set_voice_notice("No microphone available. Check the recording device.".into());
+        }
+    });
     let drafts = Rc::new(Cell::new(0));
     let submitted = drafts.clone();
     tile.on_followup_submitted(move |question| {
@@ -470,6 +479,18 @@ fn check_answer_transport(labels: [&str; 7]) {
         click(send);
         assert_eq!(tile.get_followup_text(), "");
         assert_eq!(drafts.get(), initial + 2);
+        let before = attempts.get();
+        tile.set_followup_text("Keep this draft".into());
+        click(record);
+        assert_eq!(attempts.get(), before + 1);
+        assert!(!tile.get_voice_recording());
+        assert!(!tile.get_voice_notice().is_empty());
+        assert!(unique(send).absolute_position().y + unique(send).size().height <= height + 0.5);
+        press_key(window, slint::platform::Key::Return);
+        assert_eq!(attempts.get(), before + 2);
+        click(dismiss);
+        assert!(tile.get_voice_notice().is_empty());
+        assert_eq!(tile.get_followup_text(), "Keep this draft");
         click(back);
         assert_eq!(seek.get(), -10);
         click(forward);
@@ -827,6 +848,8 @@ fn open_tile_controls_stay_inside_1280_in_english_and_russian() {
         "Reading speed: 1.25x",
         "Read this part aloud",
         "Send",
+        "Record a follow-up",
+        "Dismiss audio message",
     ]);
     check_transcript_actions([
         "Copy all",
@@ -876,6 +899,8 @@ fn open_tile_controls_stay_inside_1280_in_english_and_russian() {
         "Скорость чтения: 1.25x",
         "Озвучить этот фрагмент",
         "Отправить",
+        "Записать уточнение",
+        "Закрыть сообщение о звуке",
     ]);
     check_transcript_actions([
         "Копировать всё",

@@ -44,10 +44,11 @@ RowLayout {
     Accessible.checked: root.recording
     Accessible.onPressAction: if (enabled && !heldKey && !voice.pressed && !voice.startPending) voice.begin(0, true)
 
-    function releaseKey() {
+    function releaseKey(cancelled) {
       if (!heldKey) return
       heldKey = 0
-      voice.release()
+      if (cancelled) voice.cancel()
+      else voice.release()
     }
     Keys.onPressed: function(event) {
       if (event.key !== Qt.Key_Space && event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter) return
@@ -59,11 +60,11 @@ RowLayout {
     Keys.onReleased: function(event) {
       if (event.key !== heldKey) return
       event.accepted = true
-      if (!event.isAutoRepeat) releaseKey()
+      if (!event.isAutoRepeat) releaseKey(false)
     }
-    onActiveFocusChanged: if (!activeFocus) releaseKey()
-    onVisibleChanged: if (!visible) releaseKey()
-    onEnabledChanged: if (!enabled) releaseKey()
+    onActiveFocusChanged: if (!activeFocus) releaseKey(true)
+    onVisibleChanged: if (!visible) releaseKey(true)
+    onEnabledChanged: if (!enabled) releaseKey(true)
     Icons.ProjectIcon {
       anchors.centerIn: parent
       name: root.locked ? "stop" : root.recording ? "arrow-up" : "mic"
@@ -81,6 +82,14 @@ RowLayout {
       property bool startPending: false
       property bool stopOnStart: false
       property bool lockOnStart: false
+      property bool cancelOnStart: false
+      function cancel() {
+        if (swallow) swallow = false
+        else if (!root.locked) {
+          if (startPending) cancelOnStart = true
+          else if (root.recording) root.view.call("followup-voice-cancelled")
+        }
+      }
       function release() {
         if (swallow) swallow = false
         else if (!root.locked) {
@@ -111,12 +120,14 @@ RowLayout {
           pressY = y
           swallow = false
           stopOnStart = false
+          cancelOnStart = false
           lockOnStart = lock
           startPending = true
           root.view.call("followup-voice-toggled", [], function(value, error) {
             voice.startPending = false
             if (!error && root.recording) {
-              if (voice.lockOnStart) root.locked = true
+              if (voice.cancelOnStart) root.view.call("followup-voice-cancelled")
+              else if (voice.lockOnStart) root.locked = true
               else if (voice.stopOnStart && !root.locked) root.view.call("followup-voice-toggled")
             }
             voice.stopOnStart = false
@@ -131,7 +142,7 @@ RowLayout {
         }
       }
       onReleased: release()
-      onCanceled: release()
+      onCanceled: cancel()
     }
   }
   ActionButton {

@@ -8,7 +8,7 @@
 import { Button, LineEdit, ScrollView, TextEdit, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Metrics } from "metrics.slint";
-import { CloseButton, DragGrip, SelectableText } from "controls.slint";
+import { ActionKeys, CloseButton, DragGrip, SelectableText } from "controls.slint";
 
 // MarkdownBlock is shared with markdown_spike — defined here in the
 // canonical location and re-exported through index.slint.
@@ -53,6 +53,7 @@ component StarMark inherits Rectangle {
     accessible-checkable: true;
     accessible-checked: root.marked;
     accessible-action-default => { root.clicked(false); }
+    star-keys := ActionKeys { activate => { root.clicked(false); } }
     border-radius: 4px;
     background: ta.has-hover ? Theme.border-strong : transparent;
     ta := TouchArea {
@@ -144,7 +145,15 @@ component TileMenuRow inherits Rectangle {
     callback clicked();
     height: 30px;
     border-radius: 6px;
-    background: rowta.has-hover ? Theme.bg-elevated : transparent;
+    in property <bool> enabled: true;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    opacity: root.enabled ? 1 : Metrics.disabled-opacity;
+    background: rowta.has-hover && root.enabled ? Theme.bg-elevated : transparent;
+    forward-focus: row-keys;
+    row-keys := ActionKeys { enabled: root.enabled; activate => { root.clicked(); } }
     HorizontalLayout {
         padding-left: Metrics.space-sm;
         padding-right: Metrics.space-md;
@@ -168,6 +177,7 @@ component TileMenuRow inherits Rectangle {
         }
     }
     rowta := TouchArea {
+        enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
@@ -186,6 +196,7 @@ component PartSpeaker inherits Rectangle {
     accessible-action-default => { root.clicked(); }
     border-radius: Metrics.radius-field;
     background: hit.has-hover ? Theme.bg-surface : transparent;
+    ActionKeys { activate => { root.clicked(); } }
     Image {
         width: 14px;
         height: 14px;
@@ -222,6 +233,11 @@ component TilePlayerButton inherits Rectangle {
     accessible-role: button;
     accessible-label: root.a11y;
     accessible-action-default => { root.clicked(); }
+    ActionKeys {
+        radius: parent.border-radius;
+        ring: root.primary ? Theme.on-accent : Theme.accent;
+        activate => { root.clicked(); }
+    }
     player-touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
@@ -309,6 +325,7 @@ component TermChip inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: center;
     }
+    ActionKeys { radius: Metrics.radius-pill; activate => { root.clicked(); } }
     chip-touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
@@ -364,12 +381,12 @@ export component TileWindow inherits Window {
     in-out property <bool> term-busy: false;
     // A failed request also has text. Only a completed definition is speakable.
     in-out property <bool> term-ready: false;
-    private property <bool> short-tile: root.height <= 240px;
+    private property <bool> short-tile: root.height <= 240px || (root.audio-notice != "" && root.height < 284px);
     private property <bool> editing: root.marked-count > 0 || root.capture-pending;
-    private property <bool> tight: root.height < 314px || (root.height < 420px && (root.editing || root.speak-active));
+    private property <bool> tight: root.height < 314px || (root.height < 420px && (root.editing || root.speak-active || root.audio-notice != ""));
     // At minimum height the player and memory editor can leave less than
     // one line for a definition. Keep the draft and cancel a concealed lookup.
-    private property <bool> defer-terms: root.editing && root.height < 280px;
+    private property <bool> defer-terms: root.editing && root.height < (root.audio-notice == "" ? 280px : 320px);
     changed defer-terms => {
         if root.defer-terms && root.term-path.length > 0 { root.term-closed(); }
     }
@@ -486,6 +503,9 @@ export component TileWindow inherits Window {
     // V5 — true while the 🎤 voice follow-up is recording the mic (toggles the
     // send-row glyph to ⏹). Driven from Rust (wire_voice_followup).
     in-out property <bool> voice-recording: false;
+    in-out property <string> voice-notice;
+    private property <string> audio-notice: root.voice-notice != "" ? root.voice-notice
+        : root.speak-error ? @tr("Read-aloud is unavailable. Check the installed voice and try again.") : "";
     // V5 — show the 🔄 regenerate button (vision tiles: re-run the screenshot
     // query for a longer / different answer).
     in-out property <bool> can-regenerate: false;
@@ -612,6 +632,7 @@ export component TileWindow inherits Window {
     // V5 — user toggled the 🎤 voice follow-up (start/stop mic recording);
     // Rust records → transcribes → submits the recognized text as a follow-up.
     callback followup-voice-toggled();
+    callback followup-voice-cancelled();
 
     // Guarded submit shared by the input's Enter + the send button. No-op
     // while busy or empty. Keep the draft if the host declines the turn.
@@ -770,6 +791,7 @@ export component TileWindow inherits Window {
                     accessible-role: button;
                     accessible-label: root.copied ? @tr("copied") : @tr("Copy");
                     accessible-action-default => { root.copy-clicked(); }
+                    ActionKeys { activate => { root.copy-clicked(); } }
                     copy-touch := TouchArea {
                         clicked => { root.copy-clicked(); }
                     }
@@ -801,6 +823,7 @@ export component TileWindow inherits Window {
                     accessible-role: button;
                     accessible-label: @tr("More actions");
                     accessible-action-default => { overflow-popup.show(); }
+                    ActionKeys { activate => { overflow-popup.show(); } }
                     more-touch := TouchArea {
                         clicked => { overflow-popup.show(); }
                     }
@@ -839,6 +862,7 @@ export component TileWindow inherits Window {
                                 if root.can-regenerate: TileMenuRow {
                                     icon: @image-url("../assets/icons/refresh.svg");
                                     label: @tr("Regenerate");
+                                    enabled: !root.followup-busy;
                                     // Fire the action FIRST, then close — calling
                                     // close() before the callback tears down the
                                     // popup subtree and drops the rest of the
@@ -853,6 +877,7 @@ export component TileWindow inherits Window {
                                 if root.can-escalate: TileMenuRow {
                                     icon: @image-url("../assets/icons/brain.svg");
                                     label: @tr("Smart cloud");
+                                    enabled: !root.followup-busy;
                                     clicked => {
                                         if (!root.followup-busy) {
                                             root.escalate-clicked();
@@ -877,6 +902,7 @@ export component TileWindow inherits Window {
                     accessible-role: button;
                     accessible-label: @tr("Retry");
                     accessible-action-default => { root.retry-clicked(); }
+                    ActionKeys { activate => { root.retry-clicked(); } }
                     retry-touch := TouchArea {
                         clicked => { root.retry-clicked(); }
                     }
@@ -904,6 +930,7 @@ export component TileWindow inherits Window {
                     accessible-enabled: speak-touch.enabled;
                     accessible-action-default => { if (speak-touch.enabled) { root.speak-clicked(); } }
                     opacity: speak-touch.enabled ? 1 : Metrics.disabled-opacity;
+                    ActionKeys { enabled: speak-touch.enabled; activate => { root.speak-clicked(); } }
                     speak-touch := TouchArea {
                         enabled: root.speak-active || (root.definition-open ? root.term-ready : !root.followup-busy);
                         clicked => { root.speak-clicked(); }
@@ -930,6 +957,7 @@ export component TileWindow inherits Window {
                     accessible-role: button;
                     accessible-label: root.tile-maximized ? @tr("Restore tile size") : @tr("Maximize tile");
                     accessible-action-default => { root.maximize-clicked(); }
+                    ActionKeys { activate => { root.maximize-clicked(); } }
                     max-touch := TouchArea {
                         clicked => { root.maximize-clicked(); }
                     }
@@ -957,11 +985,35 @@ export component TileWindow inherits Window {
                 height: 1px;
             }
 
-            if root.speak-error : Text {
-                text: @tr("Read-aloud is unavailable. Check the installed voice and try again.");
-                font-size: Metrics.font-label;
-                color: Theme.danger;
-                wrap: word-wrap;
+            if root.audio-notice != "" : HorizontalLayout {
+                spacing: Metrics.space-xs;
+                height: root.short-editor ? 26px : 36px;
+                warning := ScrollView {
+                    horizontal-stretch: 1;
+                    content-width: self.visible-width;
+                    content-height: max(self.visible-height, warning-text.preferred-height);
+                    warning-text := Text {
+                        width: warning.visible-width;
+                        height: max(warning.visible-height, self.preferred-height);
+                        text: root.audio-notice;
+                        font-size: Metrics.font-label;
+                        color: Theme.warning;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+                CloseButton {
+                    box: 24px;
+                    glyph: 14px;
+                    a11y: @tr("Dismiss audio message");
+                    clicked => {
+                        if root.voice-notice != "" {
+                            root.voice-notice = "";
+                        } else {
+                            root.speak-error = false;
+                        }
+                    }
+                }
             }
 
             if root.question-text != "" && !root.scroll-question && !root.short-tile : TileQuestion {
@@ -1198,6 +1250,7 @@ export component TileWindow inherits Window {
                                         accessible-action-default => { root.copy-block-clicked(i, block.text); }
                                         border-radius: 4px;
                                         background: cb-touch.has-hover ? Theme.border-strong : transparent;
+                                        ActionKeys { activate => { root.copy-block-clicked(i, block.text); } }
                                         cb-touch := TouchArea {
                                             clicked => { root.copy-block-clicked(i, block.text); }
                                         }
@@ -1412,6 +1465,7 @@ export component TileWindow inherits Window {
                             }
                         }
                     }
+                    ActionKeys { activate => { root.open-unread-followup(); } }
                     followup-click := TouchArea { clicked => { root.open-unread-followup(); } }
                 }
             }
@@ -1554,6 +1608,7 @@ export component TileWindow inherits Window {
                                     horizontal-alignment: center;
                                     vertical-alignment: center;
                                 }
+                                ActionKeys { radius: 15px; activate => { root.speak-speed-next-clicked(); } }
                                 speed-touch := TouchArea {
                                     mouse-cursor: pointer;
                                     clicked => { root.speak-speed-next-clicked(); }
@@ -1597,13 +1652,18 @@ export component TileWindow inherits Window {
                     width: 36px;
                     height: 32px;
                     accessible-role: button;
-                    accessible-label: root.voice-recording ? @tr("Stop recording") : @tr("Record a follow-up");
+                    accessible-label: root.voice-recording ? @tr("Stop and send recording") : @tr("Record a follow-up");
                     accessible-enabled: vtouch.enabled;
-                    accessible-action-default => {
-                        if (vtouch.enabled) {
-                            voicebtn.v-locked = !root.voice-recording;
+                    function toggle-locked() {
+                        if (vtouch.enabled && !vtouch.pressed) {
                             root.followup-voice-toggled();
+                            voicebtn.v-locked = root.voice-recording;
                         }
+                    }
+                    accessible-action-default => { voicebtn.toggle-locked(); }
+                    voice-keys := ActionKeys {
+                        enabled: vtouch.enabled;
+                        activate => { voicebtn.toggle-locked(); }
                     }
                     border-radius: 6px;
                     border-width: 1px;
@@ -1640,8 +1700,12 @@ export component TileWindow inherits Window {
                         mouse-cursor: pointer;
                         enabled: !root.followup-busy || root.voice-recording;
                         pointer-event(ev) => {
+                            if (ev.kind == PointerEventKind.cancel && root.voice-recording && !voicebtn.v-locked) {
+                                root.followup-voice-cancelled();
+                            }
                             if (ev.button == PointerEventButton.left) {
                                 if (ev.kind == PointerEventKind.down) {
+                                    voice-keys.focus();
                                     if (voicebtn.v-locked) {
                                         // Fresh click while locked = stop + send.
                                         voicebtn.v-locked = false;

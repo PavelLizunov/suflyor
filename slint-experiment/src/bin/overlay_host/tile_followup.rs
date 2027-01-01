@@ -297,6 +297,20 @@ fn wire_voice_followup(
 ) {
     let state = state.clone();
     let voice_stop = RefCell::new(None::<Arc<AtomicBool>>);
+    // Losing the pointer grab is not a request to submit the recording.
+    // Invalidate only this capture, leaving other streams and the draft alone.
+    let cancellation = std::rc::Rc::new(RefCell::new(None::<Arc<AtomicBool>>));
+    let pending = cancellation.clone();
+    let current = tile.as_weak();
+    tile.on_followup_voice_cancelled(move || {
+        let Some(t) = current.upgrade() else { return };
+        if t.get_voice_recording() {
+            if let Some(discard) = pending.take() {
+                discard.store(true, Ordering::Release);
+                t.invoke_followup_voice_toggled();
+            }
+        }
+    });
     let weak = tile.as_weak();
     let cfg_c = cfg.clone();
     let runtime = runtime.clone();
@@ -320,17 +334,21 @@ fn wire_voice_followup(
         let (input, stop) = match Dictation::begin(&cfg_c.read()) {
             Ok(input) => input,
             Err(message) => {
-                t.set_source_label(message.into());
+                t.set_voice_notice(message.into());
                 return;
             }
         };
+        let source = t.get_source_label().to_string();
+        t.set_voice_notice(SharedString::new());
+        let discard = Arc::new(AtomicBool::new(false));
+        cancellation.replace(Some(discard.clone()));
         voice_stop.replace(Some(stop));
         t.set_followup_busy(true);
         t.set_voice_recording(true);
         t.set_source_label(SharedString::from(if ru {
-            "Запись… (нажмите значок остановки)"
+            "Запись…"
         } else {
-            "Recording… (click the stop icon)"
+            "Recording…"
         }));
         let weak = weak.clone();
         let state = state.clone();
@@ -341,11 +359,14 @@ fn wire_voice_followup(
         let task = runtime.spawn(async move {
             let task_id = tokio::task::id();
             let progress = weak.clone();
+            let discarded = discard.clone();
             let result = slint_replay::runtime_state::until_session_changes(
                 scope,
                 input.transcribe(move |permit| {
                     let _ = progress.upgrade_in_event_loop(move |tile| {
-                        approve_voice_followup(&tile, task_id, ru, permit)
+                        if !discarded.load(Ordering::Acquire) {
+                            approve_voice_followup(&tile, task_id, ru, permit);
+                        }
                     });
                 }),
             )
@@ -356,28 +377,39 @@ fn wire_voice_followup(
                 }
                 tile.set_voice_recording(false);
                 tile.set_followup_busy(false);
-                let Some(result) = result.filter(|_| lock(&state).session_gen == generation) else {
-                    tile.set_source_label(
+                tile.set_source_label(source.into());
+                if discard.load(Ordering::Acquire) {
+                    tile.set_voice_notice(
                         if ru {
-                            "Запрос прерван"
+                            "Запись отменена"
                         } else {
-                            "Request interrupted"
+                            "Recording cancelled"
                         }
                         .into(),
                     );
                     return;
-                };
-                match result {
-                    Ok(text) if !text.trim().is_empty() => {
-                        tile.invoke_followup_submitted(text.into());
-                    }
-                    Err(message) => tile.set_source_label(message.into()),
-                    _ => tile.set_source_label(SharedString::from(if ru {
-                        "STT · ничего не распознано"
-                    } else {
-                        "STT · no speech recognized"
-                    })),
                 }
+                let message = match result.filter(|_| lock(&state).session_gen == generation) {
+                    Some(Ok(text)) if !text.trim().is_empty() => {
+                        if tile.invoke_followup_submitted(text.into()) {
+                            return;
+                        }
+                        if ru {
+                            "Не удалось отправить вопрос"
+                        } else {
+                            "Could not send the question"
+                        }
+                    }
+                    Some(Err(message)) => {
+                        tile.set_voice_notice(message.into());
+                        return;
+                    }
+                    Some(Ok(_)) if ru => "Не удалось разобрать речь. Попробуйте ещё раз.",
+                    Some(Ok(_)) => "No speech recognized. Try again.",
+                    None if ru => "Запрос прерван",
+                    None => "Request interrupted",
+                };
+                tile.set_voice_notice(message.into());
             });
         });
         super::register_tile_stream(tile_id, task.abort_handle());
@@ -694,6 +726,7 @@ fn start_tile_followup(
     }
     crate::clear_terms(tile);
     tile.set_followup_busy(true);
+    tile.set_voice_notice(SharedString::new());
     tile.set_source_label(crate::tile_text::asking_label(ru).into());
     tile.set_plain_notice(false);
     if next.purpose == "regenerate" && tile.get_followup_text() == next.question.as_str() {

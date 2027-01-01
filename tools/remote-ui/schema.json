@@ -7516,6 +7516,12 @@
             "prim": "bool"
           }
         },
+        "followup-voice-cancelled": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "followup-voice-toggled": {
           "args": [],
           "ret": {
@@ -7899,13 +7905,6 @@
             "prim": "bool"
           }
         },
-        "stealth-state": {
-          "default": 0,
-          "dir": "in-out",
-          "type": {
-            "prim": "int"
-          }
-        },
         "speak-loading": {
           "default": false,
           "dir": "in-out",
@@ -7925,6 +7924,13 @@
           "dir": "in-out",
           "type": {
             "prim": "string"
+          }
+        },
+        "stealth-state": {
+          "default": 0,
+          "dir": "in-out",
+          "type": {
+            "prim": "int"
           }
         },
         "term-busy": {
@@ -7999,6 +8005,13 @@
           "dir": "in-out",
           "type": {
             "ref": "TileTone"
+          }
+        },
+        "voice-notice": {
+          "default": "",
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
           }
         },
         "voice-recording": {

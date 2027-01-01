@@ -79,8 +79,11 @@ Item {
   readonly property bool selecting: p("select-mode", false)
   readonly property bool capturing: p("capture-pending", false)
   readonly property bool memoryVisible: p("marked-count", 0) >= 1 || capturing
+  readonly property string voiceNotice: p("voice-notice", "")
+  readonly property string audioNotice: voiceNotice || (p("speak-error", false) && service
+    ? service.tr("Read-aloud is unavailable. Check the installed voice and try again.", []) : "")
   readonly property bool compact: height < Commons.Style.space(320)
-    || (memoryVisible && height < Commons.Style.space(420))
+    || ((memoryVisible || audioNotice) && height < Commons.Style.space(420))
   readonly property bool definitionOnly: definition.visible && compact
   readonly property bool showTrigger: !definition.visible && p("trigger-label", "") !== ""
     && p("trigger-label", "").toLowerCase() !== p("tile-title", "Untitled tile").toLowerCase()
@@ -129,11 +132,35 @@ Item {
         color: header.stealthState === 2 ? Commons.Color.urgent : Commons.Color.foreground
       }
       Ui.PanelSeparator { Layout.fillWidth: true; visible: !root.compact }
-      Tile.Label {
+      RowLayout {
         Layout.fillWidth: true
-        visible: root.p("speak-error", false)
-        text: root.service.tr("Read-aloud is unavailable. Check the installed voice and try again.", [])
-        color: Commons.Color.urgent
+        visible: root.audioNotice !== ""
+        spacing: Commons.Style.spacing.sm
+        Controls.ScrollView {
+          Layout.fillWidth: true
+          Layout.minimumWidth: 0
+          Layout.preferredHeight: Math.min(feedback.implicitHeight, Commons.Style.space(root.compact ? 38 : 62))
+          contentWidth: availableWidth
+          clip: true
+          Controls.ScrollBar.horizontal.policy: Controls.ScrollBar.AlwaysOff
+          Controls.ScrollBar.vertical: Controls.ScrollBar { id: noticeScroll }
+          Tile.Label {
+            id: feedback
+            width: parent ? Math.max(0, parent.width - noticeScroll.width) : 0
+            text: root.audioNotice
+            font.pixelSize: Commons.Style.font.caption
+            color: Commons.Color.foreground
+            Accessible.role: Accessible.AlertMessage
+          }
+        }
+        Tile.ActionButton {
+          iconName: "x"
+          label: root.service ? root.service.tr("Dismiss audio message", []) : ""
+          onClicked: {
+            if (root.voiceNotice !== "") root.set("voice-notice", "")
+            else root.set("speak-error", false)
+          }
+        }
       }
       Controls.ScrollView {
         id: answer

@@ -186,6 +186,12 @@ distinct finding, independent of the number of repeated frames.
 | D-422 | P2 | Source verified | Recording or transcription failures in follow-up questions use a short source badge. The distinguishing part of a long error is elided. |
 | D-423 | P2 | Source verified | The Omarchy player writes an unconfirmed seek position on release. The thumb can report a jump even if the recording failed to open. |
 | D-424 | P2 | Source verified | The native transcript position is exposed to assistive technology but does not receive keyboard focus or handle arrows, Home or End. |
+| D-425 | P2 | Source verified | The native voice follow-up latches its stop button before the microphone accepts a request. A failed accessible activation leaves the wrong state and symbol. |
+| D-426 | P2 | Source verified | Cancelling the pointer grab during an unlocked follow-up leaves capture running in Slint. Omarchy submits the interrupted recording on cancellation, including keyboard focus loss. |
+| D-427 | P2 | Source verified | Several native answer actions support pointer and accessibility invocation but do not participate in keyboard traversal. This includes read-aloud controls, code copy, stars, terms, voice follow-up and the overflow menu. |
+| D-428 | P3 | Source verified | The shared close control has no focus indicator and cannot be reached with Tab. |
+| D-429 | P2 | Source verified | An interrupted or declined transcribed follow-up can leave the recording status on the answer after capture ends. |
+| D-430 | P3 | Source verified | Unavailable answer regeneration and cloud actions appear enabled while the model is busy. Pressing either closes the menu with no result. |
 
 ## Settings and model discovery, 2026-12-31
 

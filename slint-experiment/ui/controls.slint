@@ -33,6 +33,26 @@ export component ConfirmationKeys inherits FocusScope {
     }
 }
 
+export component ActionKeys inherits FocusScope {
+    callback activate();
+    in property <length> radius: 5px;
+    in property <color> ring: Theme.accent;
+    width: 100%;
+    height: 100%;
+    key-pressed(event) => {
+        if event.text == Key.Space || event.text == Key.Return {
+            if !event.repeat { root.activate(); }
+            return accept;
+        }
+        return reject;
+    }
+    if root.has-focus: Rectangle {
+        border-radius: root.radius;
+        border-width: 2px;
+        border-color: root.ring;
+    }
+}
+
 export component CloseButton inherits Rectangle {
     in property <length> box: 30px;
     in property <length> glyph: 16px;
@@ -64,6 +84,8 @@ export component CloseButton inherits Rectangle {
         y: (parent.height - self.height) / 2;
     }
 
+    forward-focus: close-keys;
+    close-keys := ActionKeys { activate => { root.clicked(); } }
     cbta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
