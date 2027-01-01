@@ -89,48 +89,44 @@ export component RecoverOfferWindow inherits Window {
             // buttons off the window.
             ScrollView {
                 vertical-stretch: 1;
+                content-width: self.visible-width;
                 VerticalLayout {
+                    alignment: start;
                     spacing: Metrics.space-sm;   // was 8px
                     padding-right: 14px;
 
-                    Text {
-                        visible: root.has-qa;
+                    if root.has-qa : Text {
                         text: @tr("Last question:");
                         color: Theme.text-secondary;
                         font-size: Metrics.font-label;   // was 11px
                         font-weight: 600;
                     }
-                    Text {
-                        visible: root.has-qa;
+                    if root.has-qa : Text {
                         text: root.last-question;
                         color: Theme.text-primary;
                         font-size: Metrics.font-body;   // was 12px
                         wrap: word-wrap;
                     }
-                    Text {
-                        visible: root.has-qa;
+                    if root.has-qa : Text {
                         text: @tr("Last answer:");
                         color: Theme.text-secondary;
                         font-size: Metrics.font-label;   // was 11px
                         font-weight: 600;
                     }
-                    Text {
-                        visible: root.has-qa;
+                    if root.has-qa : Text {
                         text: root.last-answer;
                         color: Theme.text-primary;
                         font-size: Metrics.font-body;   // was 12px
                         wrap: word-wrap;
                     }
 
-                    Text {
-                        visible: root.transcript-preview != "";
+                    if root.transcript-preview != "" : Text {
                         text: @tr("Recent lines:");
                         color: Theme.text-secondary;
                         font-size: Metrics.font-label;   // was 11px
                         font-weight: 600;
                     }
-                    Text {
-                        visible: root.transcript-preview != "";
+                    if root.transcript-preview != "" : Text {
                         text: root.transcript-preview;
                         color: Theme.text-primary;
                         font-size: Metrics.font-body;   // was 12px

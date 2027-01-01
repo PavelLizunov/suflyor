@@ -49,7 +49,6 @@
  "Suflyor is stopped and does not use memory.": "Суфлёр остановлен и не занимает память.",
  "Suflyor is stopping…": "Суфлёр останавливается…",
  "The check did not provide a failure reason. Press \"{}\" to try again.": "Проверка не сообщила причину сбоя. Нажмите «{}», чтобы повторить.",
- "The session catalog could not be opened. Press Close, then reopen Session archive to try again.": "Не удалось открыть каталог сессий. Нажмите «Закрыть», затем снова откройте «Архив сессий», чтобы повторить попытку.",
  "The sidebar reserves space for answers on this monitor. Expand a reply for all actions.": "Окна на этом мониторе оставят место для ответов. Разверните ответ, чтобы увидеть все действия.",
  "The sidebar reserves space for answers on this monitor. Wide sidebar (320 px) is recommended for reading. Expand a reply for all actions.": "Окна на этом мониторе оставят место для ответов. Для чтения рекомендуется широкая полоса (320 px). Разверните ответ, чтобы увидеть все действия.",
  "Tile auto-close is off": "Автозакрытие тайлов выключено",

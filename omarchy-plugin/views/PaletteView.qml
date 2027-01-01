@@ -18,8 +18,10 @@ Item {
   function sourceLabel(source) {
     return ["glossary", "commands", "patterns"].indexOf(source) >= 0 ? tr(source) : tr("{}", [source])
   }
+  readonly property int selection: root.p("selected-index", 0)
+  readonly property bool hasSelection: selection >= 0 && selection < root.p("results", []).length
   function activate() {
-    if (p("results", []).length > 0) call("result-activated", [p("selected-index", 0)])
+    if (hasSelection) call("result-activated", [selection])
   }
   Accessible.name: root.tr("Suflyor — knowledge base")
   // drag-start-requested / drag-moved are native-window chrome, owned by AuxLayer.
@@ -38,7 +40,10 @@ Item {
         Layout.fillWidth: true
         placeholderText: root.tr("Search knowledge or snippets…")
         text: root.p("query", "")
+        Accessible.name: placeholderText
         onTextEdited: {
+          const page = viewport.contentItem as Flickable
+          if (page) page.contentY = 0
           root.set("query", text)
           root.call("query-changed", [text])
           root.set("selected-index", 0)
@@ -47,8 +52,8 @@ Item {
       }
       Tile.Label {
         Layout.fillWidth: true
-        text: root.tr("Esc closes · Enter opens a tile")
-        color: Commons.Color.muted
+        text: root.tr(root.hasSelection ? "Esc closes · Enter opens a tile" : "Esc to close")
+        color: Commons.Util.alpha(Commons.Color.foreground, 0.86)
         font.pixelSize: Commons.Style.font.caption
       }
       ColumnLayout {
@@ -57,7 +62,7 @@ Item {
         spacing: Commons.Style.spacing.xs
         Tile.Label {
           text: root.tr("recent:")
-          color: Commons.Color.muted
+          color: Commons.Util.alpha(Commons.Color.foreground, 0.86)
           font.pixelSize: Commons.Style.font.caption
         }
         RowLayout {
@@ -88,7 +93,7 @@ Item {
             visible: root.p("results", []).length === 0
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
-            color: Commons.Color.muted
+            color: Commons.Util.alpha(Commons.Color.foreground, 0.86)
             text: root.p("query", "") === ""
               ? root.tr("Start typing to search the embedded knowledge base…")
               : root.tr("No results for \"{}\".", [root.p("query", "")])
@@ -108,6 +113,7 @@ Item {
               activeFocusOnTab: true
               Accessible.role: Accessible.Button
               Accessible.name: root.tr("{}", [modelData.key])
+              Accessible.onPressAction: root.call("result-activated", [result.index])
               Keys.onReturnPressed: root.call("result-activated", [index])
               Keys.onEnterPressed: root.call("result-activated", [index])
               Keys.onSpacePressed: root.call("result-activated", [index])
@@ -123,13 +129,13 @@ Item {
                     Layout.minimumWidth: 0
                     text: root.tr("{}", [result.modelData.key])
                     font.bold: true
-                    color: result.selected ? Commons.Color.accent : Commons.Color.foreground
+                    color: Commons.Color.foreground
                     elide: Text.ElideRight
                     wrapMode: Text.NoWrap
                   }
                   Tile.Label {
                     text: root.sourceLabel(result.modelData.source)
-                    color: Commons.Color.muted
+                    color: Commons.Util.alpha(Commons.Color.foreground, 0.86)
                     font.pixelSize: Commons.Style.font.caption
                   }
                 }

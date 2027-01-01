@@ -5089,6 +5089,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     // exit and newest-journal rules still need fixing before recovery is re-enabled.
     if !first_run && std::env::var("SLINT_OVERLAY_RECOVERY").is_ok() {
         let ro = recover_offer.clone();
+        let recovery_cfg = cfg.clone();
         let generation = session_intent_generation.clone();
         let initial = generation.load(Ordering::Acquire);
         Timer::single_shot(Duration::from_millis(2200), move || {
@@ -5104,7 +5105,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         unfinished.last_lines.len(),
                         unfinished.last_qa.is_some(),
                     );
-                    open_recover_offer(&ro, unfinished, move |session| {
+                    let ru = recovery_cfg.read().ui_is_ru();
+                    open_recover_offer(&ro, unfinished, ru, move |session| {
                         if generation.load(Ordering::Acquire) == initial {
                             toggle_session(Some(session));
                         }

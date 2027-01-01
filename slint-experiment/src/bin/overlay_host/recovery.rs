@@ -98,9 +98,39 @@ pub(crate) fn seed_recovery_context(
     Ok(())
 }
 
+/// Localize only the source marker supplied by the recovery journal.
+/// The original context sent to a resumed session stays byte-for-byte intact.
+fn preview_lines(lines: &[String], ru: bool) -> String {
+    let mut preview = String::new();
+    for (index, line) in lines.iter().enumerate() {
+        if index != 0 {
+            preview.push('\n');
+        }
+        if let Some(text) = line.strip_prefix("mic: ") {
+            preview.push_str(if ru {
+                "Микрофон: "
+            } else {
+                "Microphone: "
+            });
+            preview.push_str(text);
+        } else if let Some(text) = line.strip_prefix("sys: ") {
+            preview.push_str(if ru {
+                "Звук системы: "
+            } else {
+                "System audio: "
+            });
+            preview.push_str(text);
+        } else {
+            preview.push_str(line);
+        }
+    }
+    preview
+}
+
 pub(crate) fn open_recover_offer(
     slot_ref: &Rc<RefCell<Option<RecoverOfferWindow>>>,
     recovered: UnfinishedSession,
+    ru: bool,
     start: impl Fn(UnfinishedSession) + 'static,
 ) {
     // Single-instance: if it's somehow already open, just refocus it.
@@ -131,7 +161,7 @@ pub(crate) fn open_recover_offer(
     } else {
         win.set_has_qa(false);
     }
-    win.set_transcript_preview(SharedString::from(recovered.last_lines.join("\n")));
+    win.set_transcript_preview(preview_lines(&recovered.last_lines, ru).into());
 
     // Dismiss / Esc / X — close + drop, nothing else (old JSONL stays on disk).
     {
@@ -200,6 +230,20 @@ mod tests {
     //! `meeting_context` (otherwise the live AI system prompt accretes ever-
     //! older Q&A). Pure string composition — no config, no disk, no UI.
     use super::*;
+
+    #[test]
+    fn offer_localizes_only_the_leading_journal_marker() {
+        let lines = ["mic: A sys: B", "sys: mic: C", "other: D"].map(String::from);
+        assert_eq!(
+            preview_lines(&lines, true),
+            "Микрофон: A sys: B\nЗвук системы: mic: C\nother: D"
+        );
+        assert_eq!(
+            preview_lines(&lines, false),
+            "Microphone: A sys: B\nSystem audio: mic: C\nother: D"
+        );
+        assert!(preview_lines(&[], true).is_empty());
+    }
 
     fn recovered() -> overlay_backend::journal::UnfinishedSession {
         overlay_backend::journal::UnfinishedSession {

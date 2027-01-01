@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import qs.Ui as Ui
 import qs.Commons as Commons
 import "../../tile" as Tile
+import "../../icons" as Icons
 
 Rectangle {
   id: root
@@ -13,18 +14,33 @@ Rectangle {
   readonly property bool renaming: view.p("renaming-index", -1) === rowIndex
   readonly property bool pending: renaming && view.p("name-pending", false)
   readonly property bool canRename: view.renamingIndex < 0
+  readonly property bool blocked: view.managing && !!view.p("storage-blocked", [])[rowIndex]
+  readonly property bool mayActivate: canRename && !blocked && !!row.id
+  function activate() {
+    if (mayActivate) view.call(view.managing ? "storage-select" : "result-activated", [rowIndex, row.id])
+  }
+  activeFocusOnTab: mayActivate
+  onActiveFocusChanged: if (activeFocus) view.ensureRowVisible(rowIndex)
+  Accessible.role: view.managing ? Accessible.CheckBox : Accessible.Button
+  Accessible.name: row.title || ""
+  Accessible.checkable: view.managing
+  Accessible.checked: view.managing && selected
+  Accessible.onPressAction: activate()
+  Keys.onReturnPressed: activate()
+  Keys.onEnterPressed: activate()
+  Keys.onSpacePressed: activate()
   readonly property bool selected: view.managing ? !!view.p("storage-marks", [])[rowIndex] : view.p("selected-index", 0) === rowIndex
   implicitHeight: content.implicitHeight + Commons.Style.spacing.lg * 2
   color: selected ? Commons.Style.selectedAccentFill : "transparent"
-  border.color: selected ? Commons.Color.accent : Commons.Style.normalBorderColor
+  border.color: activeFocus ? Commons.Color.foreground : selected ? Commons.Color.accent : Commons.Style.normalBorderColor
   radius: Commons.Style.cornerRadius
   MouseArea {
     // Only the header and subtitle open a session. Gaps between actions are inert.
     width: parent.width
     height: root.view.managing ? parent.height : content.y + subtitle.y + subtitle.height
-    enabled: !root.renaming
+    enabled: root.mayActivate
     cursorShape: Qt.PointingHandCursor
-    onClicked: root.view.call(root.view.managing ? "storage-select" : "result-activated", [root.rowIndex, root.row.id])
+    onClicked: root.activate()
   }
   ColumnLayout {
     id: content
@@ -64,13 +80,28 @@ Rectangle {
         bordered: true
         onClicked: root.view.call("rename-cancelled")
       }
+      Rectangle {
+        visible: root.view.managing
+        implicitWidth: Commons.Style.space(18)
+        implicitHeight: implicitWidth
+        radius: Commons.Style.space(4)
+        border.color: root.blocked ? Commons.Style.normalBorderColor : root.selected ? Commons.Color.accent : Commons.Color.foreground
+        color: root.selected ? Commons.Color.accent : "transparent"
+        Icons.ProjectIcon {
+          anchors.centerIn: parent
+          visible: root.selected
+          color: Commons.Color.background
+          name: "check"
+          Accessible.ignored: true
+        }
+      }
       Tile.Label {
         visible: !root.renaming
         Layout.fillWidth: true
         Layout.minimumWidth: 0
-        text: (root.view.managing ? (root.selected ? "[+] " : "[ ] ") : "") + root.row.title
+        text: root.row.title || ""
         font.bold: true
-        color: root.selected ? Commons.Color.accent : Commons.Color.foreground
+        color: root.blocked ? Commons.Util.alpha(Commons.Color.foreground, 0.78) : Commons.Color.foreground
         wrapMode: Text.NoWrap
         elide: Text.ElideRight
       }
@@ -173,7 +204,7 @@ Rectangle {
       }
     }
     Tile.Label {
-      visible: !root.view.managing && !root.view.p("retranscribe-busy", false) && !root.row["has-data"]
+      visible: !root.view.managing && !root.renaming && !root.view.p("retranscribe-busy", false) && !root.row["has-data"]
       Layout.fillWidth: true
       text: root.view.service ? root.view.service.tr("Not enough data", []) : ""
       horizontalAlignment: Text.AlignHCenter

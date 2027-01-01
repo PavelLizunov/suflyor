@@ -107,6 +107,25 @@ distinct finding, independent of the number of repeated frames.
 | D-343 | P3 | Source verified | A first-run setup page can issue the same check twice while a previous check is running. The wizard also leaves a dash where an unchecked result needs a label. |
 | D-344 | P2 | Source verified | Mode cards on the native wizard are pointer-only. Assistive tools have no way to activate a choice. |
 | D-345 | P3 | Source verified | On the native guided setup form, link and search labels disappear once users type. The subscription link is also labeled only by a placeholder. |
+| D-346 | P2 | Reproduced | The archive can show five selected sessions followed by a request to change only three. Neither the session count nor the completion notice explains ineligible audio. |
+| D-347 | P2 | Source verified | The native audio confirmation always says Confirm. Omarchy takes its action label from the last local click, which may not match the operation prepared by the daemon. |
+| D-348 | P2 | Source verified | A second prepare request can replace the pending batch while its confirmation is still on the way to the remote view. |
+| D-349 | P3 | Reproduced | The archive promises Enter to open a session when empty or unable to load records. An unavailable catalog still offers search and bulk actions. |
+| D-350 | P3 | Reproduced | The palette offers to open a tile with Enter even with no matches. Result type labels, guidance and recent history headings are very dim. |
+| D-351 | P3 | Reproduced | After an interruption the recovery preview shows the internal audio source markers sys and mic in both languages. |
+| D-352 | P3 | Reproduced | An empty question and answer reserve space above the last lines in the short recovery preview. A long preview can also widen the scroll area. |
+| D-353 | P3 | Source verified | The native archive can trigger Enter on a stale row behind a rename or delete confirmation. The palette also accepts indices beyond the visible result list. |
+| D-354 | P3 | Source verified | The archive offers to clear an empty selection and still enables Select latest with no valid count. |
+| D-355 | P2 | Reproduced | In a 480 px archive, the session title collapses to a single ellipsis and the last action crosses the row border. This also happens with only one session. |
+| D-356 | P2 | Reproduced | The native rename field competes with summary and coaching controls. They can open another view while an uncommitted title is being edited. |
+| D-357 | P2 | Reproduced | Empty space between archive actions opens the session. A near miss on the toolbar has an unrelated effect. |
+| D-358 | P3 | Reproduced | Storage row text follows the old search index instead of the selected sessions. The text markers look like part of the title. |
+| D-359 | P2 | Source verified | Archive actions and destructive confirmation buttons lack keyboard activation or an accessible action. Long session names can also displace confirmation controls. |
+| D-360 | P3 | Source verified | The native archive uses a white caption on a translucent red delete button. Active and hovered states can both lose contrast. |
+| D-361 | P3 | Source verified | The palette can retain a previous scroll offset after a new search and recent chips compete with the Enter hint. |
+| D-362 | P3 | Source verified | The archive can show a cloud summary warning while managing audio, without any summary action in that view. |
+| D-363 | P2 | Source verified | Rows excluded from storage management (including a live recording) still look selectable and ignore input without an explanation. |
+| D-364 | P3 | Source verified | A successful archive or restore uses the same warning color as an error. |
 
 ## Settings and model discovery, 2026-12-31
 

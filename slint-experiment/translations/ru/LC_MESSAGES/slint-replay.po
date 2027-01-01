@@ -3429,3 +3429,21 @@ msgstr "Для T-Decision нужен llama-server. Он входит в комп
 
 msgid "T-Decision is installed but llama-server is missing. Use Fast rules to detect questions."
 msgstr "T-Decision установлен, но для работы нужен llama-server. Чтобы находить вопросы, выберите «Быстрые правила»."
+
+msgid "Esc to close"
+msgstr "Esc — закрыть"
+
+msgid "Esc to cancel"
+msgstr "Esc — отменить"
+
+msgid "View summary"
+msgstr "Просмотреть конспект"
+
+msgid "Generate summary"
+msgstr "Сформировать конспект"
+
+msgid "Recreate summary"
+msgstr "Пересоздать конспект"
+
+msgid "The session catalog could not be opened. Press Close, then reopen Session archive to try again."
+msgstr "Не удалось открыть каталог сессий. Закройте окно и снова откройте «Архив сессий»."

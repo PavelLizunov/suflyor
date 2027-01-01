@@ -789,6 +789,7 @@ struct ArchiveWindowProps {
     name_pending: bool,
     name_via_ninitux: bool,
     notice: slint::SharedString,
+    notice_ok: bool,
     query: slint::SharedString,
     rename_text: slint::SharedString,
     renaming_index: i32,
@@ -796,6 +797,8 @@ struct ArchiveWindowProps {
     retranscribe_busy: bool,
     retranscribe_status: slint::SharedString,
     selected_index: i32,
+    storage_action: i32,
+    storage_blocked: slint::ModelRc<bool>,
     storage_busy: bool,
     storage_changed: bool,
     storage_confirmation: slint::SharedString,
@@ -821,6 +824,7 @@ impl Default for ArchiveWindowProps {
             name_pending: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             name_via_ninitux: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             notice: <slint::SharedString>::from_json(&serde_json::json!("")).unwrap_or_default(),
+            notice_ok: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             query: <slint::SharedString>::from_json(&serde_json::json!("")).unwrap_or_default(),
             rename_text: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
@@ -831,6 +835,8 @@ impl Default for ArchiveWindowProps {
             retranscribe_status: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             selected_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
+            storage_action: <i32>::from_json(&serde_json::json!(-1.0)).unwrap_or_default(),
+            storage_blocked: Default::default(),
             storage_busy: Default::default(),
             storage_changed: Default::default(),
             storage_confirmation: Default::default(),
@@ -951,6 +957,13 @@ impl ArchiveWindow {
     pub fn get_notice(&self) -> slint::SharedString {
         self.0.props.borrow().notice.clone()
     }
+    pub fn set_notice_ok(&self, value: bool) {
+        self.0.base.send_prop("notice-ok", value.to_json());
+        self.0.props.borrow_mut().notice_ok = value;
+    }
+    pub fn get_notice_ok(&self) -> bool {
+        self.0.props.borrow().notice_ok.clone()
+    }
     pub fn set_query(&self, value: slint::SharedString) {
         self.0.base.send_prop("query", value.to_json());
         self.0.props.borrow_mut().query = value;
@@ -1003,6 +1016,23 @@ impl ArchiveWindow {
     }
     pub fn get_selected_index(&self) -> i32 {
         self.0.props.borrow().selected_index.clone()
+    }
+    pub fn set_storage_action(&self, value: i32) {
+        self.0.base.send_prop("storage-action", value.to_json());
+        self.0.props.borrow_mut().storage_action = value;
+    }
+    pub fn get_storage_action(&self) -> i32 {
+        self.0.props.borrow().storage_action.clone()
+    }
+    pub fn set_storage_blocked(&self, value: slint::ModelRc<bool>) {
+        self.0.base.send_prop(
+            "storage-blocked",
+            self.0.base.watch_model("storage-blocked", &value),
+        );
+        self.0.props.borrow_mut().storage_blocked = value;
+    }
+    pub fn get_storage_blocked(&self) -> slint::ModelRc<bool> {
+        self.0.props.borrow().storage_blocked.clone()
     }
     pub fn set_storage_busy(&self, value: bool) {
         self.0.base.send_prop("storage-busy", value.to_json());
@@ -1459,6 +1489,7 @@ impl RemoteObject for ArchiveWindowInner {
         m.insert("name-pending".into(), p.name_pending.to_json());
         m.insert("name-via-ninitux".into(), p.name_via_ninitux.to_json());
         m.insert("notice".into(), p.notice.to_json());
+        m.insert("notice-ok".into(), p.notice_ok.to_json());
         m.insert("query".into(), p.query.to_json());
         m.insert("rename-text".into(), p.rename_text.to_json());
         m.insert("renaming-index".into(), p.renaming_index.to_json());
@@ -1472,6 +1503,11 @@ impl RemoteObject for ArchiveWindowInner {
             p.retranscribe_status.to_json(),
         );
         m.insert("selected-index".into(), p.selected_index.to_json());
+        m.insert("storage-action".into(), p.storage_action.to_json());
+        m.insert(
+            "storage-blocked".into(),
+            self.base.watch_model("storage-blocked", &p.storage_blocked),
+        );
         m.insert("storage-busy".into(), p.storage_busy.to_json());
         m.insert("storage-changed".into(), p.storage_changed.to_json());
         m.insert(
@@ -1808,6 +1844,7 @@ impl RemoteObject for ArchiveWindowInner {
     fn poll_models(&self) {
         let p = self.props.borrow();
         self.base.poll_model("results", &p.results);
+        self.base.poll_model("storage-blocked", &p.storage_blocked);
         self.base.poll_model("storage-labels", &p.storage_labels);
         self.base.poll_model("storage-marks", &p.storage_marks);
     }

@@ -1116,6 +1116,13 @@
             "prim": "string"
           }
         },
+        "notice-ok": {
+          "default": false,
+          "dir": "in",
+          "type": {
+            "prim": "bool"
+          }
+        },
         "query": {
           "default": "",
           "dir": "in-out",
@@ -1165,6 +1172,21 @@
           "dir": "in-out",
           "type": {
             "prim": "int"
+          }
+        },
+        "storage-action": {
+          "default": -1.0,
+          "dir": "in",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "storage-blocked": {
+          "dir": "in",
+          "type": {
+            "array": {
+              "prim": "bool"
+            }
           }
         },
         "storage-busy": {
