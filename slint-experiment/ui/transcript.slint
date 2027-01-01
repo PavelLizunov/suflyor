@@ -301,10 +301,10 @@ export component TranscriptWindow inherits Window {
         if (root.lines.length == 0) {
             return;
         }
-        lv.viewport-y = -clamp(
-            idx * (lv.viewport-height / root.lines.length) - lv.height / 2,
+        lv.content-y = -clamp(
+            idx * (lv.content-height / root.lines.length) - lv.height / 2,
             0px,
-            max(0px, lv.viewport-height - lv.height));
+            max(0px, lv.content-height - lv.height));
     }
 
     forward-focus: fs;
@@ -561,7 +561,7 @@ export component TranscriptWindow inherits Window {
                         min-width: 0px;
                         horizontal-stretch: 1;
                         text <=> root.search-query;
-                        placeholder-text: root.has-audio && self.width > 416px
+                        placeholder-text: root.has-audio && root.width >= 680px
                             ? @tr("Search the transcript. Press Enter to play a match.") : @tr("Search in transcript");
                         font-size: Metrics.font-label;
                         edited(t) => { root.search-edited(t); }
