@@ -427,26 +427,44 @@ Item {
             }
           }
         }
-        RowLayout {
+        Item {
           id: navigation
           visible: !root.guided
           Layout.fillWidth: true
-          spacing: Commons.Style.spacing.sm
+          // Keep the last step's finish target separate from Back even during a step change.
+          readonly property real gap: Commons.Style.spacing.sm
+          readonly property int columns: root.step === 6 ? 2 : 3
+          readonly property real cell: Math.max(0, Math.floor((width + gap) / columns) - gap)
+          Layout.minimumHeight: implicitHeight
+          implicitHeight: Math.max(backAction.Layout.minimumHeight,
+                                   root.step === 6 ? finishAction.implicitHeight
+                                                   : Math.max(skipAction.implicitHeight, nextAction.implicitHeight))
           Small.Action {
+            id: backAction
+            width: navigation.cell
+            height: navigation.height
             text: root.tr("Back")
             iconText: navigation.width < Commons.Style.space(380) ? "" : "\uf060"
             enabled: (root.step > 0 || root.manualMode) && !root.p("setup-busy", false)
             onClicked: root.call(root.step === 0 ? "manual-mode-cancelled" : "nav-back")
           }
           Small.Action {
+            id: skipAction
             visible: root.step < 6
+            x: navigation.cell + navigation.gap
+            width: navigation.cell
+            height: navigation.height
             text: root.tr("Skip")
             iconText: navigation.width < Commons.Style.space(380) ? "" : "\uf051"
             enabled: !root.p("setup-busy", false)
             onClicked: root.call("nav-skip")
           }
           Small.Action {
+            id: nextAction
             visible: root.step < 6
+            x: 2 * (navigation.cell + navigation.gap)
+            width: Math.max(0, navigation.width - x)
+            height: navigation.height
             text: root.tr("Next")
             iconText: navigation.width < Commons.Style.space(380) ? "" : "\uf061"
             selected: true
@@ -454,7 +472,11 @@ Item {
             onClicked: root.call("nav-next")
           }
           Small.Action {
+            id: finishAction
             visible: root.step === 6
+            x: navigation.cell + navigation.gap
+            width: Math.max(0, navigation.width - x)
+            height: navigation.height
             text: root.tr(root.verified ? "Start working" : "Start anyway")
             iconText: navigation.width < Commons.Style.space(380) ? "" : "\uf04b"
             selected: true
