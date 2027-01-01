@@ -143,6 +143,7 @@ Column {
     required property string callbackName
     C.SettingsCaption { text: root.tr("Reasoning effort:"); font.pixelSize: Style.font.bodySmall }
     C.SettingsComboBox {
+      accessibleName: root.tr("Reasoning effort:")
       model: [root.tr("Model default"), root.tr("Off — answer at once"), root.tr("Minimal"), root.tr("Low"), root.tr("Medium"), root.tr("High")]
       currentIndex: root.p(reasoning.propertyName, 0)
       onSelected: function(index) { root.choose(reasoning.propertyName, index, reasoning.callbackName) }
@@ -369,6 +370,7 @@ Column {
     visible: !root.advanced && root.page === 2
     title: root.tr("Cloud service")
     C.SettingsComboBox {
+      accessibleName: root.tr("Cloud service")
       model: [root.tr("OpenAI-compatible bridge"), root.tr("OpenAI API (Responses)"), root.tr("Anthropic API (Messages)"), root.tr("ChatGPT via Codex (experimental)"), root.tr("Ninitux AI"), root.tr("Ninitux subscription")]
       currentIndex: root.cloudService
       onSelected: function(index) {
@@ -475,6 +477,7 @@ Column {
       C.SettingsCaption { text: root.tr("Account model:"); font.pixelSize: Style.font.bodySmall }
       C.SettingsFieldRow {
         C.SettingsComboBox {
+          accessibleName: root.tr("Account model:")
           Layout.fillWidth: true
           Layout.minimumWidth: 0
           model: root.p("codex-model-labels", [])
@@ -491,6 +494,7 @@ Column {
       }
       C.SettingsCaption { text: root.tr("Reasoning effort:"); font.pixelSize: Style.font.bodySmall }
       C.SettingsComboBox {
+        accessibleName: root.tr("Reasoning effort:")
         model: root.p("codex-reasoning-labels", [])
         currentIndex: root.p("codex-reasoning-index", 0)
         enabled: !root.codexBusy && model.length > 0
@@ -549,6 +553,7 @@ Column {
         title: root.tr("Model speed")
         C.SettingsCaption { text: root.tr("Prefill reads the input; decode generates the answer. A synthetic sample uses the selected model and server timings. No server is started or reconfigured. Up to 128 output tokens; allow up to 3 minutes.") }
         C.SettingsComboBox {
+          accessibleName: root.tr("Test input length")
           model: [root.tr("Short input"), root.tr("Medium input"), root.tr("Long input")]
           currentIndex: root.p("model-speed-size", 1)
           enabled: !root.p("model-speed-running", false)

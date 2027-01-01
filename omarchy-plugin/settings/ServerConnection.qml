@@ -54,6 +54,7 @@ C.SettingsCard {
     }
     C.SettingsButton { visible: root.showConnection; text: root.tr("Load models"); enabled: root.canCheck; onClicked: root.view.call("server-request", [false]) }
     C.SettingsComboBox {
+      accessibleName: root.tr("Server model")
       visible: root.options.length > 0
       model: [root.tr("Select a model…")].concat(root.options)
       currentIndex: root.p("server-index", -1) + 1

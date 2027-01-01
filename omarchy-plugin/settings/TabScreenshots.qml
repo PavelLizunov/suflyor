@@ -99,6 +99,7 @@ Column {
       }
     }
     C.SettingsComboBox {
+      accessibleName: root.service ? root.service.tr("Screenshot service", []) : ""
       model: root.service ? [root.service.tr("Off", []),
         root.service.tr(root.sameAvailable ? "Same as the answer model" : "Same as the answer model (unavailable)", []),
         root.service.tr("Your server or bridge (OpenAI-compatible)", []), root.service.tr("Model on this PC", []),
@@ -253,6 +254,7 @@ Column {
       }
       C.SettingsFieldRow {
         C.SettingsComboBox {
+          accessibleName: root.service ? root.service.tr("Screenshot model", []) : ""
           Layout.fillWidth: true
           Layout.minimumWidth: 0
           model: root.visionModels

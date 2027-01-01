@@ -38,6 +38,7 @@ Column {
       font.pixelSize: Style.font.body
     }
     C.SettingsComboBox {
+      accessibleName: root.service ? root.service.tr("Speech recognition engine", []) : ""
       model: root.service ? [root.service.tr("Cloud (Groq Whisper)", []), root.service.tr("Local GigaAM", []), root.service.tr("Local Whisper (whisper.cpp)", [])] : []
       currentIndex: root.provider
       enabled: !root.installing
@@ -60,6 +61,7 @@ Column {
       font.pixelSize: Style.font.body
     }
     C.SettingsComboBox {
+      accessibleName: root.service ? root.service.tr("Recognition language", []) : ""
       model: root.service ? [root.service.tr("Auto-detect", []), root.service.tr("Russian", []), root.service.tr("English", [])] : []
       currentIndex: root.win ? root.win.prop("stt-language-index", 0) : 0
       onSelected: function(index) {
@@ -76,6 +78,7 @@ Column {
         font.pixelSize: Style.font.body
       }
       C.SettingsComboBox {
+        accessibleName: root.service ? root.service.tr("Cloud recognition model", []) : ""
         model: root.service ? [root.service.tr("Fast — recommended (whisper-large-v3-turbo)", []), root.service.tr("More accurate — slower (whisper-large-v3)", [])] : []
         currentIndex: root.win ? root.win.prop("stt-cloud-model-index", 0) : 0
         onSelected: function(index) {

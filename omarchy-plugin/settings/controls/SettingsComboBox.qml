@@ -40,12 +40,39 @@ Item {
       // The daemon may reject a selection or supply a different model later.
       currentIndex = Qt.binding(function() { return root.currentIndex })
     }
-    Keys.onPressed: function(event) {
-      if (!popup.visible && (event.key === Qt.Key_Down || event.key === Qt.Key_Up || event.text === "j")) {
-        popup.open()
-        event.accepted = true
+    // Keep navigation separate from activation. A provider selection may
+    // initiate a network request, and Escape must leave it untouched.
+    property int pendingIndex: -1
+    readonly property int cursorIndex: pendingIndex >= 0 ? pendingIndex : highlightedIndex
+    onHighlighted: pendingIndex = -1
+    function handleKey(event) {
+      if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return
+      const next = event.key === Qt.Key_Down || event.text === "j"
+      const previous = event.key === Qt.Key_Up || event.text === "k"
+      if (!popup.visible) {
+        if (next || previous) {
+          popup.open()
+          event.accepted = true
+        }
+        return
       }
+      if (event.key === Qt.Key_Escape) {
+        popup.close()
+      } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+        const chosen = cursorIndex >= 0 ? cursorIndex : currentIndex
+        popup.close()
+        if (chosen >= 0 && chosen < count) root.selected(chosen)
+      } else if (next || previous || event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+        const start = cursorIndex >= 0 ? cursorIndex : Math.max(currentIndex, 0)
+        const dest = next ? start + 1 : previous ? start - 1 : event.key === Qt.Key_Home ? 0 : count - 1
+        pendingIndex = Math.max(0, Math.min(count - 1, dest))
+        options.positionViewAtIndex(pendingIndex, ListView.Contain)
+      } else {
+        return
+      }
+      event.accepted = true
     }
+    Keys.onPressed: function(event) { handleKey(event) }
     background: Rectangle {
       radius: Commons.Style.cornerRadius
       color: control.hovered || control.down ? Commons.Style.hoverFill : Commons.Color.background
@@ -79,7 +106,7 @@ Item {
       topPadding: 0
       bottomPadding: 0
       hoverEnabled: true
-      highlighted: control.highlightedIndex === index
+      highlighted: control.cursorIndex === index
       Accessible.name: String(modelData)
       contentItem: Text {
         id: caption
@@ -115,6 +142,7 @@ Item {
       padding: Commons.Style.space(2)
       closePolicy: Controls.Popup.CloseOnPressOutsideParent | Controls.Popup.CloseOnEscape
       onAboutToShow: {
+        control.pendingIndex = -1
         const top = control.mapToItem(null, 0, 0).y
         const up = Math.max(0, top - gap)
         const down = Math.max(0, (root.hostWindow ? root.hostWindow.height : 0) - top - control.height - gap)
@@ -123,6 +151,12 @@ Item {
         room = above ? up : down
       }
       onOpened: options.positionViewAtIndex(Math.max(0, root.currentIndex), ListView.Contain)
+      onClosed: control.pendingIndex = -1
+      Connections {
+        target: root.hostWindow
+        function onHeightChanged() { if (menu.visible) menu.close() }
+        function onWidthChanged() { if (menu.visible) menu.close() }
+      }
       background: Rectangle {
         radius: Commons.Style.cornerRadius
         color: Commons.Color.popups.background
@@ -130,9 +164,10 @@ Item {
       }
       contentItem: ListView {
         id: options
+        Keys.onPressed: function(event) { control.handleKey(event) }
         clip: true
         model: control.delegateModel
-        currentIndex: control.highlightedIndex
+        currentIndex: control.cursorIndex
         highlightMoveDuration: 0
         boundsBehavior: Flickable.StopAtBounds
         Controls.ScrollBar.vertical: Controls.ScrollBar {}

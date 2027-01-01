@@ -160,6 +160,7 @@ Column {
     width: Math.max(0, root.width - root.padding * 2)
     title: root.tr("Speaker detection")
     C.SettingsComboBox {
+      accessibleName: root.tr("Speaker detection engine")
       visible: root.p("diar-nemotron-supported", false)
       model: [root.tr("NVIDIA Nemotron 3"), root.tr("Pyannote + WeSpeaker")]
       currentIndex: root.p("diar-use-nemotron", false) ? 0 : 1

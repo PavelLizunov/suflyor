@@ -21,6 +21,7 @@ ColumnLayout {
     Layout.fillWidth: true
     spacing: Commons.Style.spacing.sm
     Settings.SettingsComboBox {
+      accessibleName: root.view.service ? root.view.service.tr("Speaker detection engine", []) : ""
       Layout.fillWidth: true
       Layout.minimumWidth: 0
       model: root.view.service ? [root.view.service.tr("NVIDIA Nemotron 3", []), root.view.service.tr("Pyannote + WeSpeaker", [])] : []
