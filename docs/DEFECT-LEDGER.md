@@ -199,6 +199,7 @@ distinct finding, independent of the number of repeated frames.
 | D-435 | P3 | Source verified | The shell applies a second darkening step to section headers, including the Terms label with an already attenuated color. The active theme can lose contrast against dark popups. |
 | D-436 | P2 | Reproduced on intermediate build | A short answer with a selection, an audio notice and playback leaves only 11 units for reading. At the smallest size, opening a definition can displace the remaining text. |
 | D-437 | P2 | Source verified | The seventeen advanced settings tabs expose pointer and accessibility actions but no keyboard traversal. In a short window keyboard users cannot bring the last tab into view. |
+| D-438 | P1 | Reproduced on intermediate build | Adding focus traversal above the tab touch area lets a press move keyboard focus without opening the clicked section. The selected tab remains Profile when clicking Coaching or Memory on macOS. |
 
 ## Settings and model discovery, 2026-12-31
 

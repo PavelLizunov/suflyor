@@ -482,12 +482,13 @@ export component NavItem inherits Rectangle {
             animate color { duration: Metrics.motion-fast; }
         }
     }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { nav-keys.focus(); root.chosen(root.tab-index); }
-    }
+    // The pointer target must stay above the keyboard focus scope.
     nav-keys := ActionKeys {
         radius: 4px;
         activate => { root.chosen(root.tab-index); }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { nav-keys.focus(); root.chosen(root.tab-index); }
     }
 }

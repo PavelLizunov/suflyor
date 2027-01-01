@@ -158,11 +158,18 @@ fn check_tab_navigation(ru: bool) {
     } else {
         "Profile + context"
     };
-    let position = visible(profile);
-    let button = PointerEventButton::Left;
-    window.dispatch_event(WindowEvent::PointerPressed { position, button });
-    window.dispatch_event(WindowEvent::PointerReleased { position, button });
-    settle();
+    let click = |name| {
+        let position = visible(name);
+        let button = PointerEventButton::Left;
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        settle();
+    };
+    click(if ru { "Коучинг" } else { "Coaching" });
+    assert_eq!(win.get_active_tab(), 1);
+    click(profile);
+    assert_eq!(win.get_active_tab(), 10);
+    click(profile);
     for _ in 0..16 {
         press(Key::Tab);
     }
