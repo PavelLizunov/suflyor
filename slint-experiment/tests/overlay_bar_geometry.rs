@@ -356,6 +356,103 @@ fn check_capture_picker(labels: [&str; 4]) {
     }
 }
 
+fn check_transcript_actions(labels: [&str; 7]) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+
+    let [copy_all, copy_selection, copied, next_match, select_all, play, cancel] = labels;
+    let transcript = ui::TranscriptWindow::new().expect("create transcript");
+    let window = transcript.window();
+    let line = ui::TranscriptLine {
+        text: "One long question".into(),
+        display_text: "One long question".into(),
+        speaker: "Speaker".into(),
+        offset_label: "00:08".into(),
+        ..Default::default()
+    };
+    transcript.set_lines(slint::ModelRc::new(slint::VecModel::from(vec![line; 4])));
+    transcript.set_can_diarize(true);
+    transcript.set_has_audio(true);
+    transcript.set_time_text("00:08 / 01:04".into());
+    transcript.set_marked_count(1);
+    transcript.set_capture_pending(true);
+    transcript.set_capture_text("Test selection ".repeat(20).into());
+    let selected = Rc::new(Cell::new(0));
+    let copied_rows = selected.clone();
+    transcript.on_copy_selected_requested(move || copied_rows.set(copied_rows.get() + 1));
+    let direction = Rc::new(Cell::new(0));
+    let jumps = direction.clone();
+    transcript.on_search_jump(move |step| jumps.set(step));
+    let toggled = Rc::new(Cell::new(false));
+    let check = toggled.clone();
+    transcript.on_toggle_all(move |on| check.set(on));
+    transcript.show().expect("show transcript");
+    let find = |name| {
+        ElementHandle::find_by_accessible_label(&transcript, name)
+            .next()
+            .unwrap_or_else(|| panic!("missing transcript control: {name}"))
+    };
+    let click = |name| {
+        let item = find(name);
+        let point = item.absolute_position();
+        let size = item.size();
+        let position =
+            slint::LogicalPosition::new(point.x + size.width * 0.8, point.y + size.height * 0.5);
+        let button = PointerEventButton::Left;
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    };
+    for (width, height) in [(720., 560.), (480., 320.), (640., 410.)] {
+        window.set_size(LogicalSize::new(width, height));
+        for label in [
+            copy_all,
+            copy_selection,
+            next_match,
+            select_all,
+            play,
+            cancel,
+        ] {
+            let item = find(label);
+            let start = item.absolute_position();
+            let size = item.size();
+            assert!(
+                size.height >= 24.0 && size.width >= 24.0,
+                "{label}: {size:?}"
+            );
+            assert!(
+                start.x >= 0.
+                    && start.y >= 0.
+                    && start.x + size.width <= width + 0.5
+                    && start.y + size.height <= height + 0.5,
+                "{label} at {start:?} with {size:?} in {width}x{height}"
+            );
+        }
+        let cancel_button = find(cancel);
+        assert!(
+            cancel_button.absolute_position().y + cancel_button.size().height
+                <= find(play).absolute_position().y + 0.5
+        );
+    }
+    click(copy_selection);
+    click(next_match);
+    assert_eq!(selected.get(), 0);
+    assert_eq!(direction.get(), 0);
+    click(select_all);
+    assert!(toggled.get());
+    transcript.set_checked_count(1);
+    click(copy_selection);
+    assert_eq!(selected.get(), 1);
+    transcript.set_selection_copied(true);
+    assert!(find(copied).absolute_position().x > find(copy_all).absolute_position().x);
+    transcript.set_selection_copied(false);
+    transcript.set_copied(true);
+    assert!(find(copied).absolute_position().x < find(copy_selection).absolute_position().x);
+    transcript.set_search_query("question".into());
+    transcript.set_search_count(2);
+    click(next_match);
+    assert_eq!(direction.get(), 1);
+    transcript.hide().expect("hide transcript");
+}
+
 fn assert_queue_tab_selection() {
     let queue = ui::QuestionsQueueWindow::new().expect("create questions queue");
     queue.window().set_size(LogicalSize::new(650.0, 590.0));
@@ -390,6 +487,15 @@ fn open_tile_controls_stay_inside_1280_in_english_and_russian() {
     assert_paging_at_default_width(&ENGLISH_CHIPS, "Back", "Next");
     assert_queue_tab_selection();
     check_capture_picker(["Description", "Practice", "Translation", "Screen text"]);
+    check_transcript_actions([
+        "Copy all",
+        "Copy selected",
+        "Copied [ok]",
+        "Next match",
+        "Select all",
+        "Play recording",
+        "Cancel",
+    ]);
 
     slint::select_bundled_translation("ru").expect("select Russian translation");
     let russian = ui::OverlayBarWindow::new().expect("create Russian bar");
@@ -400,6 +506,15 @@ fn open_tile_controls_stay_inside_1280_in_english_and_russian() {
     assert_questions_chip_geometry(&russian, "Вопросы", &RUSSIAN_CHIPS);
     assert_paging_at_default_width(&RUSSIAN_CHIPS, "Назад", "Далее");
     check_capture_picker(["Описание", "Тренировка", "Перевод", "Текст с экрана"]);
+    check_transcript_actions([
+        "Копировать всё",
+        "Копировать выбранное",
+        "Скопировано",
+        "Следующее совпадение",
+        "Выделить всё",
+        "Воспроизвести запись",
+        "Отмена",
+    ]);
 }
 
 #[test]

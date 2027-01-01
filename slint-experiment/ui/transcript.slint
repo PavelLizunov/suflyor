@@ -332,6 +332,11 @@ export component TranscriptWindow inherits Window {
             }
 
             VerticalLayout {
+                // Derive the responsive layout from the actual window, never its intrinsic size.
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
                 padding: root.compact ? Metrics.space-sm : Metrics.space-md;
                 spacing: root.compact ? Metrics.space-xs : Metrics.space-sm;
 
