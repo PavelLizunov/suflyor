@@ -86,7 +86,6 @@ component MonospaceBlock inherits ScrollView {
     horizontal-stretch: 1;
     vertical-stretch: 0;
     min-width: 0px;
-    min-height: 0px;
     height: code.height + (self.content-width > self.visible-width ? Metrics.scroll-gutter : 0px);
     content-width: max(self.visible-width, code.natural-width + 2px);
     content-height: self.visible-height;
