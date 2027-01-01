@@ -20,3 +20,28 @@ than the next and accepts a click at x=201 outside the 200-unit rail.
 The navigation control and the scrollbar both occupy x=178..191.
 On Windows and macOS x=179 and x=187 leave Diagnostics selected.
 At x=176 and x=79 the selection changes to Memory.
+
+## Implementation checks
+
+The updated rail reserves the complete scrollbar hit area. Both setup
+actions use the same inset. The first corrected macOS run checks all 17
+sections in both languages and changes tabs only at the two positions
+inside the narrower highlight. The original 790 hover trials also isolated
+five targets with no visible response in all combinations. D-285 records
+the affected controls.
+
+On macOS, the archive pass at 23ecd37d followed by e2ff6b57 exercised
+both storage confirmations and verified the restored synthetic recording
+byte for byte. The text layout pass at 59a1af2e reached the right edge
+and returned in all 20 wide code and table examples. At ed764120 all
+180 narrow toolbar paging trials reached each available action.
+These observations describe individual iterations. Each candidate
+still requires its own platform checks.
+
+Use the 2027-01-01 section of the defect ledger for the affected surfaces,
+hypotheses and intermediate regressions. Count repeated occurrences per
+screen, language, size and input path separately from root causes.
+Component rendering is evidence of layout only. A successful interaction
+requires the expected resulting state, including persistence where relevant.
+Keep the full private comparison and any unresolved coverage gaps with the
+test run.
