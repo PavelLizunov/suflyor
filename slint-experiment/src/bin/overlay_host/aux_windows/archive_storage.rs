@@ -42,22 +42,64 @@ fn change_notice(change: Option<i128>, ru: bool) -> String {
     }
 }
 
+/// Counts refer to sessions, not files: one session may hold both tracks.
+fn confirmation_scope(action: i32, selected: usize, eligible: usize, ru: bool) -> String {
+    if selected == eligible {
+        return if ru {
+            format!("Сессий: {selected}.")
+        } else if selected == 1 {
+            "1 session.".into()
+        } else {
+            format!("{selected} sessions.")
+        };
+    }
+    match (action, ru) {
+        (0, true) => format!("Сессий со звуком вне архива: {eligible} из {selected}."),
+        (0, false) => format!("{eligible} of {selected} selected sessions have unarchived audio."),
+        (1, true) => format!("Сессий со звуком в архиве: {eligible} из {selected}."),
+        (1, false) => format!("{eligible} of {selected} selected sessions have archived audio."),
+        (_, true) => format!("Сессий со звуком: {eligible} из {selected}."),
+        (_, false) => format!("{eligible} of {selected} selected sessions have audio."),
+    }
+}
+
+struct PendingBatch {
+    action: i32,
+    ids: Vec<String>,
+    skipped: usize,
+}
+
 #[derive(Default)]
 struct Selection {
     sizes: HashMap<String, Size>,
     chosen: HashSet<String>,
-    pending: Option<(i32, Vec<String>)>,
+    pending: Option<PendingBatch>,
+    ineligible_notice: Option<SharedString>,
 }
 impl Selection {
     fn show(&self, w: &ArchiveWindow, ru: bool) {
         let rows = w.get_results();
         let mut marks = Vec::<bool>::new();
+        let mut blocked = Vec::<bool>::new();
         let mut labels = Vec::<SharedString>::new();
         let mut total = 0u128;
         for row in rows.iter() {
             let id = row.id.as_str();
             let selected = self.chosen.contains(id);
             marks.push(selected);
+            let unavailable = w.get_storage_open() && !self.sizes.contains_key(id);
+            blocked.push(unavailable);
+            if unavailable {
+                labels.push(
+                    if ru {
+                        "Выбор недоступен"
+                    } else {
+                        "Unavailable for selection"
+                    }
+                    .into(),
+                );
+                continue;
+            }
             let s = self.sizes.get(id).copied().unwrap_or_default();
             let label = match (s.raw > 0, s.packed > 0, ru) {
                 (true, true, true) => "Часть в архиве",
@@ -81,6 +123,7 @@ impl Selection {
             }
         }
         w.set_storage_marks(ModelRc::new(VecModel::from(marks)));
+        w.set_storage_blocked(ModelRc::new(VecModel::from(blocked)));
         w.set_storage_labels(ModelRc::new(VecModel::from(labels)));
         let n = self.chosen.len();
         let size = audio_size(total, ru);
@@ -114,7 +157,16 @@ pub(super) fn wire(
         }
         let mut s = list.borrow_mut();
         s.pending = None;
+        // Only this message describes the previous selection. Preserve the
+        // result of a completed operation or a different, more recent error.
+        if s.ineligible_notice
+            .take()
+            .is_some_and(|n| n == w.get_notice())
+        {
+            w.set_notice(SharedString::default());
+        }
         w.set_storage_confirmation("".into());
+        w.set_storage_action(-1);
         if index < 0 {
             s.chosen.clear();
             s.sizes.clear();
@@ -152,7 +204,13 @@ pub(super) fn wire(
     win.on_storage_prepare(move |action| {
         let Some(w) = weak.upgrade() else { return };
         let mut s = list.borrow_mut();
-        if !w.get_storage_open() || w.get_storage_busy() || s.chosen.is_empty() {
+        if !w.get_storage_open()
+            || w.get_unavailable()
+            || w.get_storage_busy()
+            || !(0..=3).contains(&action)
+            || s.chosen.is_empty()
+            || s.pending.is_some()
+        {
             return;
         }
         let ids: Vec<_> = s.chosen.iter().filter(|id| {
@@ -165,8 +223,13 @@ pub(super) fn wire(
             })
         }).cloned().collect();
         let n = ids.len();
+        let selected = s.chosen.len();
+        let scope = confirmation_scope(action, selected, n, ru);
+        w.set_notice_ok(false);
         if n == 0 {
-            w.set_notice(if ru { "Нет подходящих записей." } else { "No matching recordings." }.into());
+            let message = SharedString::from(scope);
+            s.ineligible_notice = Some(message.clone());
+            w.set_notice(message);
             return;
         }
         let what = match (action, ru) {
@@ -180,24 +243,24 @@ pub(super) fn wire(
             _ => "Permanently delete sessions, audio, transcripts and summaries?",
         };
         w.set_notice("".into());
-        let prompt = if ru {
-            format!("Сессий: {n}. {what}")
-        } else if n == 1 {
-            format!("1 session. {what}")
-        } else {
-            format!("{n} sessions. {what}")
-        };
-        w.set_storage_confirmation(prompt.into());
-        s.pending = Some((action, ids));
+        s.pending = Some(PendingBatch { action, ids, skipped: selected - n });
+        w.set_storage_action(action);
+        w.set_storage_confirmation(format!("{scope} {what}").into());
     });
     let weak = win.as_weak();
     win.on_storage_confirm(move |yes| {
         let Some(w) = weak.upgrade() else { return };
         w.set_storage_confirmation("".into());
-        let Some((action, ids)) = selection.borrow_mut().pending.take() else {
+        w.set_storage_action(-1);
+        let Some(PendingBatch {
+            action,
+            ids,
+            skipped,
+        }) = selection.borrow_mut().pending.take()
+        else {
             return;
         };
-        if !yes || !w.get_storage_open() || w.get_storage_busy() {
+        if !yes || !w.get_storage_open() || w.get_unavailable() || w.get_storage_busy() {
             return;
         }
         let Some(guard) = try_acquire_busy(&RETRANSCRIBE_BUSY) else {
@@ -276,7 +339,13 @@ pub(super) fn wire(
                         (_, false) => format!("{done} completed, {failed} failed."),
                     };
                     let notice = change_notice(change, ru);
-                    w.set_notice(format!("{result} {notice}").into());
+                    let omitted = match (skipped, ru) {
+                        (0, _) => String::new(),
+                        (_, true) => format!(" Не подходило: {skipped}."),
+                        (_, false) => format!(" {skipped} not applicable."),
+                    };
+                    w.set_notice_ok(failed == 0 && skipped == 0 && change.is_some());
+                    w.set_notice(format!("{result}{omitted} {notice}").into());
                 }
             });
         });
@@ -286,6 +355,25 @@ pub(super) fn wire(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confirmations_distinguish_eligible_sessions_from_the_full_selection() {
+        for (action, ru, en) in [
+            (0, "вне архива", "unarchived audio"),
+            (1, "в архиве", "have archived audio"),
+            (2, "со звуком", "have audio"),
+        ] {
+            for n in [0, 1, 3] {
+                let local = confirmation_scope(action, 5, n, true);
+                let english = confirmation_scope(action, 5, n, false);
+                assert!(local.contains(ru) && local.contains(&format!("{n} из 5")));
+                assert!(english.contains(en) && english.contains(&format!("{n} of 5")));
+            }
+        }
+        assert_eq!(confirmation_scope(3, 5, 5, true), "Сессий: 5.");
+        assert_eq!(confirmation_scope(3, 1, 1, false), "1 session.");
+        assert_eq!(confirmation_scope(3, 3, 3, false), "3 sessions.");
+    }
 
     #[test]
     fn small_recordings_stay_visible_in_both_languages() {

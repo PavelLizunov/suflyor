@@ -22,26 +22,32 @@ PanelWindow {
   property int padding: Style.spacing.popupPadding
   property int margin: Style.gapsOut
   property var borderSpec: Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2)))
-  default property alias contentItem: holder.children
+  default property alias panelItems: holder.children
 
   readonly property var anchorWindow: anchorItem ? anchorItem.QsWindow.window : null
   readonly property string barPos: bar ? bar.position : "top"
   readonly property real screenW: screen ? screen.width : 0
   readonly property real screenH: screen ? screen.height : 0
-  readonly property real barThickness: !bar ? 0
-    : (typeof bar.barSizeFor === "function" && screen ? bar.barSizeFor(screen.name) : bar.barSize)
+  readonly property real barThickness: {
+    if (!bar) return 0
+    // The plugin API exposes the default size only. Use this monitor's
+    // actual surface when the bar is taller to clear a display cutout.
+    const size = anchorWindow ? anchorWindow.surfaceThickness : 0
+    return size > 0 ? size : bar.barSize
+  }
   readonly property int insetY: padding * 2 + Border.top(borderSpec) + Border.bottom(borderSpec)
   readonly property int availableW: Math.max(1, screenW - ((barPos === "left" || barPos === "right") ? barThickness + margin * 2 : margin * 2))
   readonly property int availableH: Math.max(1, screenH - ((barPos === "top" || barPos === "bottom") ? barThickness + margin * 2 : margin * 2))
   readonly property bool shown: open && captureReady && !concealed && !!anchorWindow && anchorWindow.backingWindowVisible
   readonly property var coordinator: owner || root
+  readonly property BarHitTest hitTest: BarHitTest {}
 
   function fittedContentWidth(value) { return Math.round(Math.min(Math.max(1, value), availableW)) }
   function fittedContentHeight(value) { return Math.ceil(Math.min(Math.max(insetY, value + insetY), availableH)) }
   function close() { if (owner && typeof owner.close === "function") owner.close(); else open = false }
   TransformWatcher { id: watcher; a: root.anchorWindow ? root.anchorWindow.contentItem : null; b: root.anchorItem }
   readonly property point anchorPosition: {
-    watcher.transform
+    const transform = watcher.transform // Re-evaluate the anchor after a bar move.
     return anchorWindow && anchorItem ? anchorItem.mapToItem(anchorWindow.contentItem, 0, 0) : Qt.point(0, 0)
   }
   readonly property point cardPosition: {
@@ -87,7 +93,7 @@ PanelWindow {
       y: Border.top(root.borderSpec) + root.padding
       width: Math.max(1, root.contentWidth - root.padding * 2 - Border.left(root.borderSpec) - Border.right(root.borderSpec))
       height: Math.max(1, root.contentHeight - root.insetY)
-      LayoutMirroring.enabled: Commons.I18n.rightToLeft
+      LayoutMirroring.enabled: Commons.I18n?.rightToLeft ?? (Qt.locale().textDirection === Qt.RightToLeft)
       LayoutMirroring.childrenInherit: true
     }
   }
@@ -95,6 +101,7 @@ PanelWindow {
   Variants {
     model: root.shown ? Quickshell.screens : []
     delegate: PanelWindow {
+      id: dismissal
       required property var modelData
       screen: modelData
       visible: root.shown
@@ -108,22 +115,17 @@ PanelWindow {
         anchors.fill: parent
         acceptedButtons: Qt.AllButtons
         onClicked: function(mouse) {
-          var same = root.screen && modelData.name === root.screen.name
-          var edge = root.barThickness + root.margin
-          var inBar = same && (root.barPos === "bottom" ? mouse.y >= height - edge
+          const same = root.screen && dismissal.modelData.name === root.screen.name
+          const edge = root.barThickness + root.margin
+          const inBar = same && (root.barPos === "bottom" ? mouse.y >= height - edge
             : root.barPos === "left" ? mouse.x <= edge
             : root.barPos === "right" ? mouse.x >= width - edge : mouse.y <= edge)
-          if (inBar && root.bar && root.anchorWindow && root.bar.clickTargets) {
-            var targets = root.bar.clickTargets
-            for (var i = targets.length - 1; i >= 0; i--) {
-              var item = targets[i]
-              if (!item || !item.triggerPress || !item.visible || item.opacity === 0) continue
-              if (root.bar.targetBelongsToWindow && !root.bar.targetBelongsToWindow(item, root.anchorWindow)) continue
-              var point = item.mapFromItem(root.anchorWindow.contentItem, mouse.x, mouse.y)
-              if (point.x >= 0 && point.y >= 0 && point.x < item.width && point.y < item.height) {
-                item.triggerPress(mouse.button)
-                return
-              }
+          const click = mouse.button === Qt.LeftButton || mouse.button === Qt.MiddleButton || mouse.button === Qt.RightButton
+          if (click && inBar) {
+            const target = root.hitTest.targetAt(root.bar, root.anchorWindow, mouse.x, mouse.y)
+            if (target) {
+              target.triggerPress(mouse.button)
+              return
             }
           }
           root.close()

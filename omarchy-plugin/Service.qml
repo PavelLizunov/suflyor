@@ -42,11 +42,18 @@ Item {
   readonly property string binDir: root.pluginDir + "/bin/"
 
   // Suflyor's own interface language once suflyord reports it, the shell's before that.
-  readonly property string shellLocale: String(Commons.I18n.language || "en").indexOf("ru") === 0 ? "ru" : "en"
-  readonly property string locale: {
-    var _ = remoteClient.globalsRev
-    return remoteClient.globals["Suflyor.locale"] || root.shellLocale
+  readonly property string shellLocale: String(Commons.I18n?.language || Qt.locale().name).indexOf("ru") === 0 ? "ru" : "en"
+  // A disconnect clears globals. Keep the last confirmed language for
+  // the stopped and recovery controls until a new daemon reports one.
+  property string lastLocale: ""
+  readonly property string reportedLocale: {
+    const revision = remoteClient.globalsRev
+    return remoteClient.globals["Suflyor.locale"] || ""
   }
+  onReportedLocaleChanged: {
+    if (reportedLocale === "ru" || reportedLocale === "en") lastLocale = reportedLocale
+  }
+  readonly property string locale: lastLocale || shellLocale
   // Strings of the Slint catalog (locales/ru.json) plus the plugin's own (plugin.ru.json).
   property var slintCatalog: ({})
   property var pluginCatalog: ({})

@@ -9,7 +9,7 @@
 
 import { ListView, Palette, LineEdit, TextEdit, Button, ScrollView, ComboBox, Slider } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { CloseButton, DragGrip, SelectableText, WindowHeader } from "controls.slint";
+import { CloseButton, ConfirmationKeys, DragGrip, SelectableText, WindowHeader } from "controls.slint";
 import { Metrics } from "metrics.slint";
 import { DarkCheck } from "settings_panel.slint";
 
@@ -33,37 +33,121 @@ export struct SpeakerRow {
     color: color,
 }
 
+// A named focus target shared by the toolbar and the search stepper.
+component TranscriptButton inherits Rectangle {
+    in property <string> caption;
+    in property <string> description: root.caption;
+    out property <bool> focused: keys.has-focus;
+    in property <bool> primary;
+    in property <bool> checkable;
+    in property <bool> enabled: true;
+    callback clicked();
+    forward-focus: keys;
+    accessible-role: button;
+    accessible-label: root.description;
+    accessible-enabled: root.enabled;
+    accessible-checkable: root.checkable;
+    accessible-checked: root.checkable && root.primary;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    min-width: Metrics.target-min;
+    min-height: 28px;
+    preferred-height: max(28px, label.preferred-height + 2 * Metrics.space-xs);
+    preferred-width: max(28px, label.preferred-width + 2 * Metrics.space-sm);
+    border-radius: 6px;
+    border-width: keys.has-focus ? 2px : 1px;
+    border-color: !root.enabled ? Theme.border : keys.has-focus && root.primary ? Theme.on-accent
+        : root.primary || keys.has-focus || hit.has-hover ? Theme.accent : Theme.border-strong;
+    background: !root.enabled ? transparent : root.primary
+        ? (hit.pressed ? Theme.accent.with-alpha(0.82) : hit.has-hover ? Theme.accent-hover : Theme.accent)
+        : hit.pressed ? Theme.accent.with-alpha(0.22) : hit.has-hover ? Theme.accent.with-alpha(0.14) : transparent;
+    animate background { duration: Metrics.motion-fast; }
+    keys := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                if (!event.repeat) { root.clicked(); }
+                return accept;
+            }
+            return reject;
+        }
+    }
+    hit := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { keys.focus(); root.clicked(); }
+    }
+    label := Text {
+        width: max(0px, parent.width - 2 * Metrics.space-xs);
+        x: Metrics.space-xs;
+        text: root.caption;
+        color: !root.enabled ? Theme.text-muted : root.primary ? Theme.on-accent : Theme.text-primary;
+        font-size: Metrics.font-label;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+}
+
 // A compact square checkbox (reused for per-line selection + "select all").
 // DarkCheck is a big toggle SWITCH — too heavy per row — so this is a small tick.
 component Tick inherits Rectangle {
     in property <bool> checked;
+    in property <string> description;
+    in property <bool> show-label;
     callback clicked();
-    width: 16px;
-    height: 16px;
-    border-radius: 3px;
-    border-width: 1px;
-    border-color: root.checked ? Theme.accent : Theme.border;
-    background: root.checked ? Theme.accent : transparent;
-    animate background, border-color { duration: 100ms; }
-    // F5 — SVG check (project standard) instead of a text "✓". Centered via the
-    // same fill+center layout the archive RowIcon uses (a bare Image won't center).
-    if root.checked : VerticalLayout {
-        alignment: center;
-        HorizontalLayout {
-            alignment: center;
-            Image {
-                source: @image-url("../assets/icons/check.svg");
-                colorize: Theme.on-accent;
-                width: 11px;
-                height: 11px;
-                image-fit: contain;
+    forward-focus: keys;
+    accessible-role: checkbox;
+    accessible-label: root.description;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.clicked(); }
+    width: Metrics.target-min + (root.show-label ? caption.preferred-width + Metrics.space-xs : 0px);
+    height: Metrics.target-min;
+    border-radius: 4px;
+    border-width: keys.has-focus ? 1px : 0px;
+    border-color: Theme.accent;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                if (!event.repeat) { root.clicked(); }
+                return accept;
             }
+            return reject;
         }
     }
-    TouchArea {
-        clicked => {
-            root.clicked();
+    caption := Text {
+        x: Metrics.target-min;
+        text: root.show-label ? root.description : "";
+        font-size: Metrics.font-label;
+        color: hit.has-hover ? Theme.accent : Theme.text-secondary;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    Rectangle {
+        width: 16px;
+        height: 16px;
+        x: (Metrics.target-min - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 3px;
+        border-width: 1px;
+        border-color: root.checked || hit.has-hover ? Theme.accent : Theme.text-muted;
+        background: root.checked ? Theme.accent : transparent;
+        animate background, border-color { duration: Metrics.motion-fast; }
+        if root.checked : Image {
+            source: @image-url("../assets/icons/check.svg");
+            colorize: Theme.on-accent;
+            width: 12px;
+            height: 12px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            image-fit: contain;
         }
+    }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { keys.focus(); root.clicked(); }
     }
 }
 
@@ -97,6 +181,10 @@ export component TranscriptWindow inherits Window {
     // `all-selected` mirrors the per-line checkboxes (kept in sync by Rust).
     in-out property <bool> with-timecodes: false;
     in-out property <bool> copied: false;
+    in property <int> checked-count: 0;
+    in property <bool> selection-copied: false;
+    private property <bool> compact: root.height < 440px;
+    private property <bool> editing: root.marked-count > 0 || root.capture-pending;
     in-out property <bool> all-selected: false;
     // ТЗ2b player: `has-audio` gates the mini-player; the rest are polled from
     // Rust — progress 0..1, "mm:ss / mm:ss" time, the active line index, play state.
@@ -154,6 +242,7 @@ export component TranscriptWindow inherits Window {
     // wipes custom names, so `confirm-rediar` shows a confirm card first (clones archive resummary).
     in-out property <bool> has-speaker-names: false;
     in-out property <bool> confirm-rediar: false;
+    changed confirm-rediar => { if !root.confirm-rediar { fs.focus(); } }
     // Progress / error line under the diarize controls.
     in-out property <string> diar-status: "";
     // The host restores the saved speaker count or 0 (Auto) before showing the window.
@@ -214,10 +303,10 @@ export component TranscriptWindow inherits Window {
         if (root.lines.length == 0) {
             return;
         }
-        lv.viewport-y = -clamp(
-            idx * (lv.viewport-height / root.lines.length) - lv.height / 2,
+        lv.content-y = -clamp(
+            idx * (lv.content-height / root.lines.length) - lv.height / 2,
             0px,
-            max(0px, lv.viewport-height - lv.height));
+            max(0px, lv.content-height - lv.height));
     }
 
     forward-focus: fs;
@@ -245,8 +334,13 @@ export component TranscriptWindow inherits Window {
             }
 
             VerticalLayout {
-                padding: Metrics.space-md;
-                spacing: Metrics.space-sm;
+                // Derive the responsive layout from the actual window, never its intrinsic size.
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                padding: root.compact ? Metrics.space-sm : Metrics.space-md;
+                spacing: root.compact ? Metrics.space-xs : Metrics.space-sm;
 
                 // ── Header: the shared WindowHeader, session date as the note ──
                 WindowHeader {
@@ -265,56 +359,17 @@ export component TranscriptWindow inherits Window {
                 // ── Toolbar: copy all / copy selected + timecode toggle (ТЗ1 #7) ──
                 if !root.empty : HorizontalLayout {
                     spacing: Metrics.space-sm;
-                    Rectangle {
-                        width: 124px;
-                        height: 28px;
-                        horizontal-stretch: 0;
-                        border-radius: 6px;
-                        background: copy-ta.pressed
-                            ? Theme.accent.with-alpha(0.7)
-                            : copy-ta.has-hover ? Theme.accent : Theme.accent.with-alpha(0.85);
-                        animate background { duration: Metrics.motion-fast; }
-                        copy-ta := TouchArea {
-                            clicked => {
-                                root.copy-all-requested();
-                            }
-                        }
-                        Text {
-                            // Per-scheme WCAG-AA text colour on the accent fill (white
-                            // fails on the bright mint scheme); matches every other
-                            // filled-accent control.
-                            text: root.copied ? @tr("Copied [ok]") : @tr("Copy all");
-                            color: Theme.on-accent;
-                            font-size: Metrics.font-label;
-                            font-weight: 600;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
+                    TranscriptButton {
+                        width: 116px;
+                        primary: true;
+                        caption: root.copied ? @tr("Copied [ok]") : @tr("Copy all");
+                        clicked => { root.copy-all-requested(); }
                     }
-                    Rectangle {
-                        width: 150px;
-                        height: 28px;
-                        horizontal-stretch: 0;
-                        border-radius: 6px;
-                        border-width: 1px;
-                        border-color: Theme.accent;
-                        background: sel-ta.pressed
-                            ? Theme.accent.with-alpha(0.22)
-                            : sel-ta.has-hover ? Theme.accent.with-alpha(0.14) : transparent;
-                        animate background { duration: Metrics.motion-fast; }
-                        sel-ta := TouchArea {
-                            clicked => {
-                                root.copy-selected-requested();
-                            }
-                        }
-                        Text {
-                            text: root.copied ? @tr("Copied [ok]") : @tr("Copy selected");
-                            color: Theme.accent;
-                            font-size: Metrics.font-label;
-                            font-weight: 600;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
+                    TranscriptButton {
+                        width: 152px;
+                        enabled: root.checked-count > 0;
+                        caption: root.selection-copied ? @tr("Copied [ok]") : @tr("Copy selected");
+                        clicked => { root.copy-selected-requested(); }
                     }
                     DarkCheck {
                         text: @tr("with timecodes [mm:ss]");
@@ -325,239 +380,168 @@ export component TranscriptWindow inherits Window {
                 // ── D3 — «По голосам» diarization toolbar (view toggle + detect controls) ──
                 // V-1: also show when the session is diarizable but models are absent, so
                 // the install prompt is reachable (else the whole feature is hidden).
-                if !root.empty && (root.can-diarize || root.has-diarization || root.needs-diar-models) : VerticalLayout {
-                    spacing: Metrics.space-sm;
-                    // G (fable) — the view-toggle row shows ONLY once a result exists. It used
-                    // to sit inside an always-present HorizontalLayout wrapper, but an EMPTY box
-                    // layout in Slint 1.16 reports stretch=f32::MAX (ate all vertical space → the
-                    // ListView collapsed to ~2 rows) AND max-width=0 (opened the window narrower).
-                    // Hoisting the `if` so NOTHING renders pre-detect fixes both. (D3 8b4fa2c regression.)
-                    if root.has-diarization : HorizontalLayout {
-                        spacing: Metrics.space-xs;
-                        Rectangle {
-                            width: 92px;
-                            height: 28px;
+                if !root.empty && (root.can-diarize || root.has-diarization || root.needs-diar-models || root.diarizing || root.installing-diar-models || root.diar-status != "") : ScrollView {
+                    // Keep playback, selection and the transcript visible even with eight editable names.
+                    height: min(speaker-content.preferred-height,
+                        max(32px, root.height - (root.editing ? 300px : 208px)));
+                    content-width: self.visible-width;
+                    speaker-content := VerticalLayout {
+                        padding-right: Metrics.scroll-gutter;
+                        spacing: root.compact ? Metrics.space-xs : Metrics.space-sm;
+                        if root.has-diarization : HorizontalLayout {
+                            spacing: Metrics.space-xs;
+                            TranscriptButton {
+                                width: 100px;
+                                caption: @tr("By role");
+                                primary: !root.by-voice;
+                                checkable: true;
+                                clicked => { root.toggle-by-voice(false); }
+                            }
+                            TranscriptButton {
+                                width: 108px;
+                                caption: @tr("By voice");
+                                primary: root.by-voice;
+                                checkable: true;
+                                clicked => { root.toggle-by-voice(true); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        if root.timeline-unreliable && root.has-diarization : Rectangle {
                             border-radius: 6px;
                             border-width: 1px;
-                            border-color: Theme.accent;
-                            background: !root.by-voice ? Theme.accent : transparent;
-                            role-ta := TouchArea { clicked => { root.toggle-by-voice(false); } }
-                            Text {
-                                text: @tr("By role");
-                                color: !root.by-voice ? Theme.on-accent : Theme.accent;
-                                font-size: Metrics.font-label;
-                                font-weight: 600;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
+                            border-color: Theme.warning;
+                            background: Theme.warning.with-alpha(0.10);
+                            HorizontalLayout {
+                                padding: 6px;
+                                Text {
+                                    text: @tr("Speaker timings may be approximate for this recording.");
+                                    font-size: Metrics.font-caption;
+                                    color: Theme.text-primary;
+                                    wrap: word-wrap;
+                                }
                             }
                         }
-                        Rectangle {
-                            width: 104px;
-                            height: 28px;
-                            border-radius: 6px;
-                            border-width: 1px;
-                            border-color: Theme.accent;
-                            background: root.by-voice ? Theme.accent : transparent;
-                            voice-ta := TouchArea { clicked => { root.toggle-by-voice(true); } }
-                            Text {
-                                text: @tr("By voice");
-                                color: root.by-voice ? Theme.on-accent : Theme.accent;
-                                font-size: Metrics.font-label;
-                                font-weight: 600;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
+                        if root.nemotron-available : HorizontalLayout {
+                            spacing: Metrics.space-sm;
+                            ComboBox {
+                                model: [@tr("NVIDIA Nemotron 3"), @tr("Pyannote + WeSpeaker")];
+                                current-index: root.use-nemotron ? 0 : 1;
+                                enabled: !root.diarizing && !root.installing-diar-models;
+                                selected => { root.select-diar-engine(self.current-index == 0); }
                             }
+                            if root.use-nemotron : Text { text: @tr("Up to 8 speakers automatically. GPU preferred, CPU fallback."); wrap: word-wrap; color: Theme.text-muted; font-size: Metrics.font-caption; }
+                            if root.use-nemotron && root.diarizing : Button { text: @tr("Cancel"); clicked => { root.cancel-diarization(); } }
                         }
-                        Rectangle { horizontal-stretch: 1; }
-                    }
-                    // I-1 (fable review) — system.wav is shorter than the SYSTEM-line span, so
-                    // audio_ms→sample drifts and speaker labels may land off. E-fix: gate on
-                    // has-diarization — the caveat is about label alignment, so it's meaningless
-                    // (and was firing on every diarizable open) until a result actually exists.
-                    if root.timeline-unreliable && root.has-diarization : Rectangle {
-                        border-radius: 6px;
-                        border-width: 1px;
-                        border-color: Theme.warning;
-                        background: Theme.warning.with-alpha(0.10);
-                        HorizontalLayout {
-                            padding: 6px;
+                        // V-1 (fable review) — models missing: offer the one-time download. The
+                        // detect controls (below) stay hidden until can-diarize flips true.
+                        if root.needs-diar-models && !root.can-diarize : VerticalLayout {
+                            spacing: Metrics.space-xs;
                             Text {
-                                text: @tr("Speaker timings may be approximate for this recording.");
+                                text: root.use-nemotron ? @tr("Nemotron requires a one-time model download (~102 MB).") : @tr("Speaker detection needs a one-time model download (~30 MB).");
                                 font-size: Metrics.font-caption;
-                                color: Theme.text-primary;
+                                color: Theme.text-muted;
                                 wrap: word-wrap;
                             }
+                            HorizontalLayout {
+                                TranscriptButton {
+                                    width: 252px;
+                                    enabled: !root.installing-diar-models;
+                                    primary: true;
+                                    caption: root.installing-diar-models
+                                        ? @tr("Downloading models…") : @tr("Install speaker models");
+                                    clicked => { root.install-diar-models(); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
                         }
-                    }
-                    if root.nemotron-available : HorizontalLayout {
-                        spacing: Metrics.space-sm;
-                        ComboBox {
-                            model: [@tr("NVIDIA Nemotron 3"), @tr("Pyannote + WeSpeaker")];
-                            current-index: root.use-nemotron ? 0 : 1;
-                            enabled: !root.diarizing && !root.installing-diar-models;
-                            selected => { root.select-diar-engine(self.current-index == 0); }
+                        if root.can-diarize : HorizontalLayout {
+                            spacing: Metrics.space-xs;
+                            if !root.use-nemotron : Text {
+                                text: @tr("Speakers (besides you):");
+                                font-size: Metrics.font-label;
+                                color: Theme.text-secondary;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                                min-width: 0px;
+                                horizontal-stretch: 0;
+                            }
+                            if !root.use-nemotron : TranscriptButton {
+                                width: 28px;
+                                height: 28px;
+                                caption: "−";
+                                description: @tr("Fewer speakers");
+                                enabled: !root.diarizing && root.speaker-count > 0;
+                                clicked => { root.speaker-count -= 1; }
+                            }
+                            if !root.use-nemotron : Text {
+                                text: root.speaker-count == 0 ? @tr("Auto") : "\{root.speaker-count}";
+                                width: 40px;
+                                font-size: Metrics.font-label;
+                                font-weight: 700;
+                                color: Theme.text-primary;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            if !root.use-nemotron : TranscriptButton {
+                                width: 28px;
+                                height: 28px;
+                                caption: "+";
+                                description: @tr("More speakers");
+                                enabled: !root.diarizing && root.speaker-count < 8;
+                                clicked => { root.speaker-count += 1; }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            TranscriptButton {
+                                width: 176px;
+                                enabled: !root.diarizing;
+                                primary: true;
+                                caption: root.has-diarization ? @tr("Re-detect speakers") : @tr("Detect speakers");
+                                clicked => {
+                                    if (root.has-diarization && root.has-speaker-names) {
+                                        root.confirm-rediar = true;
+                                    } else {
+                                        root.run-diarization();
+                                    }
+                                }
+                            }
                         }
-                        if root.use-nemotron : Text { text: @tr("Up to 8 speakers automatically. GPU preferred, CPU fallback."); wrap: word-wrap; color: Theme.text-muted; font-size: Metrics.font-caption; }
-                        if root.use-nemotron && root.diarizing : Button { text: @tr("Cancel"); clicked => { root.cancel-diarization(); } }
-                    }
-                    // V-1 (fable review) — models missing: offer the one-time download. The
-                    // detect controls (below) stay hidden until can-diarize flips true.
-                    if root.needs-diar-models && !root.can-diarize : VerticalLayout {
-                        spacing: Metrics.space-xs;
-                        Text {
-                            text: root.use-nemotron ? @tr("Nemotron requires a one-time model download (~102 MB).") : @tr("Speaker detection needs a one-time model download (~30 MB).");
+                        if root.diar-status != "" : Text {
+                            text: root.diar-status;
                             font-size: Metrics.font-caption;
                             color: Theme.text-muted;
                             wrap: word-wrap;
                         }
-                        HorizontalLayout {
-                            Rectangle {
-                                width: 232px;
-                                height: 28px;
-                                horizontal-stretch: 0;
-                                border-radius: 6px;
-                                background: root.installing-diar-models
-                                    ? Theme.accent.with-alpha(0.5)
-                                    : instd-ta.has-hover ? Theme.accent : Theme.accent.with-alpha(0.85);
-                                animate background { duration: Metrics.motion-fast; }
-                                instd-ta := TouchArea {
-                                    clicked => { if (!root.installing-diar-models) { root.install-diar-models(); } }
-                                }
-                                Text {
-                                    text: root.installing-diar-models
-                                        ? @tr("Downloading models…")
-                                        : @tr("Install speaker models");
-                                    color: Theme.on-accent;
-                                    font-size: Metrics.font-label;
-                                    font-weight: 600;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                }
-                            }
-                            Rectangle { horizontal-stretch: 1; }
-                        }
-                    }
-                    // ── Row 2 — detect controls (count stepper + run button; own row so
-                    // the fixed-width controls never overflow the min-width window). Gated on
-                    // can-diarize (V-1) — hidden until the models are installed. ──
-                    if root.can-diarize : HorizontalLayout {
-                        spacing: Metrics.space-sm;
-                        // Speaker-count stepper — the PRIMARY control («сколько собеседников»).
-                        // V-2: the count is OTHER voices (diarization runs on system.wav; your
-                        // mic is a separate channel), so «besides you».
-                        if !root.use-nemotron : Text {
-                            text: @tr("Speakers (besides you):");
-                            font-size: Metrics.font-label;
-                            color: Theme.text-muted;
-                            vertical-alignment: center;
-                        }
-                        if !root.use-nemotron : Rectangle {
-                            width: 26px;
-                            height: 28px;
-                            border-radius: 6px;
-                            border-width: 1px;
-                            border-color: Theme.border;
-                            TouchArea { clicked => { if (root.speaker-count > 0) { root.speaker-count -= 1; } } }
-                            Text {
-                                text: "−";
-                                font-size: Metrics.font-body;
-                                color: Theme.text-primary;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                        }
-                        if !root.use-nemotron : Text {
-                            text: root.speaker-count == 0 ? @tr("Auto") : "\{root.speaker-count}";
-                            width: 22px;
-                            font-size: Metrics.font-body;
-                            font-weight: 700;
-                            color: Theme.text-primary;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                        if !root.use-nemotron : Rectangle {
-                            width: 26px;
-                            height: 28px;
-                            border-radius: 6px;
-                            border-width: 1px;
-                            border-color: Theme.border;
-                            TouchArea { clicked => { if (root.speaker-count < 8) { root.speaker-count += 1; } } }
-                            Text {
-                                text: "+";
-                                font-size: Metrics.font-body;
-                                color: Theme.text-primary;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                        }
-                        Rectangle { horizontal-stretch: 1; }
-                        Rectangle {
-                            width: 176px;
-                            height: 28px;
-                            border-radius: 6px;
-                            background: root.diarizing
-                                ? Theme.accent.with-alpha(0.5)
-                                : dia-ta.has-hover ? Theme.accent : Theme.accent.with-alpha(0.85);
-                            animate background { duration: Metrics.motion-fast; }
-                            dia-ta := TouchArea {
-                                clicked => {
-                                    if (!root.diarizing) {
-                                        // F — confirm before a re-run that would wipe custom names.
-                                        if (root.has-diarization && root.has-speaker-names) {
-                                            root.confirm-rediar = true;
-                                        } else {
-                                            root.run-diarization();
-                                        }
+                        // Rename list (voice view): coloured dot + editable name per speaker.
+                        // V-3 (fable review): a horizontal ScrollView bounds the row so 5+ speakers
+                        // scroll instead of overflowing the window (the «Память >4» bug shape). For
+                        // the common 2–3 speakers it fits and no scrollbar shows.
+                        if root.by-voice && root.speakers.length > 0 : ScrollView {
+                            height: 42px;
+                            HorizontalLayout {
+                                spacing: Metrics.space-md;
+                                for sp[si] in root.speakers : HorizontalLayout {
+                                    spacing: 5px;
+                                    Rectangle {
+                                        width: 11px;
+                                        height: 11px;
+                                        border-radius: 5px;
+                                        background: sp.color;
+                                        y: (parent.height - self.height) / 2;
                                     }
-                                }
-                            }
-                            Text {
-                                text: root.has-diarization ? @tr("Re-detect speakers") : @tr("Detect speakers");
-                                color: Theme.on-accent;
-                                font-size: Metrics.font-label;
-                                font-weight: 600;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                        }
-                    }
-                    // Progress / error line.
-                    if root.diar-status != "" : Text {
-                        text: root.diar-status;
-                        font-size: Metrics.font-caption;
-                        color: Theme.text-muted;
-                        wrap: word-wrap;
-                    }
-                    // Rename list (voice view): coloured dot + editable name per speaker.
-                    // V-3 (fable review): a horizontal ScrollView bounds the row so 5+ speakers
-                    // scroll instead of overflowing the window (the «Память >4» bug shape). For
-                    // the common 2–3 speakers it fits and no scrollbar shows.
-                    if root.by-voice && root.speakers.length > 0 : ScrollView {
-                        height: 42px;
-                        HorizontalLayout {
-                            spacing: Metrics.space-md;
-                            for sp[si] in root.speakers : HorizontalLayout {
-                                spacing: 5px;
-                                Rectangle {
-                                    width: 11px;
-                                    height: 11px;
-                                    border-radius: 5px;
-                                    background: sp.color;
-                                    y: (parent.height - self.height) / 2;
-                                }
-                                LineEdit {
-                                    text: sp.label;
-                                    width: 108px;
-                                    font-size: Metrics.font-label;
-                                    // A re-detect replaces the whole diarization row. Prevent a
-                                    // late rename write from restoring the previous segments.
-                                    enabled: !root.diarizing;
-                                    // F-fix (fable, live-proven): commit AS-TYPED, not just on Enter.
-                                    // The old Enter-only `accepted` let a typed-but-uncommitted name sit
-                                    // VISIBLE while the store stayed empty → the re-detect guard saw no
-                                    // names and silently re-ran («не спрашивает»). `edited` keeps the store
-                                    // equal to the visible text; a blank value clears the rename.
-                                    edited(t) => { root.rename-speaker(sp.id, t); }
+                                    LineEdit {
+                                        text: sp.label;
+                                        width: 108px;
+                                        font-size: Metrics.font-label;
+                                        // A re-detect replaces the whole diarization row. Prevent a
+                                        // late rename write from restoring the previous segments.
+                                        enabled: !root.diarizing;
+                                        // F-fix (fable, live-proven): commit AS-TYPED, not just on Enter.
+                                        // The old Enter-only `accepted` let a typed-but-uncommitted name sit
+                                        // VISIBLE while the store stayed empty → the re-detect guard saw no
+                                        // names and silently re-ran («не спрашивает»). `edited` keeps the store
+                                        // equal to the visible text; a blank value clears the rename.
+                                        edited(t) => { root.rename-speaker(sp.id, t); }
+                                    }
                                 }
                             }
                         }
@@ -567,71 +551,47 @@ export component TranscriptWindow inherits Window {
                 // ── I (2026-07-05, owner top priority) — in-transcript search row: type → matching
                 // lines tint; Enter / ‹ › jump the player to a match's moment + scroll the list to it. ──
                 if !root.empty : HorizontalLayout {
-                    spacing: Metrics.space-sm;
-                    padding-left: Metrics.space-xs;
-                    LineEdit {
-                        horizontal-stretch: 1;
-                        text <=> root.search-query;
-                        placeholder-text: root.has-audio ? @tr("Search the transcript. Press Enter to play a match.") : @tr("Search in transcript");
-                        font-size: Metrics.font-label;
-                        edited(t) => { root.search-edited(t); }
-                        accepted => { root.search-jump(1); }
-                    }
-                    if root.search-query != "" : Text {
-                        text: "\{root.search-pos} / \{root.search-count}";
-                        font-size: Metrics.font-caption;
-                        color: Theme.text-muted;
-                        vertical-alignment: center;
-                    }
-                    // ‹ prev / › next match (ASCII, per the v0.25.1 lesson: skia draws exotic glyphs square).
-                    Rectangle {
-                        width: 26px;
-                        height: 28px;
-                        border-radius: 6px;
-                        border-width: 1px;
-                        border-color: Theme.border;
-                        TouchArea { clicked => { root.search-jump(-1); } }
-                        Text {
-                            text: "<";
-                            font-size: Metrics.font-body;
-                            color: Theme.text-primary;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                    }
-                    Rectangle {
-                        width: 26px;
-                        height: 28px;
-                        border-radius: 6px;
-                        border-width: 1px;
-                        border-color: Theme.border;
-                        TouchArea { clicked => { root.search-jump(1); } }
-                        Text {
-                            text: ">";
-                            font-size: Metrics.font-body;
-                            color: Theme.text-primary;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                    }
-                }
-
-                // ── "Select all" header above the list ──
-                if !root.empty : HorizontalLayout {
-                    spacing: Metrics.space-sm;
+                    spacing: root.compact ? Metrics.space-xs : Metrics.space-sm;
                     padding-left: Metrics.space-xs;
                     Tick {
                         checked: root.all-selected;
-                        clicked => {
-                            root.toggle-all(!root.all-selected);
-                        }
+                        show-label: true;
+                        description: @tr("Select all");
+                        clicked => { root.toggle-all(!root.all-selected); }
                     }
-                    Text {
-                        text: @tr("select all");
-                        font-size: Metrics.font-caption;
-                        color: Theme.text-muted;
-                        vertical-alignment: center;
+                    LineEdit {
+                        min-width: 0px;
                         horizontal-stretch: 1;
+                        text <=> root.search-query;
+                        placeholder-text: root.has-audio && root.width >= 680px
+                            ? @tr("Search the transcript. Press Enter to play a match.") : @tr("Search in transcript");
+                        font-size: Metrics.font-label;
+                        edited(t) => { root.search-edited(t); }
+                        accepted => { if (root.search-count > 0) { root.search-jump(1); } }
+                    }
+                    if root.search-query != "" : Text {
+                        text: root.search-count == 0 ? @tr("No matches")
+                            : root.search-pos == 0 ? @tr("Matches: {}", root.search-count)
+                            : "\{root.search-pos} / \{root.search-count}";
+                        font-size: Metrics.font-caption;
+                        color: Theme.text-secondary;
+                        vertical-alignment: center;
+                    }
+                    TranscriptButton {
+                        width: 28px;
+                        height: 28px;
+                        caption: "<";
+                        description: @tr("Previous match");
+                        enabled: root.search-count > 0;
+                        clicked => { root.search-jump(-1); }
+                    }
+                    TranscriptButton {
+                        width: 28px;
+                        height: 28px;
+                        caption: ">";
+                        description: @tr("Next match");
+                        enabled: root.search-count > 0;
+                        clicked => { root.search-jump(1); }
                     }
                 }
 
@@ -655,8 +615,7 @@ export component TranscriptWindow inherits Window {
                     // the display model to bound memory use for long recordings.
                     vertical-stretch: root.empty ? 0 : 1;
                     for line[i] in root.lines : Rectangle {
-                            // Clip very long rows visually. Copying keeps the full line.
-                            max-height: 120px;
+                            // Size each row from its wrapped text. A fixed cap hides the end of long utterances.
                             clip: true;
                             // Active-line highlight (ТЗ2b) — the row whose timecode
                             // contains the current playback position.
@@ -669,6 +628,7 @@ export component TranscriptWindow inherits Window {
                             // mix from this line's moment (ТЗ2b). The Tick's own
                             // TouchArea below intercepts checkbox clicks first.
                             TouchArea {
+                                enabled: root.has-audio;
                                 clicked => {
                                     root.play-line(i);
                                 }
@@ -678,11 +638,12 @@ export component TranscriptWindow inherits Window {
                                 padding-left: Metrics.space-xs;
                                 // Keep the star column left of the ListView scrollbar using the
                                 // standard visual-audit gutter, so it stays clickable and visible.
-                                padding-right: 14px;
+                                padding-right: Metrics.scroll-gutter;
                                 padding-top: 1px;
                                 padding-bottom: 1px;
                                 Tick {
                                     checked: line.checked;
+                                    description: @tr("Select line");
                                     clicked => {
                                         root.toggle-line(i);
                                     }
@@ -726,11 +687,17 @@ export component TranscriptWindow inherits Window {
                                 // trigger the row's play-line (like the Tick above). Mark
                                 // several → one «В память (N)» bar below.
                                 Rectangle {
-                                    width: 22px;
-                                    height: 16px;
+                                    accessible-role: checkbox;
+                                    accessible-label: @tr("To memory");
+                                    accessible-checkable: true;
+                                    accessible-checked: line.marked;
+                                    accessible-action-default => { root.toggle-line-marked(i, false); }
+                                    width: Metrics.target-min;
+                                    height: Metrics.target-min;
                                     border-radius: 4px;
                                     background: star-ta.has-hover ? Theme.border-strong : transparent;
                                     star-ta := TouchArea {
+                                        mouse-cursor: pointer;
                                         // R1.2: latch SHIFT on pointer-down, fire on `clicked` (keeps
                                         // click-cancel-on-drag-off — same pattern as the tiles' StarMark).
                                         property <bool> shift-latched;
@@ -743,14 +710,12 @@ export component TranscriptWindow inherits Window {
                                             root.toggle-line-marked(i, self.shift-latched);
                                         }
                                     }
-                                    // Muted outline star (SVG), same as the tiles' StarMark:
-                                    // accent + full opacity when marked; muted + dim at rest.
+                                    // Keep the unmarked action visible without hovering.
                                     Image {
                                         source: @image-url("../assets/icons/star.svg");
-                                        colorize: line.marked ? Theme.accent : (star-ta.has-hover ? Theme.accent : Theme.text-muted);
-                                        opacity: line.marked ? 1.0 : (star-ta.has-hover ? 1.0 : 0.5);
-                                        width: 13px;
-                                        height: 13px;
+                                        colorize: line.marked ? Theme.accent : (star-ta.has-hover ? Theme.accent-hover : Theme.text-secondary);
+                                        width: 16px;
+                                        height: 16px;
                                         image-fit: contain;
                                         x: (parent.width - self.width) / 2;
                                         y: (parent.height - self.height) / 2;
@@ -764,19 +729,20 @@ export component TranscriptWindow inherits Window {
                 // ⭐-marked OR a text selection is pending. N==1 / a selection exposes the
                 // edit buffer to trim before save; N>1 joins the marked lines into ONE
                 // record. «В память (N)» = save-marked; a pending selection = save-capture.
-                if root.marked-count >= 1 || root.capture-pending : VerticalLayout {
+                if root.editing : HorizontalLayout {
                     spacing: Metrics.space-sm;
-                    // RS2: bounded, scrollable multi-line editor (was a LineEdit) so a big captured
-                    // selection scrolls within 160px instead of pushing «В память»/«Отмена» off.
+                    // Keep editing and both actions side by side, including at the minimum window height.
                     if root.marked-count == 1 || root.capture-pending : TextEdit {
                         text <=> root.capture-text;
                         wrap: word-wrap;
-                        min-height: 44px;
-                        max-height: 160px;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        min-height: 60px;
+                        max-height: root.compact ? 68px : min(160px, root.height / 5);
                     }
-                    HorizontalLayout {
-                        spacing: Metrics.space-sm;
-                        Rectangle { horizontal-stretch: 1; }
+                    if !root.capture-pending && root.marked-count > 1 : Rectangle { horizontal-stretch: 1; }
+                    VerticalLayout {
+                        spacing: Metrics.space-xs;
                         Button {
                             text: root.capture-pending ? @tr("To memory") : @tr("To memory ({})", root.marked-count);
                             clicked => {
@@ -816,6 +782,7 @@ export component TranscriptWindow inherits Window {
                     Rectangle {
                         accessible-role: button;
                         accessible-label: root.playing ? @tr("Pause recording") : @tr("Play recording");
+                        accessible-action-default => { root.toggle-play(); }
                         width: 40px;
                         height: 28px;
                         horizontal-stretch: 0;
@@ -849,9 +816,39 @@ export component TranscriptWindow inherits Window {
                     Rectangle {
                         horizontal-stretch: 1;
                         height: 28px;
+                        accessible-role: slider;
+                        accessible-label: @tr("Playback position");
+                        accessible-value: root.progress;
+                        accessible-value-minimum: 0;
+                        accessible-value-maximum: 1;
+                        accessible-value-step: 0.01;
+                        accessible-action-set-value(v) => { if v.is-float() { root.seek-fraction(clamp(v.to-float(), 0, 1)); } }
+                        accessible-action-increment => { root.seek-fraction(min(root.progress + 0.01, 1)); }
+                        accessible-action-decrement => { root.seek-fraction(max(root.progress - 0.01, 0)); }
+                        border-radius: 4px;
+                        border-color: Theme.accent;
+                        border-width: seek-keys.has-focus ? 1px : 0px;
+                        forward-focus: seek-keys;
+                        seek-keys := FocusScope {
+                            key-pressed(ev) => {
+                                if ev.text == Key.LeftArrow || ev.text == Key.DownArrow {
+                                    root.seek-fraction(max(0, root.progress - 0.01));
+                                } else if ev.text == Key.RightArrow || ev.text == Key.UpArrow {
+                                    root.seek-fraction(min(1, root.progress + 0.01));
+                                } else if ev.text == Key.Home {
+                                    root.seek-fraction(0);
+                                } else if ev.text == Key.End {
+                                    root.seek-fraction(1);
+                                } else {
+                                    return reject;
+                                }
+                                return accept;
+                            }
+                        }
                         seek-ta := TouchArea {
                             clicked => {
-                                root.seek-fraction(self.mouse-x / self.width);
+                                seek-keys.focus();
+                                root.seek-fraction(clamp(self.mouse-x / self.width, 0, 1));
                             }
                         }
                         Rectangle {
@@ -880,6 +877,7 @@ export component TranscriptWindow inherits Window {
                         // Fixed width (not stretch) so the seek-bar keeps the lion's share
                         // of the row (owner: seek ≈ 4/6, speed ≈ 1/6, volume ≈ 1/6).
                         width: 80px;
+                        accessible-label: @tr("Playback speed");
                         horizontal-stretch: 0;
                         model: ["1×", "1.25×", "1.5×", "1.75×", "2×", "2.25×", "2.5×", "2.75×", "3×"];
                         current-index <=> root.speed-index;
@@ -902,6 +900,7 @@ export component TranscriptWindow inherits Window {
                     Slider {
                         // Fixed width (not stretch) — see the ComboBox note above.
                         width: 90px;
+                        accessible-label: @tr("Volume");
                         horizontal-stretch: 0;
                         minimum: 0;
                         maximum: 3.0;
@@ -926,10 +925,15 @@ export component TranscriptWindow inherits Window {
         // F (fable) — «Re-detect speakers?» confirm, an overlay sibling of `fs` (clones the
         // archive resummary scrim). Shown only when a result with custom names exists — a re-run
         // wipes the names (cluster ids permute), so guard it. Scrim-click / Cancel / Esc dismiss.
-        if root.confirm-rediar : Rectangle {
+        if root.confirm-rediar : ConfirmationKeys {
             width: 100%;
             height: 100%;
-            background: Theme.scrim;
+            dismiss => { root.confirm-rediar = false; }
+            cycle => {
+                if cancel-rediar.focused { accept-rediar.focus(); }
+                else { cancel-rediar.focus(); }
+            }
+            Rectangle { background: Theme.scrim; }
             TouchArea { clicked => { root.confirm-rediar = false; } }
             Rectangle {
                 width: 380px;
@@ -961,41 +965,21 @@ export component TranscriptWindow inherits Window {
                     }
                     HorizontalLayout {
                         spacing: Metrics.space-sm;
-                        alignment: center;
-                        Rectangle {
-                            width: 132px;
+                        cancel-rediar := TranscriptButton {
+                            init => { self.focus(); }
                             height: 32px;
-                            border-radius: 6px;
-                            border-width: 1px;
-                            border-color: Theme.border-strong;
-                            background: rd-cancel-ta.has-hover ? Theme.bg-elevated : transparent;
-                            rd-cancel-ta := TouchArea { clicked => { root.confirm-rediar = false; } }
-                            Text {
-                                text: @tr("Cancel");
-                                color: Theme.text-primary;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
+                            horizontal-stretch: 1;
+                            caption: @tr("Cancel");
+                            clicked => { root.confirm-rediar = false; }
                         }
-                        Rectangle {
-                            width: 132px;
+                        accept-rediar := TranscriptButton {
                             height: 32px;
-                            border-radius: 6px;
-                            background: rd-ok-ta.pressed
-                                ? Theme.accent.with-alpha(0.7)
-                                : rd-ok-ta.has-hover ? Theme.accent : Theme.accent.with-alpha(0.88);
-                            rd-ok-ta := TouchArea {
-                                clicked => {
-                                    root.confirm-rediar = false;
-                                    root.run-diarization();
-                                }
-                            }
-                            Text {
-                                text: @tr("Re-detect");
-                                color: Theme.on-accent;
-                                font-weight: 600;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            caption: @tr("Re-detect");
+                            primary: true;
+                            clicked => {
+                                root.confirm-rediar = false;
+                                root.run-diarization();
                             }
                         }
                     }

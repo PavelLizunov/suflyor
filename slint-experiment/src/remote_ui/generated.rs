@@ -789,6 +789,7 @@ struct ArchiveWindowProps {
     name_pending: bool,
     name_via_ninitux: bool,
     notice: slint::SharedString,
+    notice_ok: bool,
     query: slint::SharedString,
     rename_text: slint::SharedString,
     renaming_index: i32,
@@ -796,6 +797,8 @@ struct ArchiveWindowProps {
     retranscribe_busy: bool,
     retranscribe_status: slint::SharedString,
     selected_index: i32,
+    storage_action: i32,
+    storage_blocked: slint::ModelRc<bool>,
     storage_busy: bool,
     storage_changed: bool,
     storage_confirmation: slint::SharedString,
@@ -821,6 +824,7 @@ impl Default for ArchiveWindowProps {
             name_pending: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             name_via_ninitux: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             notice: <slint::SharedString>::from_json(&serde_json::json!("")).unwrap_or_default(),
+            notice_ok: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             query: <slint::SharedString>::from_json(&serde_json::json!("")).unwrap_or_default(),
             rename_text: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
@@ -831,6 +835,8 @@ impl Default for ArchiveWindowProps {
             retranscribe_status: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             selected_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
+            storage_action: <i32>::from_json(&serde_json::json!(-1.0)).unwrap_or_default(),
+            storage_blocked: Default::default(),
             storage_busy: Default::default(),
             storage_changed: Default::default(),
             storage_confirmation: Default::default(),
@@ -951,6 +957,13 @@ impl ArchiveWindow {
     pub fn get_notice(&self) -> slint::SharedString {
         self.0.props.borrow().notice.clone()
     }
+    pub fn set_notice_ok(&self, value: bool) {
+        self.0.base.send_prop("notice-ok", value.to_json());
+        self.0.props.borrow_mut().notice_ok = value;
+    }
+    pub fn get_notice_ok(&self) -> bool {
+        self.0.props.borrow().notice_ok.clone()
+    }
     pub fn set_query(&self, value: slint::SharedString) {
         self.0.base.send_prop("query", value.to_json());
         self.0.props.borrow_mut().query = value;
@@ -1003,6 +1016,23 @@ impl ArchiveWindow {
     }
     pub fn get_selected_index(&self) -> i32 {
         self.0.props.borrow().selected_index.clone()
+    }
+    pub fn set_storage_action(&self, value: i32) {
+        self.0.base.send_prop("storage-action", value.to_json());
+        self.0.props.borrow_mut().storage_action = value;
+    }
+    pub fn get_storage_action(&self) -> i32 {
+        self.0.props.borrow().storage_action.clone()
+    }
+    pub fn set_storage_blocked(&self, value: slint::ModelRc<bool>) {
+        self.0.base.send_prop(
+            "storage-blocked",
+            self.0.base.watch_model("storage-blocked", &value),
+        );
+        self.0.props.borrow_mut().storage_blocked = value;
+    }
+    pub fn get_storage_blocked(&self) -> slint::ModelRc<bool> {
+        self.0.props.borrow().storage_blocked.clone()
     }
     pub fn set_storage_busy(&self, value: bool) {
         self.0.base.send_prop("storage-busy", value.to_json());
@@ -1459,6 +1489,7 @@ impl RemoteObject for ArchiveWindowInner {
         m.insert("name-pending".into(), p.name_pending.to_json());
         m.insert("name-via-ninitux".into(), p.name_via_ninitux.to_json());
         m.insert("notice".into(), p.notice.to_json());
+        m.insert("notice-ok".into(), p.notice_ok.to_json());
         m.insert("query".into(), p.query.to_json());
         m.insert("rename-text".into(), p.rename_text.to_json());
         m.insert("renaming-index".into(), p.renaming_index.to_json());
@@ -1472,6 +1503,11 @@ impl RemoteObject for ArchiveWindowInner {
             p.retranscribe_status.to_json(),
         );
         m.insert("selected-index".into(), p.selected_index.to_json());
+        m.insert("storage-action".into(), p.storage_action.to_json());
+        m.insert(
+            "storage-blocked".into(),
+            self.base.watch_model("storage-blocked", &p.storage_blocked),
+        );
         m.insert("storage-busy".into(), p.storage_busy.to_json());
         m.insert("storage-changed".into(), p.storage_changed.to_json());
         m.insert(
@@ -1808,6 +1844,7 @@ impl RemoteObject for ArchiveWindowInner {
     fn poll_models(&self) {
         let p = self.props.borrow();
         self.base.poll_model("results", &p.results);
+        self.base.poll_model("storage-blocked", &p.storage_blocked);
         self.base.poll_model("storage-labels", &p.storage_labels);
         self.base.poll_model("storage-marks", &p.storage_marks);
     }
@@ -1855,6 +1892,8 @@ impl slint::ComponentHandle for ArchiveWindow {
 struct CaptureOverlayProps {
     dragging: bool,
     frozen: slint::Image,
+    ocr_mode: bool,
+    ocr_via_model: bool,
     practice_mode: bool,
     shown: bool,
     translate_mode: bool,
@@ -1864,6 +1903,8 @@ impl Default for CaptureOverlayProps {
         Self {
             dragging: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             frozen: Default::default(),
+            ocr_mode: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            ocr_via_model: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             practice_mode: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             shown: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             translate_mode: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
@@ -1910,6 +1951,20 @@ impl CaptureOverlay {
     }
     pub fn get_frozen(&self) -> slint::Image {
         self.0.props.borrow().frozen.clone()
+    }
+    pub fn set_ocr_mode(&self, value: bool) {
+        self.0.base.send_prop("ocr-mode", value.to_json());
+        self.0.props.borrow_mut().ocr_mode = value;
+    }
+    pub fn get_ocr_mode(&self) -> bool {
+        self.0.props.borrow().ocr_mode.clone()
+    }
+    pub fn set_ocr_via_model(&self, value: bool) {
+        self.0.base.send_prop("ocr-via-model", value.to_json());
+        self.0.props.borrow_mut().ocr_via_model = value;
+    }
+    pub fn get_ocr_via_model(&self) -> bool {
+        self.0.props.borrow().ocr_via_model.clone()
     }
     pub fn set_practice_mode(&self, value: bool) {
         self.0.base.send_prop("practice-mode", value.to_json());
@@ -1980,6 +2035,8 @@ impl RemoteObject for CaptureOverlayInner {
         let mut m = serde_json::Map::new();
         m.insert("dragging".into(), p.dragging.to_json());
         m.insert("frozen".into(), p.frozen.to_json());
+        m.insert("ocr-mode".into(), p.ocr_mode.to_json());
+        m.insert("ocr-via-model".into(), p.ocr_via_model.to_json());
         m.insert("practice-mode".into(), p.practice_mode.to_json());
         m.insert("shown".into(), p.shown.to_json());
         m.insert("translate-mode".into(), p.translate_mode.to_json());
@@ -2621,6 +2678,7 @@ struct OverlayBarWindowCallbacks {
     lock_menu_opened: Handler<dyn FnMut(f32, f32) -> ()>,
     lock_mode_selected: Handler<dyn FnMut(i32) -> ()>,
     mic_toggle_clicked: Handler<dyn FnMut() -> ()>,
+    native_session_changed: Handler<dyn FnMut(bool, bool) -> ()>,
     open_settings_clicked: Handler<dyn FnMut() -> ()>,
     pause_toggle_clicked: Handler<dyn FnMut() -> ()>,
     ptt_mic_pressed: Handler<dyn FnMut() -> ()>,
@@ -3141,6 +3199,21 @@ impl OverlayBarWindow {
         self.0.base.send_invoke("mic-toggle-clicked", vec![]);
         Default::default()
     }
+    pub fn on_native_session_changed(&self, f: impl FnMut(bool, bool) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(bool, bool) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().native_session_changed = Handler(Some(f));
+    }
+    pub fn invoke_native_session_changed(&self, arg0: bool, arg1: bool) -> () {
+        let handler = self.0.callbacks.borrow().native_session_changed.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0, arg1)).unwrap_or_default();
+        }
+        self.0.base.send_invoke(
+            "native-session-changed",
+            vec![arg0.to_json(), arg1.to_json()],
+        );
+        Default::default()
+    }
     pub fn on_open_settings_clicked(&self, f: impl FnMut() -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().open_settings_clicked = Handler(Some(f));
@@ -3651,6 +3724,19 @@ impl RemoteObject for OverlayBarWindowInner {
                 let handler = self.callbacks.borrow().mic_toggle_clicked.clone();
                 Ok(handler
                     .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "native-session-changed" => {
+                let (a0, a1) = (
+                    <bool>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                    <bool>::from_json(args.get(1).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 1")?,
+                );
+                let handler = self.callbacks.borrow().native_session_changed.clone();
+                Ok(handler
+                    .call(|f| f(a0, a1))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
@@ -5181,6 +5267,7 @@ struct SettingsWindowProps {
     tts_installing: bool,
     tts_rate_index: i32,
     tts_test_status: slint::SharedString,
+    tts_test_tone: i32,
     tts_voice_index: i32,
     tts_voice_names: slint::ModelRc<slint::SharedString>,
     ui_language_index: i32,
@@ -5221,8 +5308,7 @@ impl Default for SettingsWindowProps {
                 .unwrap_or_default(),
             ai_bearer_input: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
-            ai_bearer_status: <slint::SharedString>::from_json(&serde_json::json!("(loading...)"))
-                .unwrap_or_default(),
+            ai_bearer_status: Default::default(),
             ai_bridge_test_result: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             ai_local_base_url_input: <slint::SharedString>::from_json(&serde_json::json!(""))
@@ -5271,10 +5357,7 @@ impl Default for SettingsWindowProps {
             anthropic_key_input: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             anthropic_key_present: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
-            anthropic_key_status: <slint::SharedString>::from_json(&serde_json::json!(
-                "(loading...)"
-            ))
-            .unwrap_or_default(),
+            anthropic_key_status: Default::default(),
             anthropic_model_input: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             anthropic_provider_active: <bool>::from_json(&serde_json::json!(false))
@@ -5412,10 +5495,7 @@ impl Default for SettingsWindowProps {
                 .unwrap_or_default(),
             groq_api_key_input: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
-            groq_api_key_status: <slint::SharedString>::from_json(&serde_json::json!(
-                "(loading...)"
-            ))
-            .unwrap_or_default(),
+            groq_api_key_status: Default::default(),
             hermes_api_key: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             hermes_api_setup_status: <slint::SharedString>::from_json(&serde_json::json!(""))
@@ -5430,8 +5510,7 @@ impl Default for SettingsWindowProps {
             hermes_bridge_port: <slint::SharedString>::from_json(&serde_json::json!("8654"))
                 .unwrap_or_default(),
             hermes_bridge_remote: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
-            hermes_bridge_status: <slint::SharedString>::from_json(&serde_json::json!("выключен"))
-                .unwrap_or_default(),
+            hermes_bridge_status: Default::default(),
             hermes_bridge_token: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             hermes_more_open: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
@@ -5553,8 +5632,7 @@ impl Default for SettingsWindowProps {
             openai_key_input: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             openai_key_present: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
-            openai_key_status: <slint::SharedString>::from_json(&serde_json::json!("(loading...)"))
-                .unwrap_or_default(),
+            openai_key_status: Default::default(),
             openai_model_input: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             openai_provider_active: <bool>::from_json(&serde_json::json!(false))
@@ -5744,6 +5822,7 @@ impl Default for SettingsWindowProps {
             tts_installing: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             tts_rate_index: <i32>::from_json(&serde_json::json!(1.0)).unwrap_or_default(),
             tts_test_status: Default::default(),
+            tts_test_tone: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             tts_voice_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             tts_voice_names: Default::default(),
             ui_language_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
@@ -8790,6 +8869,13 @@ impl SettingsWindow {
     }
     pub fn get_tts_test_status(&self) -> slint::SharedString {
         self.0.props.borrow().tts_test_status.clone()
+    }
+    pub fn set_tts_test_tone(&self, value: i32) {
+        self.0.base.send_prop("tts-test-tone", value.to_json());
+        self.0.props.borrow_mut().tts_test_tone = value;
+    }
+    pub fn get_tts_test_tone(&self) -> i32 {
+        self.0.props.borrow().tts_test_tone.clone()
     }
     pub fn set_tts_voice_index(&self, value: i32) {
         self.0.base.send_prop("tts-voice-index", value.to_json());
@@ -12675,6 +12761,7 @@ impl RemoteObject for SettingsWindowInner {
         m.insert("tts-installing".into(), p.tts_installing.to_json());
         m.insert("tts-rate-index".into(), p.tts_rate_index.to_json());
         m.insert("tts-test-status".into(), p.tts_test_status.to_json());
+        m.insert("tts-test-tone".into(), p.tts_test_tone.to_json());
         m.insert("tts-voice-index".into(), p.tts_voice_index.to_json());
         m.insert(
             "tts-voice-names".into(),
@@ -15941,15 +16028,16 @@ struct TileWindowProps {
     plain_notice: bool,
     question_text: slint::SharedString,
     select_mode: bool,
+    select_shortened: bool,
     select_text: slint::SharedString,
     sequence: i32,
     source_label: slint::SharedString,
     speak_active: bool,
     speak_error: bool,
-    stealth_state: i32,
     speak_loading: bool,
     speak_paused: bool,
     speak_speed_label: slint::SharedString,
+    stealth_state: i32,
     term_busy: bool,
     term_definition: slint::SharedString,
     term_path: slint::ModelRc<slint::SharedString>,
@@ -15960,6 +16048,7 @@ struct TileWindowProps {
     tile_title: slint::SharedString,
     trigger_label: slint::SharedString,
     trigger_tone: TileTone,
+    voice_notice: slint::SharedString,
     voice_recording: bool,
 }
 impl Default for TileWindowProps {
@@ -15992,6 +16081,7 @@ impl Default for TileWindowProps {
             question_text: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             select_mode: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            select_shortened: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             select_text: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             sequence: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
@@ -15999,11 +16089,11 @@ impl Default for TileWindowProps {
                 .unwrap_or_default(),
             speak_active: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             speak_error: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
-            stealth_state: <i32>::from_json(&serde_json::json!(0)).unwrap_or_default(),
             speak_loading: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             speak_paused: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             speak_speed_label: <slint::SharedString>::from_json(&serde_json::json!("1.0x"))
                 .unwrap_or_default(),
+            stealth_state: <i32>::from_json(&serde_json::json!(0)).unwrap_or_default(),
             term_busy: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             term_definition: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
@@ -16019,6 +16109,8 @@ impl Default for TileWindowProps {
             trigger_label: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             trigger_tone: <TileTone>::from_json(&serde_json::json!("accent")).unwrap_or_default(),
+            voice_notice: <slint::SharedString>::from_json(&serde_json::json!(""))
+                .unwrap_or_default(),
             voice_recording: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
         }
     }
@@ -16035,7 +16127,8 @@ struct TileWindowCallbacks {
     drag_moved: Handler<dyn FnMut() -> ()>,
     drag_start_requested: Handler<dyn FnMut() -> ()>,
     escalate_clicked: Handler<dyn FnMut() -> ()>,
-    followup_submitted: Handler<dyn FnMut(slint::SharedString) -> ()>,
+    followup_submitted: Handler<dyn FnMut(slint::SharedString) -> bool>,
+    followup_voice_cancelled: Handler<dyn FnMut() -> ()>,
     followup_voice_toggled: Handler<dyn FnMut() -> ()>,
     maximize_clicked: Handler<dyn FnMut() -> ()>,
     pin_clicked: Handler<dyn FnMut() -> ()>,
@@ -16247,6 +16340,13 @@ impl TileWindow {
     pub fn get_select_mode(&self) -> bool {
         self.0.props.borrow().select_mode.clone()
     }
+    pub fn set_select_shortened(&self, value: bool) {
+        self.0.base.send_prop("select-shortened", value.to_json());
+        self.0.props.borrow_mut().select_shortened = value;
+    }
+    pub fn get_select_shortened(&self) -> bool {
+        self.0.props.borrow().select_shortened.clone()
+    }
     pub fn set_select_text(&self, value: slint::SharedString) {
         self.0.base.send_prop("select-text", value.to_json());
         self.0.props.borrow_mut().select_text = value;
@@ -16282,13 +16382,6 @@ impl TileWindow {
     pub fn get_speak_error(&self) -> bool {
         self.0.props.borrow().speak_error.clone()
     }
-    pub fn set_stealth_state(&self, value: i32) {
-        self.0.base.send_prop("stealth-state", value.to_json());
-        self.0.props.borrow_mut().stealth_state = value;
-    }
-    pub fn get_stealth_state(&self) -> i32 {
-        self.0.props.borrow().stealth_state.clone()
-    }
     pub fn set_speak_loading(&self, value: bool) {
         self.0.base.send_prop("speak-loading", value.to_json());
         self.0.props.borrow_mut().speak_loading = value;
@@ -16309,6 +16402,13 @@ impl TileWindow {
     }
     pub fn get_speak_speed_label(&self) -> slint::SharedString {
         self.0.props.borrow().speak_speed_label.clone()
+    }
+    pub fn set_stealth_state(&self, value: i32) {
+        self.0.base.send_prop("stealth-state", value.to_json());
+        self.0.props.borrow_mut().stealth_state = value;
+    }
+    pub fn get_stealth_state(&self) -> i32 {
+        self.0.props.borrow().stealth_state.clone()
     }
     pub fn set_term_busy(&self, value: bool) {
         self.0.base.send_prop("term-busy", value.to_json());
@@ -16384,6 +16484,13 @@ impl TileWindow {
     }
     pub fn get_trigger_tone(&self) -> TileTone {
         self.0.props.borrow().trigger_tone.clone()
+    }
+    pub fn set_voice_notice(&self, value: slint::SharedString) {
+        self.0.base.send_prop("voice-notice", value.to_json());
+        self.0.props.borrow_mut().voice_notice = value;
+    }
+    pub fn get_voice_notice(&self) -> slint::SharedString {
+        self.0.props.borrow().voice_notice.clone()
     }
     pub fn set_voice_recording(&self, value: bool) {
         self.0.base.send_prop("voice-recording", value.to_json());
@@ -16517,11 +16624,11 @@ impl TileWindow {
         self.0.base.send_invoke("escalate-clicked", vec![]);
         Default::default()
     }
-    pub fn on_followup_submitted(&self, f: impl FnMut(slint::SharedString) -> () + 'static) {
-        let f: Rc<RefCell<dyn FnMut(slint::SharedString) -> ()>> = Rc::new(RefCell::new(f));
+    pub fn on_followup_submitted(&self, f: impl FnMut(slint::SharedString) -> bool + 'static) {
+        let f: Rc<RefCell<dyn FnMut(slint::SharedString) -> bool>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().followup_submitted = Handler(Some(f));
     }
-    pub fn invoke_followup_submitted(&self, arg0: slint::SharedString) -> () {
+    pub fn invoke_followup_submitted(&self, arg0: slint::SharedString) -> bool {
         let handler = self.0.callbacks.borrow().followup_submitted.clone();
         if handler.is_set() {
             return handler.call(|f| f(arg0)).unwrap_or_default();
@@ -16529,6 +16636,18 @@ impl TileWindow {
         self.0
             .base
             .send_invoke("followup-submitted", vec![arg0.to_json()]);
+        Default::default()
+    }
+    pub fn on_followup_voice_cancelled(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().followup_voice_cancelled = Handler(Some(f));
+    }
+    pub fn invoke_followup_voice_cancelled(&self) -> () {
+        let handler = self.0.callbacks.borrow().followup_voice_cancelled.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("followup-voice-cancelled", vec![]);
         Default::default()
     }
     pub fn on_followup_voice_toggled(&self, f: impl FnMut() -> () + 'static) {
@@ -16790,15 +16909,16 @@ impl RemoteObject for TileWindowInner {
         m.insert("plain-notice".into(), p.plain_notice.to_json());
         m.insert("question-text".into(), p.question_text.to_json());
         m.insert("select-mode".into(), p.select_mode.to_json());
+        m.insert("select-shortened".into(), p.select_shortened.to_json());
         m.insert("select-text".into(), p.select_text.to_json());
         m.insert("sequence".into(), p.sequence.to_json());
         m.insert("source-label".into(), p.source_label.to_json());
         m.insert("speak-active".into(), p.speak_active.to_json());
         m.insert("speak-error".into(), p.speak_error.to_json());
-        m.insert("stealth-state".into(), p.stealth_state.to_json());
         m.insert("speak-loading".into(), p.speak_loading.to_json());
         m.insert("speak-paused".into(), p.speak_paused.to_json());
         m.insert("speak-speed-label".into(), p.speak_speed_label.to_json());
+        m.insert("stealth-state".into(), p.stealth_state.to_json());
         m.insert("term-busy".into(), p.term_busy.to_json());
         m.insert("term-definition".into(), p.term_definition.to_json());
         m.insert(
@@ -16815,6 +16935,7 @@ impl RemoteObject for TileWindowInner {
         m.insert("tile-title".into(), p.tile_title.to_json());
         m.insert("trigger-label".into(), p.trigger_label.to_json());
         m.insert("trigger-tone".into(), p.trigger_tone.to_json());
+        m.insert("voice-notice".into(), p.voice_notice.to_json());
         m.insert("voice-recording".into(), p.voice_recording.to_json());
         self.base.snapshot(Value::Object(m))
     }
@@ -16862,6 +16983,9 @@ impl RemoteObject for TileWindowInner {
                 p.question_text = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
             "select-mode" => p.select_mode = <bool>::from_json(value).ok_or("bad value")?,
+            "select-shortened" => {
+                p.select_shortened = <bool>::from_json(value).ok_or("bad value")?
+            }
             "select-text" => {
                 p.select_text = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
@@ -16871,12 +16995,12 @@ impl RemoteObject for TileWindowInner {
             }
             "speak-active" => p.speak_active = <bool>::from_json(value).ok_or("bad value")?,
             "speak-error" => p.speak_error = <bool>::from_json(value).ok_or("bad value")?,
-            "stealth-state" => p.stealth_state = <i32>::from_json(value).ok_or("bad value")?,
             "speak-loading" => p.speak_loading = <bool>::from_json(value).ok_or("bad value")?,
             "speak-paused" => p.speak_paused = <bool>::from_json(value).ok_or("bad value")?,
             "speak-speed-label" => {
                 p.speak_speed_label = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
+            "stealth-state" => p.stealth_state = <i32>::from_json(value).ok_or("bad value")?,
             "term-busy" => p.term_busy = <bool>::from_json(value).ok_or("bad value")?,
             "term-definition" => {
                 p.term_definition = <slint::SharedString>::from_json(value).ok_or("bad value")?
@@ -16900,6 +17024,9 @@ impl RemoteObject for TileWindowInner {
                 p.trigger_label = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
             "trigger-tone" => p.trigger_tone = <TileTone>::from_json(value).ok_or("bad value")?,
+            "voice-notice" => {
+                p.voice_notice = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
             "voice-recording" => p.voice_recording = <bool>::from_json(value).ok_or("bad value")?,
             _ => return Err(format!("not settable: {name}")),
         }
@@ -16999,6 +17126,13 @@ impl RemoteObject for TileWindowInner {
                 let handler = self.callbacks.borrow().followup_submitted.clone();
                 Ok(handler
                     .call(|f| f(a0))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "followup-voice-cancelled" => {
+                let handler = self.callbacks.borrow().followup_voice_cancelled.clone();
+                Ok(handler
+                    .call(|f| f())
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
@@ -17203,6 +17337,7 @@ struct TranscriptWindowProps {
     capture_line_index: i32,
     capture_pending: bool,
     capture_text: slint::SharedString,
+    checked_count: i32,
     confirm_rediar: bool,
     copied: bool,
     diar_status: slint::SharedString,
@@ -17225,6 +17360,7 @@ struct TranscriptWindowProps {
     search_count: i32,
     search_pos: i32,
     search_query: slint::SharedString,
+    selection_copied: bool,
     speaker_count: i32,
     speakers: slint::ModelRc<SpeakerRow>,
     speed_index: i32,
@@ -17246,6 +17382,7 @@ impl Default for TranscriptWindowProps {
             capture_pending: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             capture_text: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
+            checked_count: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             confirm_rediar: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             copied: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             diar_status: <slint::SharedString>::from_json(&serde_json::json!(""))
@@ -17273,6 +17410,7 @@ impl Default for TranscriptWindowProps {
             search_pos: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             search_query: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
+            selection_copied: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             speaker_count: <i32>::from_json(&serde_json::json!(2.0)).unwrap_or_default(),
             speakers: <slint::ModelRc<SpeakerRow>>::from_json(&serde_json::json!([]))
                 .unwrap_or_default(),
@@ -17391,6 +17529,13 @@ impl TranscriptWindow {
     }
     pub fn get_capture_text(&self) -> slint::SharedString {
         self.0.props.borrow().capture_text.clone()
+    }
+    pub fn set_checked_count(&self, value: i32) {
+        self.0.base.send_prop("checked-count", value.to_json());
+        self.0.props.borrow_mut().checked_count = value;
+    }
+    pub fn get_checked_count(&self) -> i32 {
+        self.0.props.borrow().checked_count.clone()
     }
     pub fn set_confirm_rediar(&self, value: bool) {
         self.0.base.send_prop("confirm-rediar", value.to_json());
@@ -17549,6 +17694,13 @@ impl TranscriptWindow {
     }
     pub fn get_search_query(&self) -> slint::SharedString {
         self.0.props.borrow().search_query.clone()
+    }
+    pub fn set_selection_copied(&self, value: bool) {
+        self.0.base.send_prop("selection-copied", value.to_json());
+        self.0.props.borrow_mut().selection_copied = value;
+    }
+    pub fn get_selection_copied(&self) -> bool {
+        self.0.props.borrow().selection_copied.clone()
     }
     pub fn set_speaker_count(&self, value: i32) {
         self.0.base.send_prop("speaker-count", value.to_json());
@@ -17962,6 +18114,7 @@ impl RemoteObject for TranscriptWindowInner {
         m.insert("capture-line-index".into(), p.capture_line_index.to_json());
         m.insert("capture-pending".into(), p.capture_pending.to_json());
         m.insert("capture-text".into(), p.capture_text.to_json());
+        m.insert("checked-count".into(), p.checked_count.to_json());
         m.insert("confirm-rediar".into(), p.confirm_rediar.to_json());
         m.insert("copied".into(), p.copied.to_json());
         m.insert("diar-status".into(), p.diar_status.to_json());
@@ -17987,6 +18140,7 @@ impl RemoteObject for TranscriptWindowInner {
         m.insert("search-count".into(), p.search_count.to_json());
         m.insert("search-pos".into(), p.search_pos.to_json());
         m.insert("search-query".into(), p.search_query.to_json());
+        m.insert("selection-copied".into(), p.selection_copied.to_json());
         m.insert("speaker-count".into(), p.speaker_count.to_json());
         m.insert(
             "speakers".into(),
@@ -18352,8 +18506,10 @@ impl slint::ComponentHandle for TranscriptWindow {
 
 // ---- TrayMenuWindow
 struct TrayMenuWindowProps {
+    keyboard_index: i32,
     pause_resume_label: slint::SharedString,
     quit_label: slint::SharedString,
+    session_paused: bool,
     session_running: bool,
     show_hide_label: slint::SharedString,
     stop_label: slint::SharedString,
@@ -18361,8 +18517,10 @@ struct TrayMenuWindowProps {
 impl Default for TrayMenuWindowProps {
     fn default() -> Self {
         Self {
+            keyboard_index: <i32>::from_json(&serde_json::json!(-1.0)).unwrap_or_default(),
             pause_resume_label: Default::default(),
             quit_label: Default::default(),
+            session_paused: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             session_running: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             show_hide_label: Default::default(),
             stop_label: Default::default(),
@@ -18396,6 +18554,13 @@ impl TrayMenuWindow {
         super::send(inner.snapshot());
         Ok(Self(inner))
     }
+    pub fn set_keyboard_index(&self, value: i32) {
+        self.0.base.send_prop("keyboard-index", value.to_json());
+        self.0.props.borrow_mut().keyboard_index = value;
+    }
+    pub fn get_keyboard_index(&self) -> i32 {
+        self.0.props.borrow().keyboard_index.clone()
+    }
     pub fn set_pause_resume_label(&self, value: slint::SharedString) {
         self.0.base.send_prop("pause-resume-label", value.to_json());
         self.0.props.borrow_mut().pause_resume_label = value;
@@ -18409,6 +18574,13 @@ impl TrayMenuWindow {
     }
     pub fn get_quit_label(&self) -> slint::SharedString {
         self.0.props.borrow().quit_label.clone()
+    }
+    pub fn set_session_paused(&self, value: bool) {
+        self.0.base.send_prop("session-paused", value.to_json());
+        self.0.props.borrow_mut().session_paused = value;
+    }
+    pub fn get_session_paused(&self) -> bool {
+        self.0.props.borrow().session_paused.clone()
     }
     pub fn set_session_running(&self, value: bool) {
         self.0.base.send_prop("session-running", value.to_json());
@@ -18469,8 +18641,10 @@ impl RemoteObject for TrayMenuWindowInner {
     fn snapshot(&self) -> Value {
         let p = self.props.borrow();
         let mut m = serde_json::Map::new();
+        m.insert("keyboard-index".into(), p.keyboard_index.to_json());
         m.insert("pause-resume-label".into(), p.pause_resume_label.to_json());
         m.insert("quit-label".into(), p.quit_label.to_json());
+        m.insert("session-paused".into(), p.session_paused.to_json());
         m.insert("session-running".into(), p.session_running.to_json());
         m.insert("show-hide-label".into(), p.show_hide_label.to_json());
         m.insert("stop-label".into(), p.stop_label.to_json());
@@ -18479,6 +18653,7 @@ impl RemoteObject for TrayMenuWindowInner {
     fn apply_set(&self, name: &str, value: &Value) -> Result<(), String> {
         let mut p = self.props.borrow_mut();
         match name {
+            "keyboard-index" => p.keyboard_index = <i32>::from_json(value).ok_or("bad value")?,
             _ => return Err(format!("not settable: {name}")),
         }
         Ok(())
@@ -18581,6 +18756,7 @@ struct WizardWindowProps {
     setup_action: i32,
     setup_busy: bool,
     setup_detail: slint::SharedString,
+    stealth_effective: bool,
     stealth_on: bool,
     step: i32,
     strata_tune_minutes: i32,
@@ -18634,6 +18810,7 @@ impl Default for WizardWindowProps {
             setup_action: Default::default(),
             setup_busy: Default::default(),
             setup_detail: Default::default(),
+            stealth_effective: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             stealth_on: Default::default(),
             step: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             strata_tune_minutes: Default::default(),
@@ -18958,6 +19135,13 @@ impl WizardWindow {
     }
     pub fn get_setup_detail(&self) -> slint::SharedString {
         self.0.props.borrow().setup_detail.clone()
+    }
+    pub fn set_stealth_effective(&self, value: bool) {
+        self.0.base.send_prop("stealth-effective", value.to_json());
+        self.0.props.borrow_mut().stealth_effective = value;
+    }
+    pub fn get_stealth_effective(&self) -> bool {
+        self.0.props.borrow().stealth_effective.clone()
     }
     pub fn set_stealth_on(&self, value: bool) {
         self.0.base.send_prop("stealth-on", value.to_json());
@@ -19600,6 +19784,7 @@ impl RemoteObject for WizardWindowInner {
         m.insert("setup-action".into(), p.setup_action.to_json());
         m.insert("setup-busy".into(), p.setup_busy.to_json());
         m.insert("setup-detail".into(), p.setup_detail.to_json());
+        m.insert("stealth-effective".into(), p.stealth_effective.to_json());
         m.insert("stealth-on".into(), p.stealth_on.to_json());
         m.insert("step".into(), p.step.to_json());
         m.insert(

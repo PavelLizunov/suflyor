@@ -11,6 +11,7 @@ Item {
   property var win
   property var service
   property int openMenus: 0
+  property int readingSelections: 0
   property real pendingRestoreY: -1
   property bool restoringScroll: false
   function maybeRestoreScroll() {
@@ -39,7 +40,7 @@ Item {
   property bool autoCloseEnabled: false
   property bool autoClosePaused: false
   property real idleSecondsRemaining: 0
-  readonly property bool idleHeld: interactionPoint.active || header.dragging || openMenus > 0
+  readonly property bool idleHeld: interactionPoint.active || header.dragging || openMenus > 0 || readingSelections > 0
     || answerScrollBar.pressed || selectionScrollBar.pressed || definition.holdingScroll
   function interact() { if (root.win) root.win.interacted() }
 
@@ -65,15 +66,28 @@ Item {
   function p(name, fallback) { return root.win ? root.win.prop(name, fallback) : fallback }
   function set(name, value) { if (root.win && root.service) root.service.client.set(root.win.winId, name, value) }
   function call(name, args, done) { if (root.win && root.service) root.service.client.call(root.win.winId, name, args || [], done) }
-  function submit() {
-    if (root.p("followup-busy", false) || root.p("followup-text", "") === "") return
-    root.call("followup-submitted", [root.p("followup-text", "")])
-    root.set("followup-text", "")
+  property bool submitting: false
+  function submit(draft) {
+    if (!root.win || !root.service || root.submitting || root.p("followup-busy", false) || !draft.trim()) return
+    root.submitting = true
+    root.call("followup-submitted", [draft], function(accepted, error) {
+      root.submitting = false
+      if (!error && accepted && root.p("followup-text", "") === draft)
+        root.set("followup-text", "")
+    })
   }
 
   readonly property bool selecting: p("select-mode", false)
   readonly property bool capturing: p("capture-pending", false)
   readonly property bool memoryVisible: p("marked-count", 0) >= 1 || capturing
+  readonly property string voiceNotice: p("voice-notice", "")
+  readonly property string audioNotice: voiceNotice || (p("speak-error", false) && service
+    ? service.tr("Read-aloud is unavailable. Check the installed voice and try again.", []) : "")
+  readonly property bool compact: height < Commons.Style.space(320)
+    || ((memoryVisible || audioNotice !== "") && height < Commons.Style.space(420))
+  readonly property bool definitionOnly: definition.visible && compact
+  readonly property bool showTrigger: !definition.visible && p("trigger-label", "") !== ""
+    && p("trigger-label", "").toLowerCase() !== p("tile-title", "Untitled tile").toLowerCase()
   readonly property real gutter: Commons.Style.space(14)
   readonly property string triggerTone: p("trigger-tone", "accent")
   readonly property color triggerColor: {
@@ -103,64 +117,56 @@ Item {
     clip: true
     ColumnLayout {
       anchors.fill: parent
-      anchors.margins: Commons.Style.spacing.xxl
-      spacing: Commons.Style.spacing.lg
+      anchors.margins: root.compact ? Commons.Style.spacing.sm : Commons.Style.spacing.xxl
+      spacing: root.compact ? Commons.Style.spacing.xs : Commons.Style.spacing.lg
       Tile.Header {
         id: header
         Layout.fillWidth: true
         view: root
       }
-      Ui.PanelSeparator { Layout.fillWidth: true }
       Tile.Label {
+        visible: header.statusBelow
         Layout.fillWidth: true
-        visible: root.p("speak-error", false)
-        text: root.service.tr("Read-aloud is unavailable. Check the installed voice and try again.", [])
-        color: Commons.Color.urgent
+        text: header.statusText
+        font.pixelSize: Commons.Style.font.caption
+        font.bold: header.stealthState === 2
+        color: header.stealthState === 2 ? Commons.Color.urgent : Commons.Color.foreground
       }
-      Rectangle {
-        visible: root.p("question-text", "") !== ""
+      Ui.PanelSeparator { Layout.fillWidth: true; visible: !root.compact }
+      RowLayout {
         Layout.fillWidth: true
-        implicitHeight: question.implicitHeight + Commons.Style.spacing.sm * 2
-        color: Commons.Style.selectedAccentFill
-        radius: Commons.Style.cornerRadius
-        Tile.Label {
-          id: question
-          x: Commons.Style.spacing.lg
-          y: Commons.Style.spacing.sm
-          width: parent.width - x * 2
-          text: root.p("question-text", "")
-          font.bold: true
-          maximumLineCount: root.height <= Commons.Style.space(240) ? 2 : 5
-          elide: Text.ElideRight
-        }
-      }
-      Row {
-        visible: !definition.visible && root.p("trigger-label", "") !== "" && root.p("trigger-label", "").toLowerCase() !== root.p("tile-title", "Untitled tile").toLowerCase()
-        Layout.fillWidth: true
-        Rectangle {
-          width: Math.min(trigger.implicitWidth + Commons.Style.spacing.lg * 2, parent.width)
-          height: Commons.Style.space(22)
-          radius: Commons.Style.cornerRadius
-          color: Commons.Util.alpha(root.triggerColor, Commons.Style.selectedFillAlpha)
-          border.color: root.triggerColor
+        visible: root.audioNotice !== ""
+        spacing: Commons.Style.spacing.sm
+        Controls.ScrollView {
+          Layout.fillWidth: true
+          Layout.minimumWidth: 0
+          Layout.preferredHeight: Math.min(feedback.implicitHeight, Commons.Style.space(root.compact ? 38 : 62))
+          contentWidth: availableWidth
+          clip: true
+          Controls.ScrollBar.horizontal.policy: Controls.ScrollBar.AlwaysOff
+          Controls.ScrollBar.vertical: Controls.ScrollBar { id: noticeScroll }
           Tile.Label {
-            id: trigger
-            anchors.fill: parent
-            anchors.leftMargin: Commons.Style.spacing.lg
-            anchors.rightMargin: Commons.Style.spacing.lg
-            text: root.p("trigger-label", "")
+            id: feedback
+            width: parent ? Math.max(0, parent.width - noticeScroll.width) : 0
+            text: root.audioNotice
             font.pixelSize: Commons.Style.font.caption
-            font.bold: true
-            color: root.triggerColor
-            elide: Text.ElideRight
-            wrapMode: Text.NoWrap
-            verticalAlignment: Text.AlignVCenter
+            color: Commons.Color.foreground
+            Accessible.role: Accessible.AlertMessage
+          }
+        }
+        Tile.ActionButton {
+          iconName: "x"
+          label: root.service ? root.service.tr("Dismiss audio message", []) : ""
+          onClicked: {
+            if (root.voiceNotice !== "") root.set("voice-notice", "")
+            else root.set("speak-error", false)
           }
         }
       }
       Controls.ScrollView {
         id: answer
-        visible: !root.selecting
+        visible: !root.selecting && !root.definitionOnly
+        clip: true
         Layout.fillWidth: true
         Layout.fillHeight: true
         Layout.minimumHeight: 0
@@ -182,19 +188,88 @@ Item {
             if (root.pendingRestoreY >= 0) Qt.callLater(root.maybeRestoreScroll)
           }
         }
-        Tile.MarkdownBlocks {
+        // Scroll the full prompt with the response. A long prompt should
+        // neither evict the answer on small tiles nor lose its last lines.
+        Column {
           width: Math.max(0, answer.availableWidth - root.gutter)
-          bottomPadding: root.p("speak-active", false) ? Commons.Style.space(44) : 0
-          view: root
+          spacing: Commons.Style.spacing.lg
+          Rectangle {
+            visible: root.p("question-text", "") !== ""
+            width: parent.width
+            height: question.implicitHeight + Commons.Style.spacing.sm * 2
+            color: Commons.Style.selectedAccentFill
+            radius: Commons.Style.cornerRadius
+            Tile.Label {
+              id: question
+              x: Commons.Style.spacing.lg
+              y: Commons.Style.spacing.sm
+              width: Math.max(0, parent.width - x * 2)
+              text: root.p("question-text", "")
+              font.bold: true
+            }
+          }
+          RowLayout {
+            visible: root.showTrigger || header.sourceBelow
+            width: parent.width
+            spacing: Commons.Style.spacing.lg
+            Rectangle {
+              visible: root.showTrigger
+              Layout.preferredWidth: trigger.implicitWidth + Commons.Style.spacing.lg * 2
+              Layout.maximumWidth: parent.width
+              Layout.minimumWidth: 0
+              implicitHeight: Math.max(Commons.Style.space(22), trigger.implicitHeight + Commons.Style.spacing.xs * 2)
+              radius: Commons.Style.cornerRadius
+              color: Commons.Util.alpha(root.triggerColor, Commons.Style.selectedFillAlpha)
+              border.color: root.triggerColor
+              Tile.Label {
+                id: trigger
+                anchors.fill: parent
+                anchors.leftMargin: Commons.Style.spacing.lg
+                anchors.rightMargin: Commons.Style.spacing.lg
+                text: root.p("trigger-label", "")
+                font.pixelSize: Commons.Style.font.caption
+                font.bold: true
+                color: root.triggerColor
+                elide: Text.ElideRight
+                wrapMode: Text.NoWrap
+                verticalAlignment: Text.AlignVCenter
+              }
+            }
+            Tile.Label {
+              visible: header.sourceBelow
+              Layout.fillWidth: true
+              Layout.minimumWidth: 0
+              text: header.sourceText
+              font.pixelSize: Commons.Style.font.caption
+              color: Commons.Util.alpha(Commons.Color.foreground, 0.86)
+              horizontalAlignment: Text.AlignRight
+            }
+            Item { visible: !header.sourceBelow; Layout.fillWidth: true }
+          }
+          Tile.MarkdownBlocks {
+            width: parent.width
+            view: root
+          }
         }
       }
       Tile.TermPanel {
         id: definition
         visible: root.p("term-path", []).length > 0 && !root.selecting
         Layout.fillWidth: true
-        Layout.minimumHeight: Commons.Style.space(68)
-        Layout.maximumHeight: Math.min(Commons.Style.space(200), root.height * (root.p("speak-active", false) ? 0.35 : 0.5))
+        // On a short tile, Close definition takes the reader back to the
+        // same answer and scroll offset, leaving the player and draft usable.
+        Layout.fillHeight: root.definitionOnly
+        Layout.minimumHeight: root.definitionOnly ? 0 : Commons.Style.space(68)
+        Layout.maximumHeight: root.definitionOnly ? root.height
+          : Math.min(Commons.Style.space(200), root.height * (root.p("speak-active", false) ? 0.35 : 0.5))
         view: root
+      }
+      Tile.Label {
+        visible: root.selecting && !root.capturing && root.p("select-shortened", false)
+        Layout.fillWidth: true
+        text: root.service.tr("Only the beginning is shown. Switch to Rich view for the full answer.", [])
+        color: Commons.Color.urgent
+        font.pixelSize: Commons.Style.font.caption
       }
       Flickable {
         id: selection
@@ -211,7 +286,7 @@ Item {
         Controls.TextArea.flickable: Tile.SelectableText {
           service: root.service
           onInteracted: root.interact()
-          onMenuOpenChanged: root.openMenus += menuOpen ? 1 : -1
+          onReadingChanged: root.readingSelections += reading ? 1 : -1
           text: root.p("select-text", "")
           onCapture: function(anchor, cursor) { root.call("capture-selection", [-1, anchor, cursor]) }
         }
@@ -230,7 +305,6 @@ Item {
       Tile.FollowupRow {
         visible: root.p("convo-id", -1) >= 0
         Layout.fillWidth: true
-        Layout.rightMargin: root.gutter
         view: root
       }
       Tile.Label {
@@ -240,7 +314,7 @@ Item {
         Layout.fillWidth: true
         text: root.autoClosePaused ? root.service.tr("Auto-close paused", [])
           : root.service.tr("Closes in {} s", [root.idleSecondsRemaining.toLocaleString(Qt.locale(root.service.locale), "f", 1)])
-        color: !root.autoClosePaused && root.idleSecondsRemaining <= 5 ? Commons.Color.urgent : Commons.Color.muted
+        color: !root.autoClosePaused && root.idleSecondsRemaining <= 5 ? Commons.Color.urgent : Commons.Util.alpha(Commons.Color.foreground, 0.86)
         font.pixelSize: Commons.Style.font.caption
         horizontalAlignment: Text.AlignRight
         wrapMode: Text.NoWrap

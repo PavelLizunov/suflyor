@@ -58,7 +58,10 @@ fn run_local_ocr(bgra: &[u8], width: u32, height: u32) -> anyhow::Result<String>
 }
 
 /// Tile text for an OCR failure the user can fix, in the UI language.
-fn ocr_failure_text(failure: &overlay_backend::ocr::OcrFailure, ui_is_ru: bool) -> String {
+pub(super) fn ocr_failure_text(
+    failure: &overlay_backend::ocr::OcrFailure,
+    ui_is_ru: bool,
+) -> String {
     use overlay_backend::ocr::OcrFailure;
     match (failure, ui_is_ru) {
         (OcrFailure::MissingLanguageData(packages), true) => format!(
@@ -97,10 +100,11 @@ fn spawn_vision_notice(
     };
     if let Err(error) = events.spawn_tile_full(
         TileSpec {
-            question: if is_ru {
-                "Скриншот"
-            } else {
-                "Screenshot"
+            question: match (source, is_ru) {
+                ("ocr_unavailable", true) => "Текст с экрана",
+                ("ocr_unavailable", false) => "Screen text",
+                (_, true) => "Скриншот",
+                (_, false) => "Screenshot",
             }
             .into(),
             answer: if is_ru { ru } else { en }.into(),
@@ -212,6 +216,32 @@ pub(crate) fn fire_f8_vision_capture(
         state.session_gen
     };
     let ocr_ready = matches!(mode, vision::VisionMode::Ocr) && local_ocr_available();
+    // slurp cannot disclose a change of destination before selection. Both
+    // Linux installers require Tesseract. If it disappears, keep the OCR
+    // command local even when a separate model is configured for screenshots.
+    #[cfg(target_os = "linux")]
+    if mode == vision::VisionMode::Ocr {
+        if !ocr_ready {
+            spawn_vision_notice(
+                events,
+                cfg,
+                "ocr_unavailable",
+                "Нет Tesseract. Установите tesseract, tesseract-data-rus и tesseract-data-eng. Снимок не отправлен.",
+                "Tesseract is missing. Install tesseract, tesseract-data-rus and tesseract-data-eng. No image was sent.",
+            );
+            return;
+        }
+        if let Err(failure) = overlay_backend::ocr::check_default_language_data() {
+            spawn_vision_notice(
+                events,
+                cfg,
+                "ocr_unavailable",
+                &ocr_failure_text(&failure, true),
+                &ocr_failure_text(&failure, false),
+            );
+            return;
+        }
+    }
     let (ep, mlx_pending) = {
         let config = cfg.read();
         (
@@ -226,6 +256,15 @@ pub(crate) fn fire_f8_vision_capture(
             endpoint,
             mlx_pending,
         }
+    } else if mode == vision::VisionMode::Ocr {
+        spawn_vision_notice(
+            events,
+            cfg,
+            "ocr_unavailable",
+            "Для чтения с экрана установите Tesseract в разделе «Компоненты» или выберите модель в разделе «Скриншоты».",
+            "To read screen text, install Tesseract in Components or choose a model in Screenshots.",
+        );
+        return;
     } else {
         spawn_vision_notice(
             events,
@@ -273,7 +312,7 @@ pub(crate) fn fire_f8_vision_capture(
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let worker = std::thread::spawn(move || {
             let mut hidden = slint_replay::win32::hide_own_windows();
-            let result = slint_replay::native::screen::capture_region(|| {
+            let result = slint_replay::native::screen::capture_region(mode, || {
                 // Tiles can appear while slurp waits for the user's selection.
                 for window in slint_replay::win32::hide_own_windows() {
                     if !hidden.iter().any(|(id, _)| *id == window.0) {
@@ -402,6 +441,10 @@ pub(crate) fn fire_f8_vision_capture(
         win.set_dragging(false);
         win.set_translate_mode(mode == vision::VisionMode::Translate);
         win.set_practice_mode(mode == vision::VisionMode::TestPractice);
+        win.set_ocr_mode(mode == vision::VisionMode::Ocr);
+        win.set_ocr_via_model(
+            mode == vision::VisionMode::Ocr && matches!(&route, CaptureRoute::Model { .. }),
+        );
         // Geometry is set on the still-hidden window, then show() lands it there.
         // GDI frames use physical pixels; ScreenCaptureKit is configured in macOS
         // screen points, matching Slint's logical coordinates on Retina displays.

@@ -33,6 +33,10 @@ export global Metrics {
     out property <length> space-lg: 16px;  // standard frameless-window padding (help/recover/settings/markdown `padding: 16px`)
     out property <length> space-xl: 24px;  // RESERVED — design-doc canonical; no current literal (largest used = 20px wizard)
 
+    // Reserve the entire pointer target, including the transparent track.
+    out property <length> scroll-gutter: 14px;
+    out property <length> target-min: 24px;
+
     // ---- Radius ----
     // Three rounding steps. Controls (chips, pills) round at 10; window /
     // panel cards round at 12. (Small 4px button + code-block rounding is

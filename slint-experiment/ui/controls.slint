@@ -11,12 +11,47 @@
 // reference close); `box` + `glyph` can be overridden only where a row's
 // geometry genuinely demands a different size.
 //
-// NOT used by: the overlay BAR quit (it is one chip in a chip toolbar — must
-// match its 8 sibling chips, not a 30px box) and the SETTINGS close (a labelled
-// full-width action at the bottom of the nav, not a corner). Those two stay in
-// their own contexts but share the same x.svg + danger-hover language.
+// The bar's Quit chip follows the toolbar geometry instead.
 import { Theme } from "theme.slint";
 import { Metrics } from "metrics.slint";
+
+// Both confirmation buttons are keyboard targets. Keep traversal inside the
+// card, including after a pointer click, and leave the underlying editor alone.
+export component ConfirmationKeys inherits FocusScope {
+    callback dismiss();
+    callback cycle();
+    key-pressed(event) => {
+        if event.text == Key.Escape {
+            if !event.repeat { root.dismiss(); }
+            return accept;
+        }
+        if event.text == Key.Tab || event.text == Key.Backtab {
+            root.cycle();
+            return accept;
+        }
+        return reject;
+    }
+}
+
+export component ActionKeys inherits FocusScope {
+    callback activate();
+    in property <length> radius: 5px;
+    in property <color> ring: Theme.accent;
+    width: 100%;
+    height: 100%;
+    key-pressed(event) => {
+        if event.text == Key.Space || event.text == Key.Return {
+            if !event.repeat { root.activate(); }
+            return accept;
+        }
+        return reject;
+    }
+    if root.has-focus: Rectangle {
+        border-radius: root.radius;
+        border-width: 2px;
+        border-color: root.ring;
+    }
+}
 
 export component CloseButton inherits Rectangle {
     in property <length> box: 30px;
@@ -28,6 +63,7 @@ export component CloseButton inherits Rectangle {
 
     accessible-role: button;
     accessible-label: root.a11y;
+    accessible-action-default => { root.clicked(); }
 
     width: root.box;
     height: root.box;
@@ -48,6 +84,8 @@ export component CloseButton inherits Rectangle {
         y: (parent.height - self.height) / 2;
     }
 
+    forward-focus: close-keys;
+    close-keys := ActionKeys { activate => { root.clicked(); } }
     cbta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
@@ -177,6 +215,8 @@ export component SelectableText inherits Rectangle {
     // Scrollable selection fields track the cursor during drags and Page Up/Down.
     in property <length> page-height;
     callback cursor-moved(length);
+    callback cursor-column-moved(length);
+    out property <length> natural-width: root.text == root.source-text ? ti.preferred-width : rendered.preferred-width;
     // When display text differs from source text, show it without a selectable
     // TextInput so clipboard/memory can never receive the display-only rewrite.
     in property <string> source-text: root.text;
@@ -212,13 +252,17 @@ export component SelectableText inherits Rectangle {
             read-only: true;
             single-line: false;
             page-height: root.page-height;
-            cursor-position-changed(pos) => { root.cursor-moved(pos.y); }
+            cursor-position-changed(pos) => {
+                root.cursor-moved(pos.y);
+                root.cursor-column-moved(pos.x);
+            }
             wrap: root.wrap;
             font-size: root.font-size;
             font-weight: root.font-weight;
             font-family: root.mono-family;
             color: root.text-color;
-            selection-background-color: Theme.accent.with-alpha(0.35);
+            selection-background-color: Theme.accent;
+            selection-foreground-color: Theme.on-accent;
             // Cyrillic-layout shim (same as text_ask.slint): Slint binds Ctrl+C/A to
             // the Latin c/a; under a RU layout the physical keys emit с/ф, so the
             // built-in shortcuts die. Latin c/a are handled natively (read-only still
@@ -232,7 +276,7 @@ export component SelectableText inherits Rectangle {
             }
         }
     }
-    Text {
+    rendered := Text {
         visible: root.text != root.source-text;
         width: parent.width;
         text: root.text;

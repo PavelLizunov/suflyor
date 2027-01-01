@@ -89,6 +89,7 @@ export component TextAskWindow inherits Window {
                 spacing: Metrics.space-sm;
                 input := LineEdit {
                     height: Metrics.control-xl;
+                    accessible-label: @tr("Your question");
                     placeholder-text: @tr("Type your question…");
                     text <=> root.query;
                     accepted => { root.fire(); }

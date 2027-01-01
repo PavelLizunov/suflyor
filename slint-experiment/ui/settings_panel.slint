@@ -9,7 +9,7 @@ import { Metrics } from "metrics.slint";
 import { ShortcutKey, ShortcutText } from "shortcuts.slint";
 import { BrandHeaderMark, CloseButton } from "controls.slint";
 import {
-    IconSlot, DarkCheck, SettingsCard,
+    IconSlot, DarkCheck, SettingsCard, SettingsAction, SettingsFieldAction, SettingsActions,
     SettingsComboBox, SettingsLineEdit, SettingsSlider,
     NavGroupHeader, NavItem,
     WrapBlock, LocalModelRow, SettingsRow, SettingsDangerButton,
@@ -189,7 +189,7 @@ export component SettingsWindow inherits Window {
     callback shortcut-cancel();
     changed active-tab => {
         if root.active-tab != 2 && root.shortcut-edit >= 0 { root.shortcut-cancel(); }
-        content-scroll.viewport-y = 0;
+        content-scroll.content-y = 0;
         if root.active-tab == 4 { root.backup-status-requested(); }
         keyboard.focus();
     }
@@ -252,12 +252,12 @@ export component SettingsWindow inherits Window {
     // and cfg.read().groq_api_key (masked: "✓ set (48 chars)" or
     // "❌ unset"). The LineEdit accepts a fresh value; Save fires
     // the corresponding callback which writes to config.json.
-    in-out property <string> ai-bearer-status: "(loading...)";
+    in-out property <string> ai-bearer-status: @tr("loading...");
     in-out property <string> ai-bearer-input: "";
-    in-out property <string> groq-api-key-status: "(loading...)";
+    in-out property <string> groq-api-key-status: @tr("loading...");
     in-out property <string> groq-api-key-input: "";
     in-out property <string> ai-base-url-input: "";
-    in-out property <string> openai-key-status: "(loading...)";
+    in-out property <string> openai-key-status: @tr("loading...");
     in-out property <bool> openai-key-present: false;
     in-out property <bool> openai-provider-active: false;
     in-out property <string> openai-key-input: "";
@@ -269,7 +269,7 @@ export component SettingsWindow inherits Window {
     // settings_ai::REASONING_LEVELS (0 = the model's default, nothing sent).
     in-out property <int> ai-reasoning-index: 0;
     in-out property <int> openai-reasoning-index: 0;
-    in-out property <string> anthropic-key-status: "(loading...)";
+    in-out property <string> anthropic-key-status: @tr("loading...");
     in-out property <bool> anthropic-key-present: false;
     in-out property <bool> anthropic-provider-active: false;
     in-out property <string> anthropic-key-input: "";
@@ -308,7 +308,7 @@ export component SettingsWindow inherits Window {
     in-out property <string> hermes-bridge-token: "";
     in-out property <string> hermes-bridge-host: "127.0.0.1";
     in-out property <bool> hermes-bridge-remote: false;   // true = bind host не loopback → предупреждение
-    in-out property <string> hermes-bridge-status: "выключен";
+    in-out property <string> hermes-bridge-status: @tr("off");
     callback hermes-bridge-toggled(bool);
     callback hermes-bridge-port-save(string);
     callback hermes-bridge-host-save(string);
@@ -422,6 +422,7 @@ export component SettingsWindow inherits Window {
     in-out property <int> tts-rate-index: 1; // 0..4 preset, default «1.0×»
     in-out property <bool> tts-available: false;
     in-out property <string> tts-test-status;
+    in property <int> tts-test-tone: 0;
     in-out property <bool> tts-installing: false;
     in-out property <int> tts-install-phase: 0;
     in-out property <string> tts-install-label;
@@ -1074,31 +1075,43 @@ export component SettingsWindow inherits Window {
                 // the visual order + section grouping changes. Labels
                 // reuse the existing emoji+text @tr msgids verbatim.
                 if root.simple-settings-available: Button {
-                    text: root.active-tab == 18 ? @tr("Advanced settings") : @tr("Back to basic settings");
+                    min-width: 0px;
+                    text: root.active-tab == 18 ? @tr("Advanced settings") : @tr("Basic settings");
                     clicked => { root.active-tab = root.active-tab == 18 ? 10 : 18; root.tab-selected(root.active-tab); }
                 }
                 Button {
+                    min-width: 0px;
                     text: @tr("Setup wizard");
                     clicked => { root.open-wizard-clicked(); }
                 }
                 if root.active-tab == 18: Rectangle { vertical-stretch: 1; }
-                // Scrollable nav so the «X Close» button below ALWAYS stays
-                // visible no matter how many items the sidebar holds. The new
-                // «Компоненты» item tipped the fixed list past the window height,
-                // pushing Close off the bottom (design review #2).
-                if root.active-tab != 18: ScrollView {
+                // The scrollbar expands on hover. Its entire pointer target
+                // stays outside both the highlight and the navigation button.
+                if root.active-tab != 18: Rectangle {
                     vertical-stretch: 1;
+                    navigation := ScrollView {
+                    content-width: self.visible-width;
+                    function reveal(start: length, extent: length) {
+                        if start + navigation.content-y < 0px {
+                            navigation.content-y = -start;
+                        } else if start + extent + navigation.content-y > navigation.visible-height {
+                            navigation.content-y = navigation.visible-height - start - extent;
+                        }
+                    }
                     VerticalLayout {
+                        padding-right: Metrics.scroll-gutter;
                         spacing: 2px;
                 NavGroupHeader { label: @tr("SESSION"); }
                 NavItem {
                     label: @tr("Profile + context"); icon: @image-url("../assets/icons/user.svg"); tab-index: 10;
                     active: root.active-tab == 10;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
                     label: @tr("Coaching"); icon: @image-url("../assets/icons/coach.svg"); tab-index: 1;
                     active: root.active-tab == 1;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
 
@@ -1106,41 +1119,49 @@ export component SettingsWindow inherits Window {
                 NavItem {
                     label: @tr("Components"); icon: @image-url("../assets/icons/update.svg"); tab-index: 15;
                     active: root.active-tab == 15;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
                     label: @tr("AI models"); icon: @image-url("../assets/icons/ai.svg"); tab-index: 11;
                     active: root.active-tab == 11;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
                     label: @tr("Screenshots"); icon: @image-url("../assets/icons/camera.svg"); tab-index: 17;
                     active: root.active-tab == 17;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
                     label: @tr("STT"); icon: @image-url("../assets/icons/stt.svg"); tab-index: 12;
                     active: root.active-tab == 12;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
                     label: @tr("TTS"); icon: @image-url("../assets/icons/voice.svg"); tab-index: 5;
                     active: root.active-tab == 5;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
                     label: @tr("Auto-tiles"); icon: @image-url("../assets/icons/tiles.svg"); tab-index: 7;
                     active: root.active-tab == 7;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
                     label: @tr("Knowledge base"); icon: @image-url("../assets/icons/knowledge.svg"); tab-index: 9;
                     active: root.active-tab == 9;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
                     label: @tr("Hermes"); icon: @image-url("../assets/icons/ai.svg"); tab-index: 16;
                     active: root.active-tab == 16;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
 
@@ -1148,74 +1169,46 @@ export component SettingsWindow inherits Window {
                 NavItem {
                     label: @tr("Audio"); icon: @image-url("../assets/icons/audio.svg"); tab-index: 6;
                     active: root.active-tab == 6;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
                     label: @tr("Interface"); icon: @image-url("../assets/icons/monitor.svg"); tab-index: 3;
                     active: root.active-tab == 3;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
                     label: @tr("Hotkeys"); icon: @image-url("../assets/icons/kb.svg"); tab-index: 2;
                     active: root.active-tab == 2;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
                     label: @tr("Stealth"); icon: @image-url("../assets/icons/stealth.svg"); tab-index: 0;
                     active: root.active-tab == 0;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
                     label: @tr("Updates"); icon: @image-url("../assets/icons/update.svg"); tab-index: 4;
                     active: root.active-tab == 4;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
                     label: @tr("Diagnostics"); icon: @image-url("../assets/icons/diag.svg"); tab-index: 13;
                     active: root.active-tab == 13;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
                     label: @tr("Memory"); icon: @image-url("../assets/icons/bubble.svg"); tab-index: 14;
                     active: root.active-tab == 14;
+                    reveal(start, extent) => { navigation.reveal(start, extent); }
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                     }
-                }
-                Rectangle {
-                    // Unified close — x.svg icon (matches the bar Quit, tile X,
-                    // archive X, "Написать" X) + a "Close" label, since this one
-                    // sits at the bottom of the nav rather than in a corner.
-                    // Danger tint on hover.
-                    height: 32px;
-                    border-radius: Metrics.radius-field;
-                    border-width: Metrics.border-thin;
-                    border-color: closeta.has-hover ? Theme.danger.with-alpha(0.55) : Theme.border-strong;
-                    background: closeta.has-hover ? Theme.danger.with-alpha(0.13) : transparent;
-                    animate background, border-color { duration: Metrics.motion-fast; }
-                    HorizontalLayout {
-                        alignment: center;
-                        spacing: 7px;
-                        VerticalLayout {
-                            alignment: center;
-                            Image {
-                                source: @image-url("../assets/icons/x.svg");
-                                colorize: Theme.text-secondary;
-                                width: 12px;
-                                height: 12px;
-                                image-fit: contain;
-                            }
-                        }
-                        Text {
-                            text: @tr("Close");
-                            font-size: Metrics.font-body;
-                            color: Theme.text-secondary;
-                            vertical-alignment: center;
-                        }
-                    }
-                    closeta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.close-clicked(); }
                     }
                 }
             }
@@ -1246,11 +1239,16 @@ export component SettingsWindow inherits Window {
                 padding: Metrics.space-lg;
                 padding-bottom: Metrics.space-md;
                 spacing: Metrics.space-md;
-                Text {
-                    text: tab-name-for(root.active-tab);
-                    font-size: Metrics.font-heading;
-                    font-weight: 700;
-                    color: Theme.text-primary;
+                HorizontalLayout {
+                    padding-right: closer.width + Metrics.space-xs;
+                    Text {
+                        min-width: 0px;
+                        wrap: word-wrap;
+                        text: tab-name-for(root.active-tab);
+                        font-size: Metrics.font-heading;
+                        font-weight: 700;
+                        color: Theme.text-primary;
+                    }
                 }
                 Rectangle { background: Theme.border; height: 1px; }
             }
@@ -1401,78 +1399,60 @@ export component SettingsWindow inherits Window {
                         for row in [
                             { label: @tr("AI (answers)"), level: root.diag-ai-level, detail: root.diag-ai-detail },
                             { label: @tr("Speech recognition (STT)"), level: root.diag-stt-level, detail: root.diag-stt-detail },
-                            { label: @tr("Screenshots"), level: root.diag-vision-level, detail: root.diag-vision-detail == "" ? @tr("off") : root.diag-vision-detail },
+                            { label: @tr("Screenshots"), level: root.diag-vision-level, detail: root.diag-vision-detail == "" ? @tr("Off") : root.diag-vision-detail },
                             { label: @tr("Microphone"), level: root.diag-mic-level, detail: root.diag-mic-detail == "" ? @tr("default") : root.diag-mic-detail },
                             { label: @tr("System audio"), level: root.diag-sys-level, detail: root.diag-sys-detail == "" ? @tr("default") : root.diag-sys-detail },
                             // Detail precedence is load-bearing: registering (level 3) → conflict (failed non-empty) → ok list → unavailable. Keep `failed` checked BEFORE `detail` so a conflict is never hidden behind the registered list.
                             { label: @tr("Global hotkeys"), level: root.diag-hotkeys-level, detail: root.diag-hotkeys-level == 3 ? @tr("registering…") : (root.diag-hotkeys-failed != "" ? @tr("conflict: {}", root.diag-hotkeys-failed) : (root.diag-hotkeys-detail != "" ? root.diag-hotkeys-detail : @tr("hotkey system unavailable"))) },
-                            { label: @tr("Stealth"), level: 3, detail: root.diag-stealth-on ? @tr("on — verify with a screen-share preview") : @tr("off") },
-                        ] : HorizontalLayout {
-                            min-height: detail-text.preferred-height + 8px;
-                            padding: Metrics.space-xs;
-                            spacing: 10px;
-                            Text {
-                                text: row.label;
-                                font-size: Metrics.font-label;
-                                font-weight: 600;
-                                color: Theme.text-primary;
-                                width: 150px;
+                            { label: @tr("Stealth"), level: 3, detail: root.diag-stealth-on ? @tr("On. Check the screen-sharing preview.") : @tr("Off") },
+                        ] : WrapBlock {
+                            spacing: Metrics.space-xs;
+                            HorizontalLayout {
+                                spacing: Metrics.space-sm;
+                                Text {
+                                    text: row.label;
+                                    font-size: Metrics.font-label;
+                                    font-weight: 600;
+                                    color: Theme.text-primary;
+                                    wrap: word-wrap;
+                                    horizontal-stretch: 1;
+                                }
+                                if row.level != 3 : Text {
+                                    text: row.level == 0 ? @tr("Working")
+                                        : row.level == -1 ? @tr("Checking…")
+                                        : row.level == 1 ? @tr("No signal")
+                                        : row.level == 2 ? @tr("Not set up")
+                                        : @tr("Error");
+                                    font-size: Metrics.font-label;
+                                    font-weight: 700;
+                                    color: row.level == 0 ? Theme.success
+                                        : row.level == 1 ? Theme.warning
+                                        : row.level == -1 ? Theme.text-secondary : Theme.danger;
+                                    horizontal-alignment: right;
+                                }
                             }
-                            Text {
-                                text: row.level == 0 ? @tr("Ready")
-                                    : row.level == -1 ? @tr("checking…")
-                                    : row.level == 1 ? @tr("No signal")
-                                    : row.level == 2 ? @tr("Not configured")
-                                    : row.level == 4 ? @tr("Error")
-                                    : "—";
-                                font-size: Metrics.font-label;
-                                font-weight: 700;
-                                width: 100px;
-                                color: row.level == 0 ? Theme.success
-                                    : row.level == 1 ? Theme.warning
-                                    : (row.level == 2 || row.level == 4) ? Theme.danger
-                                    : Theme.text-muted;
-                            }
-                            detail-text := Text {
+                            if row.detail != "" && row.detail != row.label
+                                && !(row.level == 0 && (row.detail == @tr("OK") || row.detail == @tr("Done") || row.detail == @tr("Working")))
+                                && !(row.level == -1 && row.detail == @tr("Checking…")) : Text {
                                 text: row.detail;
                                 font-size: Metrics.font-label;
                                 color: Theme.text-secondary;
                                 wrap: word-wrap;
-                                horizontal-stretch: 1;
                             }
                         }
-                        Rectangle { height: 4px; }
-                        HorizontalLayout {
-                            spacing: Metrics.space-sm;
-                            Button {
-                                min-width: 0px;
-                                preferred-width: 0px;
-                                horizontal-stretch: 1;
-                                text: @tr("Check all");
-                                clicked => { root.diagnostics-check-all-clicked(); }
-                            }
-                            Button {
-                                min-width: 0px;
-                                preferred-width: 0px;
-                                horizontal-stretch: 1;
-                                text: @tr("Copy report");
-                                clicked => { root.diagnostics-copy-report-clicked(); }
-                            }
-                            Button {
-                                min-width: 0px;
-                                preferred-width: 0px;
-                                horizontal-stretch: 1;
-                                text: @tr("Collect logs");
-                                clicked => { root.diagnostics-collect-logs-clicked(); }
-                            }
-                            if root.diag-copied : Text {
-                                text: root.diag-copied ? @tr("copied") : "";
-                                horizontal-stretch: 0;
-                                font-size: Metrics.font-label;
-                                font-weight: 700;
-                                color: Theme.success;
-                                vertical-alignment: center;
-                            }
+                        SettingsActions {
+                            first: @tr("Check all");
+                            first-clicked => { root.diagnostics-check-all-clicked(); }
+                            second: @tr("Copy report");
+                            second-clicked => { root.diagnostics-copy-report-clicked(); }
+                            third: @tr("Collect logs");
+                            third-clicked => { root.diagnostics-collect-logs-clicked(); }
+                        }
+                        if root.diag-copied : Text {
+                            text: @tr("copied");
+                            font-size: Metrics.font-label;
+                            font-weight: 700;
+                            color: Theme.success;
                         }
                         Text {
                             text: @tr("“Check all” pings AI + STT, records the mic, and plays a test tone to verify system-audio capture. Speak during the check to see the mic level — you don't need to play anything yourself.");
@@ -1818,7 +1798,8 @@ export component SettingsWindow inherits Window {
                         if root.tts-test-status != "" : Text {
                             text: root.tts-test-status;
                             font-size: Metrics.font-label;
-                            color: Theme.danger;
+                            color: root.tts-test-tone == 2 ? Theme.danger
+                                : root.tts-test-tone == 1 ? Theme.success : Theme.text-primary;
                             wrap: word-wrap;
                         }
                         }
@@ -1837,25 +1818,14 @@ export component SettingsWindow inherits Window {
                             color: Theme.text-muted;
                             wrap: word-wrap;
                         }
-                        HorizontalLayout {
-                            spacing: Metrics.space-sm;
-                            Button {
-                                text: root.update-checking
-                                    ? @tr("Checking…")
-                                    : @tr("Check for updates");
-                                enabled: !root.update-checking;
-                                clicked => {
-                                    root.check-updates-clicked();
-                                }
-                            }
-                            // Shown only when a newer release was found.
-                            if root.update-available : Button {
-                                text: Platform.is-linux ? @tr("Open release page") : Platform.is-macos ? @tr("Download and open disk image") : @tr("Update now");
-                                enabled: !root.update-checking;
-                                clicked => {
-                                    root.install-update-clicked();
-                                }
-                            }
+                        SettingsActions {
+                            first: root.update-checking ? @tr("Checking…") : @tr("Check for updates");
+                            first-enabled: !root.update-checking;
+                            first-clicked => { root.check-updates-clicked(); }
+                            second: !root.update-available ? "" : Platform.is-linux ? @tr("Open release page")
+                                : Platform.is-macos ? @tr("Download and open disk image") : @tr("Update now");
+                            second-enabled: root.update-available && !root.update-checking;
+                            second-clicked => { root.install-update-clicked(); }
                         }
                         // Result line: "up to date" / "vX available" / errors.
                         if root.update-status != "" : Text {
@@ -1897,14 +1867,14 @@ export component SettingsWindow inherits Window {
                             }
                         }
                         HorizontalLayout {
-                            Button {
-                                text: @tr("Export settings (incl. keys)…");
+                            SettingsAction {
+                                caption: @tr("Export settings (incl. keys)…");
                                 clicked => { root.export-profile-clicked(); }
                             }
                         }
                         HorizontalLayout {
-                            Button {
-                                text: @tr("Import settings…");
+                            SettingsAction {
+                                caption: @tr("Import settings…");
                                 clicked => { root.import-profile-clicked(); }
                             }
                         }
@@ -1920,14 +1890,14 @@ export component SettingsWindow inherits Window {
                             wrap: word-wrap;
                         }
                         HorizontalLayout {
-                            Button {
-                                text: @tr("Export server settings…");
+                            SettingsAction {
+                                caption: @tr("Export server settings…");
                                 clicked => { root.export-server-settings-clicked(); }
                             }
                         }
                         HorizontalLayout {
-                            Button {
-                                text: @tr("Import server settings…");
+                            SettingsAction {
+                                caption: @tr("Import server settings…");
                                 clicked => { root.import-server-settings-clicked(); }
                             }
                         }
@@ -2095,8 +2065,8 @@ export component SettingsWindow inherits Window {
                             wrap: word-wrap;
                         }
                         HorizontalLayout {
-                            Button {
-                                text: @tr("Test microphone (3s record)");
+                            SettingsAction {
+                                caption: @tr("Test microphone (3s record)");
                                 enabled: !root.audio-devices-loading && !root.audio-devices-failed && !root.mic-devices-empty
                                     && (!root.mic-device-missing || (Platform.is-macos && root.macos-mic-fallback));
                                 clicked => { root.mic-test-clicked(); }
@@ -2180,15 +2150,10 @@ export component SettingsWindow inherits Window {
                         }
                         // v0.15.0 — recordings retention policy (was a fixed
                         // "last 10 sessions"). Applied at the next session start.
-                        HorizontalLayout {
-                            spacing: Metrics.space-sm;
-                            Text {
-                                text: @tr("Keep recordings:");
-                                font-size: Metrics.font-label;
-                                color: Theme.text-secondary;
-                                vertical-alignment: center;
-                            }
+                        SettingsRow {
+                            label: @tr("Keep recordings:");
                             SettingsComboBox {
+                                min-width: 0px;
                                 model: [@tr("all (no limit)"), @tr("last N sessions"), @tr("last N days")];
                                 current-index <=> root.retention-mode;
                                 selected(v) => {
@@ -2227,6 +2192,9 @@ export component SettingsWindow inherits Window {
                         HorizontalLayout {
                             spacing: Metrics.space-sm;
                             Text {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                wrap: word-wrap;
                                 text: @tr("Keep logs (0 = no limit):");
                                 font-size: Metrics.font-label;
                                 color: Theme.text-secondary;
@@ -2242,6 +2210,9 @@ export component SettingsWindow inherits Window {
                         HorizontalLayout {
                             spacing: Metrics.space-sm;
                             Text {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                wrap: word-wrap;
                                 text: @tr("Logs disk cap, MB (0 = no limit):");
                                 font-size: Metrics.font-label;
                                 color: Theme.text-secondary;
@@ -2267,53 +2238,67 @@ export component SettingsWindow inherits Window {
                         spacing: 10px;
                         SettingsCard {
                             title: @tr("In use now");
-                            for row in root.active-rows : HorizontalLayout {
-                                spacing: 10px;
-                                VerticalLayout {
-                                    alignment: center;
-                                    Rectangle {
-                                        width: 10px;
-                                        height: 10px;
-                                        border-radius: 5px;
-                                        background: row.installed ? Theme.success : Theme.warning;
+                            for row in root.active-rows : Rectangle {
+                                min-width: 0px;
+                                min-height: max(info.height, setup.y + setup.height);
+                                preferred-height: self.min-height;
+                                private property <bool> narrow: self.width < 294px;
+                                horizontal-stretch: 1;
+                                info := HorizontalLayout {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: parent.narrow ? parent.width : max(0px, parent.width - setup.width - Metrics.space-sm);
+                                    height: max(32px, self.preferred-height);
+                                    spacing: Metrics.space-sm;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 10px;
+                                            height: 10px;
+                                            border-radius: 5px;
+                                            background: row.installed ? Theme.success : Theme.warning;
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        horizontal-stretch: 1;
+                                        Text {
+                                            text: row.name;
+                                            font-size: Metrics.font-body;
+                                            font-weight: 600;
+                                            color: Theme.text-primary;
+                                            wrap: word-wrap;
+                                        }
+                                        Text {
+                                            text: row.installed ? row.detail : row.hint;
+                                            font-size: Metrics.font-caption;
+                                            color: Theme.text-muted;
+                                            wrap: word-wrap;
+                                        }
                                     }
                                 }
-                                VerticalLayout {
-                                    alignment: center;
-                                    horizontal-stretch: 1;
-                                    Text {
-                                        text: row.name;
-                                        font-size: Metrics.font-body;
-                                        font-weight: 600;
-                                        color: Theme.text-primary;
-                                        wrap: word-wrap;
-                                    }
-                                    Text {
-                                        text: row.installed ? row.detail : row.hint;
-                                        font-size: Metrics.font-caption;
-                                        color: Theme.text-muted;
-                                        wrap: word-wrap;
-                                    }
-                                }
-                                if !row.installed && row.jump-tab >= 0 : VerticalLayout {
-                                    alignment: center;
-                                    horizontal-stretch: 0;
-                                    Button {
-                                        width: 132px;
+                                setup := VerticalLayout {
+                                    private property <bool> side-by-side: !parent.narrow;
+                                    x: parent.narrow ? 0px : parent.width - self.width;
+                                    y: parent.narrow ? info.height + Metrics.space-xs : 0px;
+                                    width: parent.narrow ? parent.width : 132px;
+                                    height: self.preferred-height;
+                                    if !row.installed && row.jump-tab >= 0 : Button {
                                         text: @tr("Set up");
                                         clicked => {
                                             root.active-tab = row.jump-tab;
                                             root.tab-selected(row.jump-tab);
                                         }
                                     }
-                                }
-                                if row.installed : Text {
-                                    text: @tr("set up");
-                                    font-size: Metrics.font-label;
-                                    font-weight: 600;
-                                    color: Theme.success;
-                                    vertical-alignment: center;
-                                    horizontal-stretch: 0;
+                                    if row.installed : Text {
+                                        text: @tr("set up");
+                                        font-size: Metrics.font-label;
+                                        font-weight: 600;
+                                        color: Theme.success;
+                                        height: setup.side-by-side ? 32px : self.preferred-height;
+                                        horizontal-alignment: setup.side-by-side ? right : left;
+                                        vertical-alignment: center;
+                                    }
                                 }
                             }
                         }
@@ -2327,20 +2312,23 @@ export component SettingsWindow inherits Window {
                         for row[idx] in root.component-rows : Rectangle {
                             background: Theme.bg-surface;
                             border-radius: Metrics.radius-field;
-                            border-width: 1px;
+                            border-width: Metrics.border-thin;
                             border-color: Theme.border;
-                            // min-height (not fixed) so a long where-to-install
-                            // hint that wraps to 2 lines grows the card instead of
-                            // clipping (design review #8). Vertical padding keeps
-                            // wrapped text off the borders.
-                            min-height: 50px;
-                            HorizontalLayout {
-                                padding-left: Metrics.space-md;
-                                padding-right: Metrics.space-md;
-                                padding-top: Metrics.space-sm;
-                                padding-bottom: Metrics.space-sm;
-                                spacing: 10px;
-                                // A layout ignores `y`; the wrapper centres the dot on the row.
+                            min-width: 0px;
+                            private property <bool> working: idx == root.component-busy-index;
+                            private property <bool> show-actions: !self.working && !row.installed
+                                && (row.installable || (row.needed && row.jump-tab >= 0));
+                            private property <bool> narrow: self.width < 330px;
+                            min-height: max(50px, max(summary.y + summary.height, commands.y + commands.height) + Metrics.space-sm);
+                            preferred-height: self.min-height;
+
+                            summary := HorizontalLayout {
+                                x: Metrics.space-md;
+                                y: Metrics.space-sm;
+                                width: max(0px, parent.width - 2 * Metrics.space-md
+                                    - (parent.show-actions && !parent.narrow ? commands.width + Metrics.space-sm : 0px));
+                                height: max(34px, self.preferred-height);
+                                spacing: Metrics.space-sm;
                                 VerticalLayout {
                                     alignment: center;
                                     Rectangle {
@@ -2360,39 +2348,49 @@ export component SettingsWindow inherits Window {
                                         color: Theme.text-primary;
                                         wrap: word-wrap;
                                     }
-                                    Text {
-                                        text: row.installed
-                                            ? (row.detail != "" ? row.detail : @tr("installed"))
-                                            : row.hint;
+                                    if (row.installed ? row.detail : row.hint) != "" : Text {
+                                        text: row.installed ? row.detail : row.hint;
                                         font-size: Metrics.font-caption;
                                         color: Theme.text-muted;
                                         wrap: word-wrap;
                                     }
+                                    if idx == root.component-busy-index : Text {
+                                        text: root.component-busy-phase == 1 ? @tr("Preparing…")
+                                            : root.component-busy-phase == 2 ? @tr("Downloading: {}…", root.component-busy-label)
+                                            : root.component-busy-phase == 3 ? @tr("Verifying: {}…", root.component-busy-label)
+                                            : root.component-busy-phase == 4 ? @tr("Unpacking: {}…", root.component-busy-label)
+                                            : root.component-busy-phase == 5 ? @tr("{} — already installed", root.component-busy-label)
+                                            : root.component-busy-phase == 6 ? @tr("Voices installed")
+                                            : root.component-busy-phase == 7 ? @tr("Installed partially; failed: {}", root.component-busy-label)
+                                            : root.component-busy-phase == 9 ? @tr("{} — download failed (retry later)", root.component-busy-label)
+                                            : root.component-busy-phase == 10 ? @tr("Downloading the engine (~53 MB)…")
+                                            : root.component-busy-phase == 11 ? @tr("Verifying…")
+                                            : root.component-busy-phase == 12 ? @tr("Unpacking…")
+                                            : root.component-busy-phase == 13 ? @tr("Text recognition already installed")
+                                            : root.component-busy-phase == 14 ? @tr("Text recognition installed")
+                                            : @tr("Couldn't install — check the connection and retry.");
+                                        font-size: Metrics.font-label;
+                                        color: Theme.accent;
+                                        wrap: word-wrap;
+                                    }
+                                    if idx != root.component-busy-index
+                                        && !(row.installable && !row.installed)
+                                        && !(row.needed && row.jump-tab >= 0 && !row.installed) : Text {
+                                        text: row.installed ? @tr("installed") : row.needed ? @tr("not installed") : @tr("not needed");
+                                        font-size: Metrics.font-label;
+                                        font-weight: 600;
+                                        color: row.installed ? Theme.success : Theme.text-muted;
+                                        wrap: word-wrap;
+                                    }
                                 }
-                                // Action / status (right). Install in progress for
-                                // THIS row → live status; light installer not yet
-                                // installed → inline «Установить»; otherwise the
-                                // installed / not-installed label.
-                                if idx == root.component-busy-index : Text {
-                                    text: root.component-busy-phase == 1 ? @tr("Preparing…")
-                                        : root.component-busy-phase == 2 ? @tr("Downloading: {}…", root.component-busy-label)
-                                        : root.component-busy-phase == 3 ? @tr("Verifying: {}…", root.component-busy-label)
-                                        : root.component-busy-phase == 4 ? @tr("Unpacking: {}…", root.component-busy-label)
-                                        : root.component-busy-phase == 5 ? @tr("{} — already installed", root.component-busy-label)
-                                        : root.component-busy-phase == 6 ? @tr("Voices installed")
-                                        : root.component-busy-phase == 7 ? @tr("Installed partially; failed: {}", root.component-busy-label)
-                                        : root.component-busy-phase == 9 ? @tr("{} — download failed (retry later)", root.component-busy-label)
-                                        : root.component-busy-phase == 10 ? @tr("Downloading the engine (~53 MB)…")
-                                        : root.component-busy-phase == 11 ? @tr("Verifying…")
-                                        : root.component-busy-phase == 12 ? @tr("Unpacking…")
-                                        : root.component-busy-phase == 13 ? @tr("Text recognition already installed")
-                                        : root.component-busy-phase == 14 ? @tr("Text recognition installed")
-                                        : @tr("Couldn't install — check the connection and retry.");
-                                    font-size: Metrics.font-label;
-                                    color: Theme.accent;
-                                    vertical-alignment: center;
-                                    horizontal-stretch: 0;
-                                }
+                            }
+
+                            commands := VerticalLayout {
+                                x: parent.narrow ? Metrics.space-md : parent.width - self.width - Metrics.space-md;
+                                y: parent.narrow && parent.show-actions ? summary.y + summary.height + Metrics.space-sm : Metrics.space-sm;
+                                width: 132px;
+                                height: self.preferred-height;
+                                spacing: Metrics.space-xs;
                                 if idx != root.component-busy-index && row.installable && !row.installed : VerticalLayout {
                                     alignment: center;
                                     horizontal-stretch: 0;
@@ -2404,10 +2402,6 @@ export component SettingsWindow inherits Window {
                                         }
                                     }
                                 }
-                                // Heavy components (engine / model / STT) NOT yet
-                                // installed → «Открыть» jumps to their dedicated
-                                // panel where the full installer (progress + cancel)
-                                // lives. Once installed they show «установлено» below.
                                 if idx != root.component-busy-index
                                     && !row.installed
                                     && row.needed
@@ -2422,18 +2416,6 @@ export component SettingsWindow inherits Window {
                                             root.tab-selected(row.jump-tab);
                                         }
                                     }
-                                }
-                                // Anything with no pending action → status label
-                                // (installed = green «установлено»; otherwise grey).
-                                if idx != root.component-busy-index
-                                    && !(row.installable && !row.installed)
-                                    && !(row.needed && row.jump-tab >= 0 && !row.installed) : Text {
-                                    text: row.installed ? @tr("installed") : row.needed ? @tr("not installed") : @tr("not needed");
-                                    font-size: Metrics.font-label;
-                                    font-weight: 600;
-                                    color: row.installed ? Theme.success : Theme.text-muted;
-                                    vertical-alignment: center;
-                                    horizontal-stretch: 0;
                                 }
                             }
                         }
@@ -2453,8 +2435,8 @@ export component SettingsWindow inherits Window {
                             wrap: word-wrap;
                         }
                         if !root.diar-models-installed : HorizontalLayout {
-                            Button {
-                                text: root.diar-installing ? @tr("Installing…") : @tr("Install speaker models");
+                            SettingsAction {
+                                caption: root.diar-installing ? @tr("Installing…") : @tr("Install speaker models");
                                 enabled: !root.diar-installing;
                                 clicked => { root.diar-install-clicked(); }
                             }
@@ -2489,7 +2471,7 @@ export component SettingsWindow inherits Window {
                             }
                             Text {
                                 text: @tr("Works with any speech recognition backend. Archive and recording settings are unchanged.");
-                                color: Theme.text-muted;
+                                color: Theme.text-secondary;
                                 font-size: Metrics.font-label;
                                 wrap: word-wrap;
                             }
@@ -2507,7 +2489,7 @@ export component SettingsWindow inherits Window {
                             }
                             Text {
                                 text: @tr("Applies to auto-tiles and the question queue from the next session. Frequent answers bypass the detector.");
-                                color: Theme.text-muted;
+                                color: Theme.text-secondary;
                                 font-size: Metrics.font-label;
                                 wrap: word-wrap;
                             }
@@ -2521,7 +2503,7 @@ export component SettingsWindow inherits Window {
                                 spacing: Metrics.space-sm;
                                 Text {
                                     text: @tr("Clear questions go straight through. T-Decision checks uncertain phrases. The model uses about 1 or 2.5 GB of memory during a session.");
-                                    color: Theme.text-muted;
+                                    color: Theme.text-secondary;
                                     font-size: Metrics.font-label;
                                     wrap: word-wrap;
                                 }
@@ -2553,7 +2535,9 @@ export component SettingsWindow inherits Window {
                                         : root.semantic-job-state == 2 ? @tr("Patching metadata...")
                                         : root.semantic-job-state == 3 ? @tr("Cancelling...")
                                         : root.semantic-job-state == 4 ? @tr("Deleting model...")
-                                        : root.semantic-model-state == 2 ? @tr("Model installed; install llama-server in Local AI")
+                                        : root.semantic-model-state == 2 ? (Platform.is-macos
+                                        ? @tr("T-Decision is installed but llama-server is missing. Use Fast rules to detect questions.")
+                                        : @tr("T-Decision needs llama-server. AI models → Download models includes it with Gemma 4 12B (about 7 GB)."))
                                         : root.semantic-model-state == 1 ? @tr("Installed")
                                         : root.semantic-model-state == 3 ? @tr("Model needs verification")
                                         : @tr("Not installed");
@@ -2742,25 +2726,18 @@ export component SettingsWindow inherits Window {
                             placeholder-text: @tr("profile name");
                             accessible-label: @tr("profile name");
                         }
-                        HorizontalLayout {
-                            spacing: Metrics.space-sm;
-                            Button {
-                                min-width: 0px;
-                                horizontal-stretch: 1;
-                                text: @tr("Rename");
-                                enabled: root.profile-ready && root.active-profile-index >= 0 && root.profile-name-input != "";
-                                clicked => { root.profile-rename(root.profile-name-input); }
-                            }
-                            Button {
-                                min-width: 0px;
-                                horizontal-stretch: 1;
-                                text: @tr("Move to trash");
-                                enabled: root.profile-ready && root.active-profile-index >= 0;
-                                clicked => { root.profile-delete(); }
-                            }
+                        SettingsActions {
+                            first: @tr("Rename");
+                            first-enabled: root.profile-ready && root.active-profile-index >= 0 && root.profile-name-input != "";
+                            first-clicked => { root.profile-rename(root.profile-name-input); }
+                            second: @tr("Move to trash");
+                            second-enabled: root.profile-ready && root.active-profile-index >= 0;
+                            second-clicked => { root.profile-delete(); }
                         }
-                        HorizontalLayout {
-                            spacing: Metrics.space-sm;
+                        SettingsFieldAction {
+                            action: @tr("Add profile");
+                            action-enabled: root.profile-ready && (root.profile-template-index > 0 || root.profile-name-input != "");
+                            activated => { root.profile-add(root.profile-name-input); }
                             SettingsComboBox {
                                 min-width: 0px;
                                 horizontal-stretch: 1;
@@ -2768,17 +2745,11 @@ export component SettingsWindow inherits Window {
                                 model: root.profile-templates;
                                 current-index <=> root.profile-template-index;
                             }
-                            Button {
-                                text: @tr("Add profile");
-                                enabled: root.profile-ready && (root.profile-template-index > 0 || root.profile-name-input != "");
-                                clicked => { root.profile-add(root.profile-name-input); }
-                            }
                         }
                         if root.deleted-profiles.length > 0 : VerticalLayout {
                             spacing: Metrics.space-xs;
-                            HorizontalLayout {
-                                spacing: Metrics.space-sm;
-                                Text { text: @tr("Trash"); color: Theme.text-muted; vertical-alignment: center; }
+                            SettingsRow {
+                                label: @tr("Trash");
                                 SettingsComboBox {
                                     min-width: 0px;
                                     horizontal-stretch: 1;
@@ -2787,26 +2758,22 @@ export component SettingsWindow inherits Window {
                                     current-index <=> root.restore-profile-index;
                                     selected => { root.profile-trash-confirm = 0; }
                                 }
-                                Button {
-                                    text: @tr("Restore");
-                                    enabled: root.profile-ready;
-                                    clicked => {
-                                        root.profile-trash-confirm = 0;
-                                        root.profile-restore(root.restore-profile-index);
-                                    }
-                                }
-                                Button {
-                                    text: @tr("Delete permanently");
-                                    enabled: root.profile-ready;
-                                    clicked => { root.profile-trash-confirm = 1; }
-                                }
-                                if root.deleted-profiles.length > 1 : Button {
-                                    text: @tr("Empty trash");
-                                    enabled: root.profile-ready;
-                                    clicked => { root.profile-trash-confirm = 2; }
-                                }
                             }
-                            if root.profile-trash-confirm != 0 : HorizontalLayout {
+                            SettingsActions {
+                                first: @tr("Restore");
+                                first-enabled: root.profile-ready;
+                                first-clicked => {
+                                    root.profile-trash-confirm = 0;
+                                    root.profile-restore(root.restore-profile-index);
+                                }
+                                second: @tr("Delete permanently");
+                                second-enabled: root.profile-ready;
+                                second-clicked => { root.profile-trash-confirm = 1; }
+                                third: root.deleted-profiles.length > 1 ? @tr("Empty trash") : "";
+                                third-enabled: root.profile-ready;
+                                third-clicked => { root.profile-trash-confirm = 2; }
+                            }
+                            if root.profile-trash-confirm != 0 : WrapBlock {
                                 spacing: Metrics.space-sm;
                                 Text {
                                     text: root.profile-trash-confirm == 2
@@ -2835,7 +2802,7 @@ export component SettingsWindow inherits Window {
                                 }
                             }
                         }
-                        if root.profile-dirty : HorizontalLayout {
+                        if root.profile-dirty : WrapBlock {
                             spacing: Metrics.space-sm;
                             Text { text: @tr("Unsaved changes"); color: Theme.warning; vertical-alignment: center; horizontal-stretch: 1; }
                             Button {
@@ -2861,40 +2828,17 @@ export component SettingsWindow inherits Window {
                             vertical-stretch: 1;
                             placeholder-text: @tr("e.g. SRE interview; brief answers, AWS examples.");
                         }
-                        HorizontalLayout {
-                            spacing: Metrics.space-sm;
-                            vertical-stretch: 0;
-                            height: 32px;
-                            // Phase E6 v43 — voice dictation toggle.
-                            Button {
-                                min-width: 0px;
-                                preferred-width: 0px;
-                                horizontal-stretch: 1;
-                                enabled: root.profile-idle || root.profile-task == ProfileTask.recording;
-                                text: root.profile-task == ProfileTask.transcribing ? @tr("Transcribing…")
-                                    : root.profile-task == ProfileTask.recording ? @tr("Stop recording")
-                                    : @tr("Dictate");
-                                clicked => { root.context-dictate-clicked(); }
-                            }
-                            Button {
-                                min-width: 0px;
-                                preferred-width: 0px;
-                                horizontal-stretch: 1;
-                                text: @tr("Save context");
-                                enabled: root.profile-idle;
-                                clicked => { root.meeting-context-save(root.meeting-context-input); }
-                            }
-                            // Phase E6 v43 — structure the context via AI.
-                            Button {
-                                min-width: 0px;
-                                preferred-width: 0px;
-                                horizontal-stretch: 1;
-                                text: root.profile-task == ProfileTask.structuring
-                                    ? @tr("Structuring…")
-                                    : @tr("Structure via AI");
-                                enabled: root.profile-idle;
-                                clicked => { root.context-process-clicked(); }
-                            }
+                        SettingsActions {
+                            first: root.profile-task == ProfileTask.transcribing ? @tr("Transcribing…")
+                                : root.profile-task == ProfileTask.recording ? @tr("Stop recording") : @tr("Dictate");
+                            first-enabled: root.profile-idle || root.profile-task == ProfileTask.recording;
+                            first-clicked => { root.context-dictate-clicked(); }
+                            second: @tr("Save context");
+                            second-enabled: root.profile-idle;
+                            second-clicked => { root.meeting-context-save(root.meeting-context-input); }
+                            third: root.profile-task == ProfileTask.structuring ? @tr("Structuring…") : @tr("Structure via AI");
+                            third-enabled: root.profile-idle;
+                            third-clicked => { root.context-process-clicked(); }
                         }
                         }
                         SettingsCard {
@@ -2907,7 +2851,7 @@ export component SettingsWindow inherits Window {
                         }
                         profile-link := SettingsLineEdit { input-type: password; placeholder-text: @tr("vpnctl subscription link (if needed)"); accessible-label: @tr("vpnctl subscription link (if needed)"); enabled: !root.call-draft-busy; }
                         SettingsLineEdit { text <=> root.call-seed; placeholder-text: @tr("What is the call about, and what do you want to achieve?"); accessible-label: @tr("What is the call about, and what do you want to achieve?"); enabled: !root.call-draft-busy; }
-                        Button { text: root.call-draft-busy ? @tr("Preparing draft…") : @tr("Draft a profile with vpnctl"); enabled: !root.call-draft-busy && root.call-seed != ""; clicked => { root.draft-call-profile(profile-link.text, root.call-seed); profile-link.text = ""; } }
+                        SettingsAction { caption: root.call-draft-busy ? @tr("Preparing draft…") : @tr("Draft a profile with vpnctl"); enabled: !root.call-draft-busy && root.call-seed != ""; clicked => { root.draft-call-profile(profile-link.text, root.call-seed); profile-link.text = ""; } }
                         if root.call-draft-status != "": Text { text: root.call-draft-status; wrap: word-wrap; color: Theme.text-secondary; }
                         if root.call-draft-context != "" || root.call-draft-name != "": VerticalLayout {
                             spacing: Metrics.space-sm;
@@ -2929,26 +2873,15 @@ export component SettingsWindow inherits Window {
                                 placeholder-text: @tr("draft context");
                                 accessible-label: @tr("draft context");
                             }
-                            HorizontalLayout {
-                                spacing: Metrics.space-sm;
-                                Button {
-                                    min-width: 0px;
-                                    preferred-width: 0px;
-                                    horizontal-stretch: 1;
-                                    text: @tr("Use this call profile");
-                                    enabled: !root.call-draft-busy && root.call-draft-name != "" && root.call-draft-context != "";
-                                    clicked => { root.use-call-draft(root.call-draft-name, root.call-draft-context); }
-                                }
-                                Button {
-                                    min-width: 0px;
-                                    preferred-width: 0px;
-                                    horizontal-stretch: 1;
-                                    text: @tr("Discard draft");
-                                    clicked => {
-                                        root.call-draft-name = "";
-                                        root.call-draft-context = "";
-                                        root.call-draft-status = "";
-                                    }
+                            SettingsActions {
+                                first: @tr("Use this call profile");
+                                first-enabled: !root.call-draft-busy && root.call-draft-name != "" && root.call-draft-context != "";
+                                first-clicked => { root.use-call-draft(root.call-draft-name, root.call-draft-context); }
+                                second: @tr("Discard draft");
+                                second-clicked => {
+                                    root.call-draft-name = "";
+                                    root.call-draft-context = "";
+                                    root.call-draft-status = "";
                                 }
                             }
                         }
@@ -2993,39 +2926,23 @@ export component SettingsWindow inherits Window {
                         if !Platform.is-macos : VerticalLayout {
                             spacing: Metrics.space-xs;
                             Text { text: @tr("Choose a model source"); color: Theme.text-secondary; font-size: Metrics.font-label; }
-                            HorizontalLayout {
-                                spacing: Metrics.space-sm;
-                                Button {
-                                    text: @tr("On this PC");
-                                    primary: !root.model-advanced-open && root.model-source-page == 0;
-                                    horizontal-stretch: 1;
-                                    min-width: 0px;
-                                    clicked => { root.model-advanced-open = false; root.model-source-browse(0); }
-                                }
-                                Button {
-                                    text: @tr("Download models");
-                                    primary: !root.model-advanced-open && root.model-source-page == 3;
-                                    horizontal-stretch: 1;
-                                    min-width: 0px;
-                                    clicked => { root.model-advanced-open = false; root.model-source-browse(3); }
-                                }
+                            sources-local := SettingsActions {
+                                single-column: (self.width - Metrics.space-sm) / 2 < max(self.needed, sources-remote.needed);
+                                first: @tr("On this PC");
+                                first-primary: !root.model-advanced-open && root.model-source-page == 0;
+                                first-clicked => { root.model-advanced-open = false; root.model-source-browse(0); }
+                                second: @tr("Download models");
+                                second-primary: !root.model-advanced-open && root.model-source-page == 3;
+                                second-clicked => { root.model-advanced-open = false; root.model-source-browse(3); }
                             }
-                            HorizontalLayout {
-                                spacing: Metrics.space-sm;
-                                Button {
-                                    text: @tr("Servers");
-                                    primary: !root.model-advanced-open && (root.model-source-page == 1 || root.model-source-page == 4);
-                                    horizontal-stretch: 1;
-                                    min-width: 0px;
-                                    clicked => { root.model-advanced-open = false; root.model-source-browse(4); }
-                                }
-                                Button {
-                                    text: @tr("Cloud services");
-                                    primary: !root.model-advanced-open && root.model-source-page == 2;
-                                    horizontal-stretch: 1;
-                                    min-width: 0px;
-                                    clicked => { root.model-advanced-open = false; root.model-source-browse(2); }
-                                }
+                            sources-remote := SettingsActions {
+                                single-column: sources-local.single-column;
+                                first: @tr("Servers");
+                                first-primary: !root.model-advanced-open && (root.model-source-page == 1 || root.model-source-page == 4);
+                                first-clicked => { root.model-advanced-open = false; root.model-source-browse(4); }
+                                second: @tr("Cloud services");
+                                second-primary: !root.model-advanced-open && root.model-source-page == 2;
+                                second-clicked => { root.model-advanced-open = false; root.model-source-browse(2); }
                             }
                         }
                         if !Platform.is-macos && root.model-source-page == 1 : Button {
@@ -3071,13 +2988,13 @@ export component SettingsWindow inherits Window {
                                     clicked => { root.model-search = ""; }
                                 }
                             }
-                            if root.show-model-catalogue && root.model-source-page == 3 && root.hub-search-available : Button {
-                                text: @tr("Find a specific local model");
+                            if root.show-model-catalogue && root.model-source-page == 3 && root.hub-search-available : SettingsAction {
+                                caption: @tr("Find a specific local model");
                                 enabled: !root.builtin-busy && !root.strata-busy;
                                 clicked => { root.open-model-search(root.model-search); }
                             }
                             if root.local-choice-status != "" : Text { text: root.local-choice-status; font-size: Metrics.font-label; color: Theme.accent; wrap: word-wrap; }
-                            if root.show-model-catalogue && root.model-source-page == 3 && root.basalt-quarantine-size != "" : HorizontalLayout {
+                            if root.show-model-catalogue && root.model-source-page == 3 && root.basalt-quarantine-size != "" : WrapBlock {
                                 spacing: Metrics.space-sm;
                                 Text {
                                     text: @tr("Rejected Basalt downloads take {}.", root.basalt-quarantine-size);
@@ -3087,8 +3004,8 @@ export component SettingsWindow inherits Window {
                                     vertical-alignment: center;
                                     horizontal-stretch: 1;
                                 }
-                                if !root.basalt-quarantine-pending : Button {
-                                    text: @tr("Delete rejected downloads");
+                                if !root.basalt-quarantine-pending : SettingsAction {
+                                    caption: @tr("Delete rejected downloads");
                                     enabled: !root.builtin-busy && !root.strata-busy;
                                     clicked => { root.basalt-quarantine-clear(); }
                                 }
@@ -3101,17 +3018,12 @@ export component SettingsWindow inherits Window {
                                     font-size: Metrics.font-label;
                                     color: Theme.warning;
                                 }
-                                HorizontalLayout {
-                                    spacing: Metrics.space-sm;
-                                    Button {
-                                        text: @tr("Delete permanently");
-                                        enabled: !root.builtin-busy && !root.strata-busy;
-                                        clicked => { root.basalt-quarantine-confirm(true); }
-                                    }
-                                    Button {
-                                        text: @tr("Cancel");
-                                        clicked => { root.basalt-quarantine-confirm(false); }
-                                    }
+                                SettingsActions {
+                                    first: @tr("Delete permanently");
+                                    first-enabled: !root.builtin-busy && !root.strata-busy;
+                                    first-clicked => { root.basalt-quarantine-confirm(true); }
+                                    second: @tr("Cancel");
+                                    second-clicked => { root.basalt-quarantine-confirm(false); }
                                 }
                             }
                             if root.show-model-catalogue && root.catalogue-note != "" : Text { text: root.catalogue-note; font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
@@ -3208,6 +3120,7 @@ export component SettingsWindow inherits Window {
                                 Button {
                                     primary: true;
                                     text: @tr("Manage Ninitux AI");
+                                    enabled: !root.server-busy && !root.builtin-busy && !root.strata-busy;
                                     clicked => { root.open-subscription-wizard(); }
                                 }
                             }
@@ -3225,6 +3138,7 @@ export component SettingsWindow inherits Window {
                                 Button {
                                     primary: true;
                                     text: @tr("Manage Ninitux AI");
+                                    enabled: !root.server-busy && !root.builtin-busy && !root.strata-busy;
                                     clicked => { root.open-subscription-wizard(); }
                                 }
                             }
@@ -3388,22 +3302,19 @@ export component SettingsWindow inherits Window {
                                     background: Theme.accent;
                                 }
                             }
-                            HorizontalLayout {
-                                spacing: 6px;
-                                Button {
-                                    text: @tr("Download / Resume");
-                                    enabled: !root.mlx-text-checking && !root.mlx-text-busy && !root.mlx-vision-busy && !root.mlx-text-installed;
-                                    clicked => { root.mlx-text-download(); }
-                                }
-                                if root.mlx-text-busy : Button {
-                                    text: @tr("Cancel");
-                                    clicked => { root.mlx-text-cancel(); }
-                                }
-                                Button {
-                                    text: @tr("Enable for text");
-                                    enabled: root.mlx-text-installed && !root.mlx-text-checking && !root.mlx-text-busy && (!root.mlx-text-active || root.mlx-text-failed);
-                                    clicked => { root.mlx-text-enable(); }
-                                }
+                            if root.mlx-text-busy : Button {
+                                text: @tr("Cancel");
+                                clicked => { root.mlx-text-cancel(); }
+                            }
+                            if !root.mlx-text-busy && !root.mlx-text-installed : SettingsAction {
+                                caption: @tr("Download / Resume");
+                                enabled: !root.mlx-text-checking && !root.mlx-text-busy && !root.mlx-vision-busy && !root.mlx-text-installed;
+                                clicked => { root.mlx-text-download(); }
+                            }
+                            if !root.mlx-text-busy && root.mlx-text-installed && (!root.mlx-text-active || root.mlx-text-failed) : SettingsAction {
+                                caption: @tr("Enable for text");
+                                enabled: root.mlx-text-installed && !root.mlx-text-checking && !root.mlx-text-busy && (!root.mlx-text-active || root.mlx-text-failed);
+                                clicked => { root.mlx-text-enable(); }
                             }
                         }
                         if Platform.is-macos : Rectangle { background: Theme.border; height: 1px; }
@@ -3424,20 +3335,18 @@ export component SettingsWindow inherits Window {
                                 color: Theme.text-secondary;
                                 wrap: word-wrap;
                             }
-                            HorizontalLayout {
-                                spacing: 6px;
+                            SettingsFieldAction {
+                                action: @tr("Save");
+                                action-enabled: root.ai-bearer-input != "";
+                                activated => {
+                                    root.ai-bearer-save(root.ai-bearer-input);
+                                    root.ai-bearer-input = "";
+                                }
                                 SettingsLineEdit {
-                                    placeholder-text: @tr("paste new bearer token then Save");
+                                    placeholder-text: @tr("Paste the access token");
                                     text <=> root.ai-bearer-input;
                                     input-type: password;
                                     horizontal-stretch: 1;
-                                }
-                                Button {
-                                    text: @tr("Save");
-                                    clicked => {
-                                        root.ai-bearer-save(root.ai-bearer-input);
-                                        root.ai-bearer-input = "";
-                                    }
                                 }
                             }
                             Text {
@@ -3446,18 +3355,15 @@ export component SettingsWindow inherits Window {
                                 color: Theme.text-secondary;
                                 wrap: word-wrap;
                             }
-                            HorizontalLayout {
-                                spacing: 6px;
+                            SettingsFieldAction {
+                                action: @tr("Save");
+                                activated => {
+                                    root.ai-base-url-save(root.ai-base-url-input);
+                                }
                                 SettingsLineEdit {
                                     placeholder-text: @tr("http://your.bridge.host:PORT/v1");
                                     text <=> root.ai-base-url-input;
                                     horizontal-stretch: 1;
-                                }
-                                Button {
-                                    text: @tr("Save");
-                                    clicked => {
-                                        root.ai-base-url-save(root.ai-base-url-input);
-                                    }
                                 }
                             }
                             Text {
@@ -3466,8 +3372,11 @@ export component SettingsWindow inherits Window {
                                 color: Theme.text-secondary;
                                 wrap: word-wrap;
                             }
-                            HorizontalLayout {
-                                spacing: 6px;
+                            SettingsFieldAction {
+                                action: @tr("refresh");
+                                activated => {
+                                    root.ai-models-refresh();
+                                }
                                 HostComboBox {
                                     model: root.ai-models;
                                     host-index: root.ai-model-index;
@@ -3475,12 +3384,6 @@ export component SettingsWindow inherits Window {
                                     selected => {
                                         root.ai-model-index = self.current-index;
                                         root.ai-model-selected(self.current-value);
-                                    }
-                                }
-                                Button {
-                                    text: @tr("refresh");
-                                    clicked => {
-                                        root.ai-models-refresh();
                                     }
                                 }
                             }
@@ -3497,17 +3400,17 @@ export component SettingsWindow inherits Window {
                                 current-index <=> root.ai-reasoning-index;
                                 picked(index) => { root.ai-reasoning-changed(index); }
                             }
-                            if Platform.is-macos : HorizontalLayout {
+                            if Platform.is-macos : WrapBlock {
                                 spacing: 6px;
-                                Button {
-                                    text: @tr("Test AI bridge connection");
+                                SettingsAction {
+                                    caption: @tr("Test AI bridge connection");
                                     clicked => { root.ai-bridge-test-clicked(); }
                                 }
                                 if root.ai-bridge-test-result != "" : Text {
                                     text: root.ai-bridge-test-result;
                                     font-size: Metrics.font-label;
                                     color: Theme.accent;
-                                    vertical-alignment: center;
+                                    wrap: word-wrap;
                                 }
                             }
                             DarkCheck {
@@ -3563,7 +3466,7 @@ export component SettingsWindow inherits Window {
                                 checked <=> root.openai-use-for-vision;
                                 toggled(v) => { root.openai-draft-dirty = true; root.direct-apply-status = ""; }
                             }
-                            Button { text: @tr("Test OpenAI connection"); clicked => { root.ai-bridge-test-clicked(); } }
+                            SettingsAction { caption: @tr("Test OpenAI connection"); clicked => { root.ai-bridge-test-clicked(); } }
                             Button {
                                 primary: true;
                                 text: @tr("Apply");
@@ -3635,7 +3538,7 @@ export component SettingsWindow inherits Window {
                                 checked <=> root.anthropic-use-for-vision;
                                 toggled(v) => { root.anthropic-draft-dirty = true; root.direct-apply-status = ""; }
                             }
-                            Button { text: @tr("Test Anthropic connection"); clicked => { root.ai-bridge-test-clicked(); } }
+                            SettingsAction { caption: @tr("Test Anthropic connection"); clicked => { root.ai-bridge-test-clicked(); } }
                             Button {
                                 primary: true;
                                 text: @tr("Apply");
@@ -3681,25 +3584,22 @@ export component SettingsWindow inherits Window {
                                 wrap: word-wrap;
                             }
                             Text { text: root.codex-auth-status; font-size: Metrics.font-label; color: Theme.text-secondary; wrap: word-wrap; }
-                            HorizontalLayout {
-                                spacing: 6px;
-                                Button {
-                                    text: root.codex-auth-busy ? @tr("Connecting...") : @tr("Connect ChatGPT");
-                                    enabled: !root.codex-auth-busy && !root.codex-models-busy;
-                                    clicked => { root.codex-connect-clicked(); }
-                                }
-                                Button {
-                                    text: @tr("Disconnect");
-                                    clicked => { root.codex-disconnect-clicked(); }
-                                }
+                            SettingsActions {
+                                first: root.codex-auth-busy ? @tr("Connecting...") : @tr("Connect ChatGPT");
+                                first-enabled: !root.codex-auth-busy && !root.codex-models-busy;
+                                first-clicked => { root.codex-connect-clicked(); }
+                                second: @tr("Disconnect");
+                                second-clicked => { root.codex-disconnect-clicked(); }
                             }
                             Text {
                                 text: @tr("Account model:");
                                 font-size: Metrics.font-label;
                                 color: Theme.text-secondary;
                             }
-                            HorizontalLayout {
-                                spacing: 6px;
+                            SettingsFieldAction {
+                                action: root.codex-models-busy ? @tr("loading...") : @tr("refresh");
+                                action-enabled: !root.codex-auth-busy && !root.codex-models-busy;
+                                activated => { root.codex-models-refresh(); }
                                 HostComboBox {
                                     model: root.codex-model-labels;
                                     host-index: root.codex-model-index;
@@ -3709,11 +3609,6 @@ export component SettingsWindow inherits Window {
                                         root.codex-model-index = self.current-index;
                                         root.codex-model-selected(self.current-index);
                                     }
-                                }
-                                Button {
-                                    text: root.codex-models-busy ? @tr("loading...") : @tr("refresh");
-                                    enabled: !root.codex-auth-busy && !root.codex-models-busy;
-                                    clicked => { root.codex-models-refresh(); }
                                 }
                             }
                             Text {
@@ -3839,11 +3734,13 @@ export component SettingsWindow inherits Window {
                             title: @tr("Model storage");
                             Text { text: @tr("Choose the Suflyor model folder on any mounted disk. AI, speech models and voices use it after restarting Suflyor. Existing files are not moved."); font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
                             SettingsLineEdit { text <=> root.models-directory; placeholder-text: @tr("Absolute model folder path; empty uses the default locations"); }
-                            HorizontalLayout {
-                                alignment: start;
-                                spacing: Metrics.space-sm;
-                                Button { text: @tr("Save"); enabled: !root.builtin-busy && !root.strata-busy; clicked => { root.models-directory-save(root.models-directory); } }
-                                Button { text: @tr("Choose folder…"); enabled: !root.builtin-busy && !root.strata-busy; clicked => { root.models-directory-browse(); } }
+                            SettingsActions {
+                                first: @tr("Save");
+                                first-enabled: !root.builtin-busy && !root.strata-busy;
+                                first-clicked => { root.models-directory-save(root.models-directory); }
+                                second: @tr("Choose folder…");
+                                second-enabled: !root.builtin-busy && !root.strata-busy;
+                                second-clicked => { root.models-directory-browse(); }
                             }
                             if root.models-directory-status != "" : Text { text: root.models-directory-status == "Could not save the model folder. Choose an existing writable folder." ? @tr("Could not save the model folder. Choose an existing writable folder.") : @tr("Restart Suflyor to use the selected model folder. Existing files are not moved."); font-size: Metrics.font-caption; color: Theme.text-secondary; wrap: word-wrap; }
                             Text { text: @tr("For existing Strata weights, select the parent folder of Strata-data."); font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
@@ -3862,20 +3759,24 @@ export component SettingsWindow inherits Window {
                                 Text { text: @tr("Strata folder…"); font-size: Metrics.font-caption; color: Theme.accent; wrap: word-wrap; TouchArea { enabled: !root.builtin-busy && !root.strata-busy; mouse-cursor: pointer; clicked => { root.strata-find-folder-clicked(); } } }
                                 if root.llama-installed : Text { text: @tr(".gguf file…"); font-size: Metrics.font-caption; color: Theme.accent; wrap: word-wrap; TouchArea { enabled: !root.builtin-busy && !root.strata-busy; mouse-cursor: pointer; clicked => { root.choose-custom-gguf-clicked(); } } }
                             }
-                            HorizontalLayout {
-                                spacing: Metrics.space-sm;
+                            SettingsFieldAction {
+                                action: @tr("Use folder");
+                                action-enabled: !root.builtin-busy && !root.strata-busy;
+                                activated => { root.strata-folder-selected(root.strata-directory-input); }
                                 SettingsLineEdit { horizontal-stretch: 1; text <=> root.strata-directory-input; placeholder-text: @tr("Absolute Strata folder path"); }
-                                Button { text: @tr("Use folder"); enabled: !root.builtin-busy && !root.strata-busy; clicked => { root.strata-folder-selected(root.strata-directory-input); } }
                             }
                             if root.strata-update-supported : WrapBlock {
                                 Text { text: @tr("Installed Strata engine: {}", root.strata-engine-version); font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
                                 Text { text: @tr("Strata release and engine versions differ. Checks use the latest official feed; updates replace only the engine. Model weights are kept. A running server restarts."); font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
-                                HorizontalLayout {
-                                    alignment: start;
-                                    spacing: Metrics.space-sm;
-                                    Button { text: @tr("Check engine updates"); enabled: !root.builtin-busy && !root.strata-busy; clicked => { root.strata-engine-check(); } }
-                                    Button { text: @tr("Update Strata engine"); enabled: !root.builtin-busy && !root.strata-busy; clicked => { root.strata-engine-update(); } }
-                                    if root.strata-update-job != 0 : Button { text: @tr("Cancel"); clicked => { root.cancel-local-ai-clicked(); } }
+                                SettingsActions {
+                                    first: @tr("Check engine updates");
+                                    first-enabled: !root.builtin-busy && !root.strata-busy;
+                                    first-clicked => { root.strata-engine-check(); }
+                                    second: @tr("Update Strata engine");
+                                    second-enabled: !root.builtin-busy && !root.strata-busy;
+                                    second-clicked => { root.strata-engine-update(); }
+                                    third: root.strata-update-job != 0 ? @tr("Cancel") : "";
+                                    third-clicked => { root.cancel-local-ai-clicked(); }
                                 }
                                 if root.strata-update-status != "" : Text { text: root.strata-update-status; font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
                             }
@@ -3894,11 +3795,12 @@ export component SettingsWindow inherits Window {
                                         current-index <=> root.model-speed-size;
                                         enabled: !root.model-speed-running;
                                     }
-                                    HorizontalLayout {
-                                        alignment: start;
-                                        spacing: Metrics.space-sm;
-                                        Button { text: @tr("Measure model speed"); enabled: !root.builtin-busy && !root.strata-busy; clicked => { root.measure-model-speed(); } }
-                                        if root.model-speed-running : Button { text: @tr("Cancel"); clicked => { root.cancel-model-speed(); } }
+                                    SettingsActions {
+                                        first: @tr("Measure model speed");
+                                        first-enabled: !root.builtin-busy && !root.strata-busy;
+                                        second: root.model-speed-running ? @tr("Cancel") : "";
+                                        first-clicked => { root.measure-model-speed(); }
+                                        second-clicked => { root.cancel-model-speed(); }
                                     }
                                     if root.model-speed-status != "" : Text { text: root.model-speed-status; font-size: Metrics.font-caption; color: Theme.text-secondary; wrap: word-wrap; }
                                     if root.model-speed-result != "" : Text { text: root.model-speed-result; font-size: Metrics.font-label; color: Theme.text-primary; wrap: word-wrap; }
@@ -4016,20 +3918,13 @@ export component SettingsWindow inherits Window {
                                             color: Theme.text-muted;
                                             wrap: word-wrap;
                                         }
-                                        HorizontalLayout {
-                                            spacing: Metrics.space-sm;
-                                            Button {
-                                                height: 30px;
-                                                text: root.engine-updating ? @tr("Updating…") : @tr("Update engine");
-                                                enabled: !root.builtin-busy;
-                                                clicked => { root.update-engine-clicked(); }
-                                            }
-                                            Button {
-                                                height: 30px;
-                                                text: root.local-ai-installing ? @tr("Installing…") : @tr("Install / complete local AI");
-                                                enabled: !root.builtin-busy && !root.strata-busy;
-                                                clicked => { root.install-local-ai-clicked(); }
-                                            }
+                                        SettingsActions {
+                                            first: root.engine-updating ? @tr("Updating…") : @tr("Update engine");
+                                            first-enabled: !root.builtin-busy;
+                                            first-clicked => { root.update-engine-clicked(); }
+                                            second: root.local-ai-installing ? @tr("Installing…") : @tr("Install / complete local AI");
+                                            second-enabled: !root.builtin-busy && !root.strata-busy;
+                                            second-clicked => { root.install-local-ai-clicked(); }
                                         }
                                         if root.local-ai-gpu != "" : Text {
                                             text: root.local-ai-gpu;
@@ -4041,12 +3936,11 @@ export component SettingsWindow inherits Window {
                                 }
                             }
                             if Platform.is-macos : WrapBlock {
-                                HorizontalLayout {
+                                WrapBlock {
                                     spacing: Metrics.space-sm;
-                                    alignment: start;
-                                    Button {
+                                    SettingsAction {
                                         primary: true;
-                                        text: root.found-models-searching
+                                        caption: root.found-models-searching
                                             ? @tr("Looking for local models…")
                                             : @tr("Find local models on this computer");
                                         enabled: !root.found-models-searching;
@@ -4104,8 +3998,11 @@ export component SettingsWindow inherits Window {
                                         root.server-edited(true);
                                     }
                                 }
-                                HorizontalLayout {
-                                    spacing: 6px;
+                                SettingsFieldAction {
+                                    action: @tr("Load models");
+                                    activated => {
+                                        root.ai-local-models-refresh();
+                                    }
                                     SettingsLineEdit {
                                         placeholder-text: @tr("local server bearer token (optional)");
                                         text <=> root.ai-local-bearer-input;
@@ -4113,12 +4010,6 @@ export component SettingsWindow inherits Window {
                                         horizontal-stretch: 1;
                                         edited(t) => {
                                             root.server-edited(false);
-                                        }
-                                    }
-                                    Button {
-                                        text: @tr("Load models");
-                                        clicked => {
-                                            root.ai-local-models-refresh();
                                         }
                                     }
                                 }
@@ -4217,7 +4108,7 @@ export component SettingsWindow inherits Window {
                                 color: Theme.text-secondary;
                                 wrap: word-wrap;
                             }
-                            Text {
+                            if root.strata-vision-job == 0 : Text {
                                 text: !root.strata-vision-installable
                                     ? @tr("First install or select a compatible Strata folder in AI models. The image helper must be present.")
                                     : root.strata-vision-enabled && root.vision-provider-index == 1 && root.ai-provider-index == 1 && root.strata-active ? @tr("Enabled for screenshots")
@@ -4227,8 +4118,9 @@ export component SettingsWindow inherits Window {
                                 color: Theme.text-muted;
                                 wrap: word-wrap;
                             }
-                            if root.strata-vision-status != "" : Text {
-                                text: root.strata-vision-status;
+                            if root.strata-vision-job != 0 || root.strata-vision-status != "" : Text {
+                                text: root.strata-vision-status != "" ? root.strata-vision-status
+                                    : root.strata-vision-job == 1 ? @tr("Downloading and verifying…") : @tr("Preparing…");
                                 font-size: Metrics.font-caption;
                                 color: Theme.text-secondary;
                                 wrap: word-wrap;
@@ -4244,22 +4136,19 @@ export component SettingsWindow inherits Window {
                                     background: Theme.accent;
                                 }
                             }
-                            HorizontalLayout {
-                                spacing: Metrics.space-sm;
-                                Button {
-                                    text: @tr("Download / Resume");
-                                    enabled: root.strata-vision-installable && !root.strata-vision-downloaded && root.strata-vision-job == 0 && !root.strata-busy && !root.builtin-busy;
-                                    clicked => { root.strata-vision-download(); }
-                                }
-                                if root.strata-vision-job != 0 : Button {
-                                    text: @tr("Cancel");
-                                    clicked => { root.cancel-local-ai-clicked(); }
-                                }
-                                Button {
-                                    text: @tr("Enable for screenshots");
-                                    enabled: root.strata-vision-installable && root.strata-vision-downloaded && (!root.strata-vision-enabled || root.vision-provider-index != 1) && root.strata-active && root.ai-provider-index == 1 && root.strata-vision-job == 0 && !root.strata-busy && !root.builtin-busy;
-                                    clicked => { root.strata-vision-enable(); }
-                                }
+                            if root.strata-vision-job == 0 && !root.strata-vision-downloaded : SettingsAction {
+                                caption: @tr("Download / Resume");
+                                enabled: root.strata-vision-installable && !root.strata-busy && !root.builtin-busy;
+                                clicked => { root.strata-vision-download(); }
+                            }
+                            if root.strata-vision-job != 0 : Button {
+                                text: @tr("Cancel");
+                                clicked => { root.cancel-local-ai-clicked(); }
+                            }
+                            if root.strata-vision-job == 0 && root.strata-vision-downloaded && (!root.strata-vision-enabled || root.vision-provider-index != 1) : SettingsAction {
+                                caption: @tr("Enable for screenshots");
+                                enabled: root.strata-vision-installable && root.strata-active && root.ai-provider-index == 1 && !root.strata-busy && !root.builtin-busy;
+                                clicked => { root.strata-vision-enable(); }
                             }
                         }
                         SettingsComboBox {
@@ -4368,22 +4257,19 @@ export component SettingsWindow inherits Window {
                                     background: Theme.accent;
                                 }
                             }
-                            HorizontalLayout {
-                                spacing: 6px;
-                                Button {
-                                    text: @tr("Download / Resume");
-                                    enabled: !root.mlx-vision-checking && !root.mlx-vision-busy && !root.mlx-text-busy && !root.mlx-vision-installed;
-                                    clicked => { root.mlx-vision-download(); }
-                                }
-                                if root.mlx-vision-busy : Button {
-                                    text: @tr("Cancel");
-                                    clicked => { root.mlx-vision-cancel(); }
-                                }
-                                Button {
-                                    text: @tr("Enable for Vision");
-                                    enabled: root.mlx-vision-installed && !root.mlx-vision-checking && !root.mlx-vision-busy && (!root.mlx-vision-active || root.mlx-vision-failed);
-                                    clicked => { root.mlx-vision-enable(); }
-                                }
+                            if root.mlx-vision-busy : Button {
+                                text: @tr("Cancel");
+                                clicked => { root.mlx-vision-cancel(); }
+                            }
+                            if !root.mlx-vision-busy && !root.mlx-vision-installed : SettingsAction {
+                                caption: @tr("Download / Resume");
+                                enabled: !root.mlx-vision-checking && !root.mlx-vision-busy && !root.mlx-text-busy && !root.mlx-vision-installed;
+                                clicked => { root.mlx-vision-download(); }
+                            }
+                            if !root.mlx-vision-busy && root.mlx-vision-installed && (!root.mlx-vision-active || root.mlx-vision-failed) : SettingsAction {
+                                caption: @tr("Enable for Vision");
+                                enabled: root.mlx-vision-installed && !root.mlx-vision-checking && !root.mlx-vision-busy && (!root.mlx-vision-active || root.mlx-vision-failed);
+                                clicked => { root.mlx-vision-enable(); }
                             }
                         }
                         // Only while that option is the selected one.
@@ -4506,17 +4392,12 @@ export component SettingsWindow inherits Window {
                                 wrap: word-wrap;
                             }
                             Text { text: root.codex-auth-status; font-size: Metrics.font-label; color: Theme.text-secondary; wrap: word-wrap; }
-                            HorizontalLayout {
-                                spacing: 6px;
-                                Button {
-                                    text: root.codex-auth-busy ? @tr("Connecting...") : @tr("Connect ChatGPT");
-                                    enabled: !root.codex-auth-busy && !root.codex-models-busy;
-                                    clicked => { root.codex-connect-clicked(); }
-                                }
-                                Button {
-                                    text: @tr("Disconnect");
-                                    clicked => { root.codex-disconnect-clicked(); }
-                                }
+                            SettingsActions {
+                                first: root.codex-auth-busy ? @tr("Connecting...") : @tr("Connect ChatGPT");
+                                first-enabled: !root.codex-auth-busy && !root.codex-models-busy;
+                                first-clicked => { root.codex-connect-clicked(); }
+                                second: @tr("Disconnect");
+                                second-clicked => { root.codex-disconnect-clicked(); }
                             }
                             if root.codex-login-url != "" && root.codex-user-code != "" : HorizontalLayout {
                                 spacing: 6px;
@@ -4543,8 +4424,10 @@ export component SettingsWindow inherits Window {
                                 font-size: Metrics.font-label;
                                 color: Theme.text-secondary;
                             }
-                            HorizontalLayout {
-                                spacing: 6px;
+                            SettingsFieldAction {
+                                action: root.codex-models-busy ? @tr("loading...") : @tr("refresh");
+                                action-enabled: !root.codex-auth-busy && !root.codex-models-busy;
+                                activated => { root.codex-models-refresh(); }
                                 HostComboBox {
                                     model: root.codex-vision-model-labels;
                                     host-index: root.codex-vision-model-index;
@@ -4555,11 +4438,6 @@ export component SettingsWindow inherits Window {
                                         root.codex-vision-model-selected(self.current-index);
                                     }
                                 }
-                                Button {
-                                    text: root.codex-models-busy ? @tr("loading...") : @tr("refresh");
-                                    enabled: !root.codex-auth-busy && !root.codex-models-busy;
-                                    clicked => { root.codex-models-refresh(); }
-                                }
                             }
                             if !root.codex-models-busy && root.codex-vision-model-labels.length == 0 : Text {
                                 text: @tr("No image-capable Codex account models are available. Sign in or refresh.");
@@ -4568,14 +4446,14 @@ export component SettingsWindow inherits Window {
                                 wrap: word-wrap;
                             }
                         }
-                        if root.vision-provider-index >= 1 : HorizontalLayout {
+                        if root.vision-provider-index >= 1 : WrapBlock {
                             spacing: 6px;
-                            Button { text: @tr("Test screenshot model"); clicked => { root.vision-test-clicked(); } }
+                            SettingsAction { caption: @tr("Test screenshot model"); clicked => { root.vision-test-clicked(); } }
                             if root.vision-test-result != "" : Text {
                                 text: root.vision-test-result;
                                 font-size: Metrics.font-label;
                                 color: Theme.accent;
-                                vertical-alignment: center;
+                                wrap: word-wrap;
                             }
                         }
                         }
@@ -4703,16 +4581,13 @@ export component SettingsWindow inherits Window {
                                     color: Theme.text-secondary;
                                     wrap: word-wrap;
                                 }
-                                HorizontalLayout {
-                                    spacing: 6px;
+                                SettingsFieldAction {
+                                    action: @tr("Generate");
+                                    activated => { root.hermes-bridge-regen-token(); }
                                     SettingsLineEdit {
                                         text <=> root.hermes-bridge-token;
                                         read-only: true;
                                         horizontal-stretch: 1;
-                                    }
-                                    Button {
-                                        text: @tr("Generate");
-                                        clicked => { root.hermes-bridge-regen-token(); }
                                     }
                                 }
                                 HorizontalLayout {
@@ -4782,16 +4657,13 @@ export component SettingsWindow inherits Window {
                                 color: Theme.text-secondary;
                                 wrap: word-wrap;
                             }
-                            HorizontalLayout {
-                                spacing: 6px;
+                            SettingsFieldAction {
+                                action: @tr("Prepare");
+                                activated => { root.hermes-prepare-profile(root.hermes-profile-seed); }
                                 SettingsLineEdit {
                                     placeholder-text: @tr("e.g. Interview at Acme, Senior SRE role");
                                     text <=> root.hermes-profile-seed;
                                     horizontal-stretch: 1;
-                                }
-                                Button {
-                                    text: @tr("Prepare");
-                                    clicked => { root.hermes-prepare-profile(root.hermes-profile-seed); }
                                 }
                             }
                             if root.hermes-profile-status != "" : Text {
@@ -4900,18 +4772,24 @@ export component SettingsWindow inherits Window {
                             color: Theme.text-secondary;
                             wrap: word-wrap;
                         }
-                        if root.stt-provider-index == 1 && root.stt-gigaam-model-index == 0 : HorizontalLayout {
-                            spacing: 6px;
-                            SettingsLineEdit {
-                                placeholder-text: @tr("GigaAM model dir — folder with model.int8.onnx + vocab.txt");
-                                text <=> root.stt-gigaam-dir-input;
-                                horizontal-stretch: 1;
+                        if root.stt-provider-index == 1 && root.stt-gigaam-model-index == 0 : WrapBlock {
+                            spacing: Metrics.space-xs;
+                            Text {
+                                text: @tr("Folder with model.int8.onnx and vocab.txt");
+                                font-size: Metrics.font-label;
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
                             }
-                            Button {
-                                text: @tr("Save");
-                                enabled: !root.stt-gigaam-installing;
-                                clicked => {
+                            SettingsFieldAction {
+                                action: @tr("Save");
+                                action-enabled: !root.stt-gigaam-installing;
+                                activated => {
                                     root.stt-gigaam-dir-save(root.stt-gigaam-dir-input);
+                                }
+                                SettingsLineEdit {
+                                    placeholder-text: @tr("GigaAM model folder");
+                                    text <=> root.stt-gigaam-dir-input;
+                                    horizontal-stretch: 1;
                                 }
                             }
                         }
@@ -4983,55 +4861,73 @@ export component SettingsWindow inherits Window {
                                 root.stt-gigaam-gpu-changed(v);
                             }
                         }
-                        if root.stt-provider-index == 2 : HorizontalLayout {
-                            spacing: 6px;
-                            SettingsLineEdit {
-                                placeholder-text: @tr("whisper-server URL — http://127.0.0.1:8081/v1");
-                                text <=> root.stt-whisper-url-input;
-                                edited => { root.stt-test-result = ""; }
-                                horizontal-stretch: 1;
+                        if root.stt-provider-index == 2 : WrapBlock {
+                            spacing: Metrics.space-xs;
+                            Text {
+                                text: @tr("Server address");
+                                font-size: Metrics.font-label;
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
                             }
-                            Button {
-                                text: @tr("Save");
-                                clicked => {
+                            SettingsFieldAction {
+                                action: @tr("Save");
+                                activated => {
                                     root.stt-whisper-url-save(root.stt-whisper-url-input);
                                 }
-                            }
-                        }
-                        if root.stt-provider-index == 2 : HorizontalLayout {
-                            spacing: 6px;
-                            SettingsLineEdit {
-                                placeholder-text: root.whisper-has-key ? @tr("Saved token for this address")
-                                    : @tr("whisper-server bearer token (optional)");
-                                input-type: password;
-                                text <=> root.stt-whisper-bearer-input;
-                                edited => { root.stt-test-result = ""; }
-                                horizontal-stretch: 1;
-                            }
-                            if root.whisper-has-key && root.stt-whisper-bearer-input == "" : Button {
-                                text: @tr("Delete");
-                                clicked => { root.stt-whisper-bearer-save(""); }
-                            }
-                            Button {
-                                text: @tr("Save");
-                                enabled: root.stt-whisper-bearer-input != "";
-                                clicked => {
-                                    root.stt-whisper-bearer-save(root.stt-whisper-bearer-input);
+                                SettingsLineEdit {
+                                    placeholder-text: @tr("Example: http://127.0.0.1:8081/v1");
+                                    text <=> root.stt-whisper-url-input;
+                                    edited => { root.stt-test-result = ""; }
+                                    horizontal-stretch: 1;
                                 }
                             }
                         }
-                        if root.stt-provider-index == 2 : HorizontalLayout {
-                            spacing: 6px;
-                            SettingsLineEdit {
-                                placeholder-text: @tr("Server model id (advanced) — e.g. whisper-large-v3-turbo");
-                                text <=> root.stt-whisper-model-input;
-                                edited => { root.stt-test-result = ""; }
-                                horizontal-stretch: 1;
+                        if root.stt-provider-index == 2 : WrapBlock {
+                            spacing: Metrics.space-xs;
+                            Text {
+                                text: @tr("Token (optional)");
+                                font-size: Metrics.font-label;
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
                             }
-                            Button {
-                                text: @tr("Save");
-                                clicked => {
+                            SettingsFieldAction {
+                                action: @tr("Save");
+                                action-enabled: root.stt-whisper-bearer-input != "";
+                                activated => {
+                                    root.stt-whisper-bearer-save(root.stt-whisper-bearer-input);
+                                }
+                                SettingsLineEdit {
+                                    placeholder-text: root.whisper-has-key ? @tr("Saved token for this address")
+                                        : @tr("Paste the access token");
+                                    input-type: password;
+                                    text <=> root.stt-whisper-bearer-input;
+                                    edited => { root.stt-test-result = ""; }
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                            if root.whisper-has-key && root.stt-whisper-bearer-input == "" : Button {
+                                text: @tr("Delete saved token");
+                                clicked => { root.stt-whisper-bearer-save(""); }
+                            }
+                        }
+                        if root.stt-provider-index == 2 : WrapBlock {
+                            spacing: Metrics.space-xs;
+                            Text {
+                                text: @tr("Server model ID");
+                                font-size: Metrics.font-label;
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
+                            }
+                            SettingsFieldAction {
+                                action: @tr("Save");
+                                activated => {
                                     root.stt-whisper-model-save(root.stt-whisper-model-input);
+                                }
+                                SettingsLineEdit {
+                                    placeholder-text: @tr("Example: whisper-large-v3-turbo");
+                                    text <=> root.stt-whisper-model-input;
+                                    edited => { root.stt-test-result = ""; }
+                                    horizontal-stretch: 1;
                                 }
                             }
                         }
@@ -5047,25 +4943,24 @@ export component SettingsWindow inherits Window {
                             color: Theme.text-secondary;
                             wrap: word-wrap;
                         }
-                        HorizontalLayout {
-                            spacing: 6px;
+                        SettingsFieldAction {
+                            action: @tr("Save");
+                            action-enabled: root.groq-api-key-input != "";
+                            activated => {
+                                root.groq-api-key-save(root.groq-api-key-input);
+                                root.groq-api-key-input = "";
+                            }
                             SettingsLineEdit {
-                                placeholder-text: @tr("paste new Groq key then Save");
+                                placeholder-text: @tr("Groq API key");
                                 text <=> root.groq-api-key-input;
+                                edited => { root.stt-test-result = ""; }
                                 input-type: password;
                                 horizontal-stretch: 1;
                             }
-                            Button {
-                                text: @tr("Save");
-                                clicked => {
-                                    root.groq-api-key-save(root.groq-api-key-input);
-                                    root.groq-api-key-input = "";
-                                }
-                            }
                         }
                         HorizontalLayout {
-                            Button {
-                                text: @tr("Get Groq API Key (console.groq.com)");
+                            SettingsAction {
+                                caption: @tr("Get Groq API Key (console.groq.com)");
                                 clicked => { root.open-groq-keys-clicked(); }
                             }
                         }
@@ -5112,6 +5007,7 @@ export component SettingsWindow inherits Window {
                         HorizontalLayout {
                             spacing: Metrics.space-sm;
                             SettingsLineEdit {
+                                min-width: 0px;
                                 placeholder-text: @tr("Your fact: project, term, names…");
                                 text <=> root.memory-add-text;
                                 horizontal-stretch: 1;
@@ -5119,6 +5015,7 @@ export component SettingsWindow inherits Window {
                             }
                             Button {
                                 text: @tr("Add");
+                                enabled: root.memory-add-text != "";
                                 clicked => { root.memory-add-fact(root.memory-add-text); }
                             }
                         }
@@ -5166,29 +5063,25 @@ export component SettingsWindow inherits Window {
                             VerticalLayout {
                                 padding: Metrics.space-sm;
                                 spacing: Metrics.space-xs;
-                                HorizontalLayout {
-                                    spacing: 6px;
-                                    Text {
-                                        text: c.kind + "  " + c.reason;
-                                        font-size: Metrics.font-caption;
-                                        color: Theme.text-muted;
-                                        vertical-alignment: center;
-                                        horizontal-stretch: 1;
-                                    }
-                                    Button {
-                                        text: @tr("Approve");
-                                        clicked => { root.memory-approve(c.id); }
-                                    }
-                                    Button {
-                                        text: @tr("Reject");
-                                        clicked => { root.memory-reject(c.id); }
-                                    }
+                                Text {
+                                    text: c.kind + "  " + c.reason;
+                                    font-size: Metrics.font-caption;
+                                    color: Theme.text-muted;
+                                    overflow: elide;
                                 }
                                 Text {
                                     text: c.text;
                                     font-size: Metrics.font-label;
                                     color: Theme.text-secondary;
+                                    min-height: 0px;
                                     wrap: word-wrap;
+                                    overflow: elide;
+                                }
+                                SettingsActions {
+                                    first: @tr("Approve");
+                                    first-clicked => { root.memory-approve(c.id); }
+                                    second: @tr("Reject");
+                                    second-clicked => { root.memory-reject(c.id); }
                                 }
                             }
                         }
@@ -5219,18 +5112,20 @@ export component SettingsWindow inherits Window {
                             // overlapped past ~4 items ("text наслаивается"); the VL sizes
                             // to its one active child (same pattern as the candidate rows).
                             VerticalLayout {
-                            // A1 — display mode: fact text + Edit + Delete.
-                            if root.memory-editing-id != m.id : HorizontalLayout {
+                            // Preserve the action row even for long text in a narrow card.
+                            if root.memory-editing-id != m.id : VerticalLayout {
                                 padding: Metrics.space-sm;
-                                spacing: 6px;
+                                spacing: Metrics.space-xs;
                                 VerticalLayout {
-                                    horizontal-stretch: 1;
+                                    min-height: 0px;
                                     spacing: 2px;
                                     Text {
                                         text: m.kind + "  " + m.text;
                                         font-size: Metrics.font-label;
                                         color: Theme.text-secondary;
+                                        min-height: 0px;
                                         wrap: word-wrap;
+                                        overflow: elide;
                                     }
                                     // M1-b-2 observability — normalization state + the raw source,
                                     // so it's visible the AI tidied the fact. Hidden for verbatim
@@ -5256,45 +5151,36 @@ export component SettingsWindow inherits Window {
                                         font-size: Metrics.font-caption;
                                         color: Theme.text-muted;
                                         wrap: word-wrap;
+                                        min-height: 0px;
+                                        overflow: elide;
                                     }
                                 }
-                                Button {
-                                    visible: m.norm-status != "none" && m.source-text != "" && m.source-text != m.text;
+                                if m.norm-status != "none" && m.source-text != "" && m.source-text != m.text : Button {
                                     text: @tr("Restore original");
                                     clicked => { root.memory-restore-item(m.id); }
                                 }
-                                Button {
-                                    text: @tr("Edit");
-                                    clicked => {
-                                        // Seed the buffer with THIS fact's text (not
-                                        // the kind glyph) and enter edit mode.
+                                SettingsActions {
+                                    first: @tr("Edit");
+                                    first-clicked => {
                                         root.memory-edit-text = m.text;
                                         root.memory-editing-id = m.id;
                                     }
-                                }
-                                Button {
-                                    text: @tr("Delete");
-                                    clicked => { root.memory-delete-item(m.id); }
+                                    second: @tr("Delete");
+                                    second-clicked => { root.memory-delete-item(m.id); }
                                 }
                             }
-                            // A1 — edit mode (only the row whose id matches): inline
-                            // LineEdit + Save + Cancel. Only one row is ever in edit
-                            // mode, so the shared edit buffer is unambiguous.
-                            if root.memory-editing-id == m.id : HorizontalLayout {
+                            if root.memory-editing-id == m.id : VerticalLayout {
                                 padding: Metrics.space-sm;
-                                spacing: 6px;
+                                spacing: Metrics.space-xs;
                                 SettingsLineEdit {
                                     text <=> root.memory-edit-text;
-                                    horizontal-stretch: 1;
                                     accepted(t) => { root.memory-edit-save(m.id, t); }
                                 }
-                                Button {
-                                    text: @tr("Save");
-                                    clicked => { root.memory-edit-save(m.id, root.memory-edit-text); }
-                                }
-                                Button {
-                                    text: @tr("Cancel");
-                                    clicked => { root.memory-editing-id = -1; }
+                                SettingsActions {
+                                    first: @tr("Save");
+                                    first-clicked => { root.memory-edit-save(m.id, root.memory-edit-text); }
+                                    second: @tr("Cancel");
+                                    second-clicked => { root.memory-editing-id = -1; }
                                 }
                             }
                             }
@@ -5364,19 +5250,17 @@ export component SettingsWindow inherits Window {
                                 wrap: word-wrap;
                                 color: root.shortcut-error == 0 ? Theme.text-secondary : Theme.warning;
                             }
-                            Button {
-                                text: @tr("Use default ({})", root.shortcut-standard);
+                            SettingsAction {
+                                caption: @tr("Use default ({})", root.shortcut-standard);
                                 clicked => { root.shortcut-default(); }
                             }
-                            HorizontalLayout {
-                                spacing: Metrics.space-sm;
-                                Button { text: @tr("Cancel"); clicked => { root.shortcut-cancel(); } }
-                                Button {
-                                    text: @tr("Save");
-                                    primary: true;
-                                    enabled: root.shortcut-preview != "" && root.shortcut-error != 1 && root.shortcut-error != 2;
-                                    clicked => { root.shortcut-apply(); }
-                                }
+                            SettingsActions {
+                                first: @tr("Cancel");
+                                first-clicked => { root.shortcut-cancel(); }
+                                second: @tr("Save");
+                                second-primary: true;
+                                second-enabled: root.shortcut-preview != "" && root.shortcut-error != 1 && root.shortcut-error != 2;
+                                second-clicked => { root.shortcut-apply(); }
                             }
                         }
                     }
@@ -5391,12 +5275,8 @@ export component SettingsWindow inherits Window {
             border-color: Theme.border;
         }
 
-        // Frameless-window close at the TOP-RIGHT corner — mirrors the corner X
-        // in every other window (tile / archive / help / …). Declared AFTER the
-        // HorizontalLayout so it floats on top; inset 12px to clear the 12px
-        // rounded corner. The familiar labelled "Close" at the bottom of the nav
-        // stays too — the tester is used to it, so both close affordances coexist.
-        CloseButton {
+        // Keep one close control in the same position as other windows.
+        closer := CloseButton {
             x: parent.width - self.width - 12px;
             y: 12px;
             clicked => { root.close-clicked(); }

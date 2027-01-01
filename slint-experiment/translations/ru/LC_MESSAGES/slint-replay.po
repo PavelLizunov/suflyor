@@ -2215,6 +2215,9 @@ msgstr "команды"
 msgid "patterns"
 msgstr "шаблоны"
 
+msgid "Screen text"
+msgstr "Текст с экрана"
+
 msgid "Description"
 msgstr "Описание"
 
@@ -2695,6 +2698,9 @@ msgstr "Модель для ответов на созвоне"
 msgid "Voice for reading aloud"
 msgstr "Голос для чтения вслух"
 
+msgid "Basic settings"
+msgstr "Основные настройки"
+
 msgid "Back to basic settings"
 msgstr "Назад к основным настройкам"
 
@@ -2837,7 +2843,7 @@ msgid "Needs review ({})"
 msgstr "На проверку ({})"
 
 msgid "Live transcript"
-msgstr "Транскрипт в реальном времени"
+msgstr "Стенограмма"
 
 msgid "Rules active"
 msgstr "Работают правила"
@@ -3360,3 +3366,117 @@ msgstr "Выбрать модель для ответов"
 
 msgid "View subscription models or change your link. Saved links are checked automatically."
 msgstr "Здесь можно выбрать модель по подписке или изменить ссылку. Сохранённая ссылка проверяется автоматически."
+
+msgid "Previous match"
+msgstr "Предыдущее совпадение"
+
+msgid "Next match"
+msgstr "Следующее совпадение"
+
+msgid "Select line"
+msgstr "Выбрать реплику"
+
+msgid "No matches"
+msgstr "Совпадений нет"
+
+msgid "Matches: {}"
+msgstr "Совпадений: {}"
+
+msgid "Fewer speakers"
+msgstr "Уменьшить число собеседников"
+
+msgid "More speakers"
+msgstr "Увеличить число собеседников"
+
+msgid "Record a follow-up"
+msgstr "Записать уточнение"
+
+msgid "Folder with model.int8.onnx and vocab.txt"
+msgstr "Папка с файлами model.int8.onnx и vocab.txt"
+
+msgid "GigaAM model folder"
+msgstr "Папка модели GigaAM"
+
+msgid "Example: http://127.0.0.1:8081/v1"
+msgstr "Например, http://127.0.0.1:8081/v1"
+
+msgid "Delete saved token"
+msgstr "Удалить сохранённый токен"
+
+msgid "Server model ID"
+msgstr "Идентификатор модели на сервере"
+
+msgid "Example: whisper-large-v3-turbo"
+msgstr "Например, whisper-large-v3-turbo"
+
+msgid "Groq API key"
+msgstr "Ключ API Groq"
+
+msgid "Playback speed"
+msgstr "Скорость воспроизведения"
+
+msgid "Volume"
+msgstr "Громкость"
+
+msgid "Playback position"
+msgstr "Позиция воспроизведения"
+
+msgid "Tile #{} is busy"
+msgstr "Тайл №{} занят"
+
+msgid "T-Decision needs llama-server. AI models → Download models includes it with Gemma 4 12B (about 7 GB)."
+msgstr "Для T-Decision нужен llama-server. Он входит в комплект Gemma 4 12B (около 7 ГБ) в разделе «Модели ИИ» → «Скачать модели»."
+
+msgid "T-Decision is installed but llama-server is missing. Use Fast rules to detect questions."
+msgstr "T-Decision установлен, но для работы нужен llama-server. Чтобы находить вопросы, выберите «Быстрые правила»."
+
+msgid "Esc to close"
+msgstr "Esc — закрыть"
+
+msgid "Esc to cancel"
+msgstr "Esc — отменить"
+
+msgid "View summary"
+msgstr "Просмотреть конспект"
+
+msgid "Generate summary"
+msgstr "Сформировать конспект"
+
+msgid "Recreate summary"
+msgstr "Пересоздать конспект"
+
+msgid "The session catalog could not be opened. Press Close, then reopen Session archive to try again."
+msgstr "Не удалось открыть каталог сессий. Закройте окно и снова откройте «Архив сессий»."
+
+msgid "Summary"
+msgstr "Конспект"
+
+msgid "Your question"
+msgstr "Ваш вопрос"
+
+msgid "The outline shows the action. Thin blue asks AI, gold translates and thick green reads text. Press Esc to cancel."
+msgstr "Тонкая голубая рамка — вопрос ИИ, жёлтая — перевод, толстая зелёная — чтение. Отменить выделение можно клавишей Esc."
+
+msgid "{} reads selected text. {} and {} both read a screen region. {} pauses or resumes. Set up voices in Settings → TTS. Check the Tesseract language packs in Settings → Components."
+msgstr "{} читает выделенный текст. {} и {} читают текст с экрана. {} ставит чтение на паузу и возобновляет его. Голоса находятся в «Настройки → TTS». Проверить языковые пакеты Tesseract можно в «Настройки → Компоненты»."
+
+msgid "On. Check the screen-sharing preview."
+msgstr "Вкл. Проверьте в предпросмотре демонстрации экрана."
+
+msgid "Only the beginning is shown. Switch to Rich view for the full answer."
+msgstr "Показано только начало. Чтобы увидеть весь ответ, выберите «Обычный вид»."
+
+msgid "Code"
+msgstr "Код"
+
+msgid "No local OCR. Drag to send the selection to your screenshot model. Esc cancels."
+msgstr "Распознавание на компьютере недоступно. Выделенную область получит модель для скриншотов. Esc для отмены."
+
+msgid "Send to model"
+msgstr "Отправить модели"
+
+msgid "Dismiss audio message"
+msgstr "Закрыть сообщение о звуке"
+
+msgid "Stop and send recording"
+msgstr "Остановить и отправить запись"

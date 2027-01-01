@@ -32,13 +32,12 @@ export component CaptureOverlay inherits Window {
     property <length> ey;
     in-out property <bool> dragging: false;
 
-    // Feature #3 — capture intent: false = describe (default), true = translate
-    // (output ONLY the translation, no screen description). Seeded by the host
-    // (F8 = describe, Shift+F8 = translate); flippable via the on-overlay toggle.
+    // The host seeds the intent on every open. OCR has a dedicated route;
+    // only Practice or Description can switch to and from Translation.
     in-out property <bool> translate-mode: false;
-    // v0.11.0 — Test Practice capture (seeded from the Settings toggle on plain
-    // F8). Shown as a distinct hint; translate-mode takes precedence on read-back.
     in-out property <bool> practice-mode: false;
+    in property <bool> ocr-mode: false;
+    in property <bool> ocr-via-model: false;
 
     // Normalised selection rect.
     property <length> rx: min(root.sx, root.ex);
@@ -110,13 +109,13 @@ export component CaptureOverlay inherits Window {
         background: transparent;
     }
     if root.dragging && root.rw > 1px: Rectangle {
-        x: root.rx;
+        x: min(root.rx, max(0px, root.width - self.width));
         y: max(2px, root.ry - 22px);
-        width: 110px;
+        width: max(110px, dimensions.preferred-width + 2 * Metrics.space-sm);
         height: 20px;
         background: #111827dd;
         border-radius: 4px;
-        Text {
+        dimensions := Text {
             text: round(root.rw / 1px) + " × " + round(root.rh / 1px) + " px";
             color: #e8e8ec;
             font-size: Metrics.font-label;
@@ -126,16 +125,20 @@ export component CaptureOverlay inherits Window {
     }
 
     // Hint pill (top-left).
-    Rectangle {
-        x: 12px;
-        y: 12px;
-        width: hint.preferred-width + 20px;
-        height: 26px;
+    instruction := Rectangle {
+        x: Metrics.space-md;
+        y: Metrics.space-md;
+        width: min(max(0px, root.width - 2 * self.x), hint.preferred-width + 20px);
+        height: max(26px, hint.preferred-height + 2 * Metrics.space-xs);
         background: #111827dd;
         border-radius: 6px;
         hint := Text {
-            text: @tr("Drag to select a region · Esc / right-click to cancel");
-            color: #e8e8ec;
+            width: max(0px, parent.width - 20px);
+            wrap: word-wrap;
+            text: root.ocr-mode && root.ocr-via-model
+                ? @tr("No local OCR. Drag to send the selection to your screenshot model. Esc cancels.")
+                : @tr("Drag to select a region · Esc / right-click to cancel");
+            color: root.ocr-mode && root.ocr-via-model ? #ffde8a : #e8e8ec;
             font-size: Metrics.font-body;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -194,59 +197,69 @@ export component CaptureOverlay inherits Window {
         }
     }
 
-    // Above drag tracking: clicking the mode hint keeps the existing toggle.
+    // Give each choice its own stable target. Re-selecting a mode must
+    // never send the next capture to a different task.
     Rectangle {
         x: Metrics.space-md;
-        y: 46px;
+        y: instruction.y + instruction.height + Metrics.space-sm;
         width: mode-options.preferred-width;
-        height: Metrics.space-xl + Metrics.border-focus;
+        height: Metrics.target-min + 2 * Metrics.border-focus;
         background: Theme.bg-surface;
         border-radius: Metrics.radius-field;
         border-width: Metrics.border-thin;
         border-color: Theme.border-strong;
+        TouchArea {
+            pointer-event(ev) => {
+                if (ev.button == PointerEventButton.right && ev.kind == PointerEventKind.up) {
+                    root.cancelled();
+                }
+            }
+        }
         mode-options := HorizontalLayout {
             padding: Metrics.border-focus;
             spacing: Metrics.border-thin;
-            if root.practice-mode && !root.translate-mode : Rectangle {
-                background: Theme.tint(Theme.cat-violet);
-                border-radius: Metrics.radius-field;
-                HorizontalLayout {
-                    padding-left: Metrics.space-sm;
-                    padding-right: Metrics.space-sm;
-                    Text {
-                        text: @tr("Practice");
-                        color: Theme.on-tint(Theme.cat-violet);
-                        font-size: Metrics.font-body;
-                        vertical-alignment: center;
-                    }
+            if root.ocr-mode : HorizontalLayout {
+                padding-left: Metrics.space-sm;
+                padding-right: Metrics.space-sm;
+                Text {
+                    text: root.ocr-via-model ? @tr("Send to model") : @tr("Screen text");
+                    color: root.ocr-via-model ? Theme.warning : Theme.text-primary;
+                    font-size: Metrics.font-body;
+                    vertical-alignment: center;
                 }
             }
-            if !root.practice-mode || root.translate-mode : HorizontalLayout {
+            if !root.ocr-mode : HorizontalLayout {
                 spacing: Metrics.border-thin;
-                for option in [
-                    { label: @tr("Description"), active: !root.translate-mode },
-                    { label: @tr("Translation"), active: root.translate-mode },
-                ] : Rectangle {
-                    background: option.active ? Theme.accent-subtle : transparent;
+                for label[index] in [root.practice-mode ? @tr("Practice") : @tr("Description"), @tr("Translation")] : Rectangle {
+                    private property <bool> active: root.translate-mode == (index == 1);
+                    accessible-role: button;
+                    accessible-label: label;
+                    accessible-checkable: true;
+                    accessible-checked: self.active;
+                    accessible-action-default => { root.translate-mode = index == 1; }
+                    background: self.active ? Theme.accent : hit.has-hover ? Theme.accent-subtle : transparent;
                     border-radius: Metrics.radius-field;
                     HorizontalLayout {
                         padding-left: Metrics.space-sm;
                         padding-right: Metrics.space-sm;
                         Text {
-                            text: option.label;
-                            color: option.active ? Theme.accent : Theme.text-secondary;
+                            text: label;
+                            color: root.translate-mode == (index == 1) ? Theme.on-accent : Theme.text-primary;
                             font-size: Metrics.font-body;
-                            font-weight: option.active ? 600 : 400;
+                            font-weight: 600;
                             vertical-alignment: center;
                         }
                     }
+                    hit := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.translate-mode = index == 1; }
+                        pointer-event(ev) => {
+                            if (ev.button == PointerEventButton.right && ev.kind == PointerEventKind.up) {
+                                root.cancelled();
+                            }
+                        }
+                    }
                 }
-            }
-        }
-        TouchArea {
-            mouse-cursor: pointer;
-            clicked => {
-                root.translate-mode = !root.translate-mode;
             }
         }
     }
@@ -254,12 +267,15 @@ export component CaptureOverlay inherits Window {
     // Esc to cancel (best-effort — needs keyboard focus, which the host grabs
     // via SetForegroundWindow when it shows this overlay).
     fs := FocusScope {
-        // This full-window scope handles Escape only. Leave the first press
-        // to the picker even if Windows has not granted keyboard focus yet.
+        // Leave the first press to the picker even before native focus arrives.
         focus-on-click: false;
         key-pressed(ev) => {
             if (ev.text == Key.Escape) {
                 root.cancelled();
+                return accept;
+            }
+            if (!root.ocr-mode && (ev.text == Key.LeftArrow || ev.text == Key.RightArrow)) {
+                root.translate-mode = ev.text == Key.RightArrow;
                 return accept;
             }
             return reject;

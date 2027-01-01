@@ -331,7 +331,7 @@
           }
         },
         "font-mono": {
-          "default": "Cascadia Mono",
+          "default": "Consolas",
           "dir": "out",
           "type": {
             "prim": "string"
@@ -1116,6 +1116,13 @@
             "prim": "string"
           }
         },
+        "notice-ok": {
+          "default": false,
+          "dir": "in",
+          "type": {
+            "prim": "bool"
+          }
+        },
         "query": {
           "default": "",
           "dir": "in-out",
@@ -1165,6 +1172,21 @@
           "dir": "in-out",
           "type": {
             "prim": "int"
+          }
+        },
+        "storage-action": {
+          "default": -1.0,
+          "dir": "in",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "storage-blocked": {
+          "dir": "in",
+          "type": {
+            "array": {
+              "prim": "bool"
+            }
           }
         },
         "storage-busy": {
@@ -1315,6 +1337,20 @@
           "dir": "in",
           "type": {
             "prim": "image"
+          }
+        },
+        "ocr-mode": {
+          "default": false,
+          "dir": "in",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "ocr-via-model": {
+          "default": false,
+          "dir": "in",
+          "type": {
+            "prim": "bool"
           }
         },
         "practice-mode": {
@@ -1779,6 +1815,25 @@
         },
         "mic-toggle-clicked": {
           "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "native-session-changed": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "bool"
+              }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "bool"
+              }
+            }
+          ],
           "ret": {
             "prim": "void"
           }
@@ -4717,7 +4772,6 @@
           }
         },
         "ai-bearer-status": {
-          "default": "(loading...)",
           "dir": "in-out",
           "type": {
             "prim": "string"
@@ -4944,7 +4998,6 @@
           }
         },
         "anthropic-key-status": {
-          "default": "(loading...)",
           "dir": "in-out",
           "type": {
             "prim": "string"
@@ -5541,7 +5594,6 @@
           }
         },
         "groq-api-key-status": {
-          "default": "(loading...)",
           "dir": "in-out",
           "type": {
             "prim": "string"
@@ -5604,7 +5656,6 @@
           }
         },
         "hermes-bridge-status": {
-          "default": "выключен",
           "dir": "in-out",
           "type": {
             "prim": "string"
@@ -6215,7 +6266,6 @@
           }
         },
         "openai-key-status": {
-          "default": "(loading...)",
           "dir": "in-out",
           "type": {
             "prim": "string"
@@ -7114,6 +7164,13 @@
             "prim": "string"
           }
         },
+        "tts-test-tone": {
+          "default": 0.0,
+          "dir": "in",
+          "type": {
+            "prim": "int"
+          }
+        },
         "tts-voice-index": {
           "default": 0.0,
           "dir": "in-out",
@@ -7463,6 +7520,12 @@
             }
           ],
           "ret": {
+            "prim": "bool"
+          }
+        },
+        "followup-voice-cancelled": {
+          "args": [],
+          "ret": {
             "prim": "void"
           }
         },
@@ -7807,6 +7870,13 @@
             "prim": "bool"
           }
         },
+        "select-shortened": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
         "select-text": {
           "default": "",
           "dir": "in-out",
@@ -7842,13 +7912,6 @@
             "prim": "bool"
           }
         },
-        "stealth-state": {
-          "default": 0,
-          "dir": "in-out",
-          "type": {
-            "prim": "int"
-          }
-        },
         "speak-loading": {
           "default": false,
           "dir": "in-out",
@@ -7868,6 +7931,13 @@
           "dir": "in-out",
           "type": {
             "prim": "string"
+          }
+        },
+        "stealth-state": {
+          "default": 0,
+          "dir": "in-out",
+          "type": {
+            "prim": "int"
           }
         },
         "term-busy": {
@@ -7942,6 +8012,13 @@
           "dir": "in-out",
           "type": {
             "ref": "TileTone"
+          }
+        },
+        "voice-notice": {
+          "default": "",
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
           }
         },
         "voice-recording": {
@@ -8311,6 +8388,13 @@
             "prim": "string"
           }
         },
+        "checked-count": {
+          "default": 0.0,
+          "dir": "in",
+          "type": {
+            "prim": "int"
+          }
+        },
         "confirm-rediar": {
           "default": false,
           "dir": "in-out",
@@ -8467,6 +8551,13 @@
             "prim": "string"
           }
         },
+        "selection-copied": {
+          "default": false,
+          "dir": "in",
+          "type": {
+            "prim": "bool"
+          }
+        },
         "speaker-count": {
           "default": 2.0,
           "dir": "in-out",
@@ -8564,6 +8655,13 @@
         }
       },
       "properties": {
+        "keyboard-index": {
+          "default": -1.0,
+          "dir": "in-out",
+          "type": {
+            "prim": "int"
+          }
+        },
         "pause-resume-label": {
           "dir": "in",
           "type": {
@@ -8574,6 +8672,13 @@
           "dir": "in",
           "type": {
             "prim": "string"
+          }
+        },
+        "session-paused": {
+          "default": false,
+          "dir": "in",
+          "type": {
+            "prim": "bool"
           }
         },
         "session-running": {
@@ -9116,6 +9221,13 @@
           "dir": "in-out",
           "type": {
             "prim": "string"
+          }
+        },
+        "stealth-effective": {
+          "default": false,
+          "dir": "in",
+          "type": {
+            "prim": "bool"
           }
         },
         "stealth-on": {

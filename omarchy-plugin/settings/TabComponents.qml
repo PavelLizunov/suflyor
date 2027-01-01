@@ -22,8 +22,11 @@ Column {
   }
   function openTab(tab) {
     if (!root.win || !root.service) return
-    root.service.client.set(root.win.winId, "active-tab", tab)
-    root.call("tab-selected", [tab])
+    // Updating the local mirror unloads this tab synchronously.
+    const client = root.service.client
+    const winId = root.win.winId
+    client.set(winId, "active-tab", tab)
+    client.call(winId, "tab-selected", [tab])
   }
   function installStatus() {
     var phase = root.p("component-busy-phase", 0)
@@ -110,7 +113,7 @@ Column {
             Layout.preferredWidth: Style.space(10)
             Layout.preferredHeight: Style.space(10)
             radius: width / 2
-            color: componentRow.modelData.installed ? Commons.Color.accent : Commons.Color.muted
+            color: componentRow.modelData.installed ? Commons.Color.accent : Commons.Util.alpha(Commons.Color.foreground, 0.86)
           }
           Column {
             Layout.fillWidth: true
@@ -160,6 +163,7 @@ Column {
     width: Math.max(0, root.width - root.padding * 2)
     title: root.tr("Speaker detection")
     C.SettingsComboBox {
+      accessibleName: root.tr("Speaker detection engine")
       visible: root.p("diar-nemotron-supported", false)
       model: [root.tr("NVIDIA Nemotron 3"), root.tr("Pyannote + WeSpeaker")]
       currentIndex: root.p("diar-use-nemotron", false) ? 0 : 1

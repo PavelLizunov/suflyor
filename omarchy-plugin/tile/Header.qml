@@ -11,23 +11,42 @@ RowLayout {
   objectName: "tile-header"
   required property var view
   readonly property alias dragging: handle.dragging
+  readonly property string sourceText: root.view.p("source-label", "")
+  readonly property int stealthState: root.view.p("stealth-state", 0)
+  readonly property string statusText: root.view.service ? root.view.service.tr(stealthState === 2 ? "visible in capture" : "stealth", []) : ""
+  readonly property bool hasSource: sourceText !== "" && sourceText !== "—"
+  readonly property real titleMin: Math.ceil(numberSize.advanceWidth) + Commons.Style.space(22)
+  readonly property real badgeRoom: width - buttons.implicitWidth - titleMin - spacing * 3
+  readonly property real statusWidth: stealthState ? Math.ceil(statusSize.advanceWidth) + Commons.Style.spacing.lg * 2 + 2 : 0
+  readonly property bool statusBelow: stealthState !== 0 && badgeRoom < statusWidth
+  readonly property bool sourceBelow: hasSource && (statusBelow || badgeRoom - statusWidth < sourceWidth)
+  readonly property real sourceWidth: Math.min(Math.ceil(sourceSize.advanceWidth) + Commons.Style.spacing.lg * 2 + 2, Commons.Style.space(150))
+
+  TextMetrics {
+    id: numberSize
+    font: heading.font
+    text: root.view.service.tr("#{}", [root.view.p("sequence", 0)])
+  }
+  TextMetrics { id: statusSize; font: stealthLabel.font; text: root.statusText }
+  TextMetrics { id: sourceSize; font: source.font; text: root.sourceText }
   spacing: Commons.Style.spacing.sm
 
   Item {
     Layout.fillWidth: true
-    Layout.minimumWidth: 0
+    Layout.minimumWidth: root.titleMin
     implicitHeight: Commons.Style.space(30)
     clip: true
     Icons.ProjectIcon {
       anchors.verticalCenter: parent.verticalCenter
       name: "grip"
-      color: Commons.Color.muted
+      color: Commons.Util.alpha(Commons.Color.foreground, 0.86)
       Accessible.name: root.view.service.tr("Drag to move the window", [])
     }
     Label {
+      id: heading
       anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: Commons.Style.space(17) }
       text: root.view.p("question-text", "") !== ""
-        ? root.view.service.tr("#{}", [root.view.p("sequence", 0)])
+        ? numberSize.text
         : root.view.service.tr("#{}  {}", [root.view.p("sequence", 0), root.view.p("tile-title", "Untitled tile")])
       font.bold: true
       elide: Text.ElideRight
@@ -42,10 +61,9 @@ RowLayout {
     }
   }
   Rectangle {
-    visible: root.view.p("source-label", "—") !== ""
-    // Also reserve room for all actions on narrow conversational/error tiles.
-    Layout.minimumWidth: 0
-    Layout.preferredWidth: Math.max(0, Math.min(source.implicitWidth + Commons.Style.spacing.lg * 2, Commons.Style.space(150), root.width - buttons.implicitWidth - Commons.Style.space(72)))
+    visible: root.hasSource && !root.sourceBelow
+    Layout.minimumWidth: root.sourceWidth
+    Layout.preferredWidth: root.sourceWidth
     implicitHeight: Commons.Style.space(22)
     color: "transparent"
     border.color: Commons.Style.normalBorderColor
@@ -55,8 +73,8 @@ RowLayout {
       anchors.fill: parent
       anchors.leftMargin: Commons.Style.spacing.lg
       anchors.rightMargin: Commons.Style.spacing.lg
-      text: root.view.p("source-label", "—")
-      color: Commons.Color.muted
+      text: root.sourceText
+      color: Commons.Util.alpha(Commons.Color.foreground, 0.86)
       font.pixelSize: Commons.Style.font.caption
       elide: Text.ElideRight
       wrapMode: Text.NoWrap
@@ -64,23 +82,22 @@ RowLayout {
     }
   }
   Rectangle {
-    readonly property int stealthState: root.view.p("stealth-state", 0)
-    visible: stealthState !== 0
-    Layout.minimumWidth: 0
-    Layout.preferredWidth: Math.max(0, Math.min(stealthLabel.implicitWidth + Commons.Style.spacing.lg * 2, Commons.Style.space(140)))
+    visible: root.stealthState !== 0 && !root.statusBelow
+    Layout.minimumWidth: root.statusWidth
+    Layout.preferredWidth: root.statusWidth
     implicitHeight: Commons.Style.space(22)
-    color: stealthState === 2 ? Commons.Util.alpha(Commons.Color.urgent, Commons.Style.selectedFillAlpha) : "transparent"
-    border.color: stealthState === 2 ? Commons.Color.urgent : Commons.Style.normalBorderColor
+    color: root.stealthState === 2 ? Commons.Util.alpha(Commons.Color.urgent, Commons.Style.selectedFillAlpha) : "transparent"
+    border.color: root.stealthState === 2 ? Commons.Color.urgent : Commons.Style.normalBorderColor
     radius: Commons.Style.cornerRadius
     Label {
       id: stealthLabel
       anchors.fill: parent
       anchors.leftMargin: Commons.Style.spacing.lg
       anchors.rightMargin: Commons.Style.spacing.lg
-      text: root.view.service ? root.view.service.tr(parent.stealthState === 2 ? "visible in capture" : "stealth", []) : ""
-      color: parent.stealthState === 2 ? Commons.Color.urgent : Commons.Color.muted
+      text: root.statusText
+      color: root.stealthState === 2 ? Commons.Color.urgent : Commons.Util.alpha(Commons.Color.foreground, 0.86)
       font.pixelSize: Commons.Style.font.caption
-      font.bold: parent.stealthState === 2
+      font.bold: root.stealthState === 2
       elide: Text.ElideRight
       wrapMode: Text.NoWrap
       verticalAlignment: Text.AlignVCenter
@@ -117,9 +134,9 @@ RowLayout {
         background: Rectangle {
           // Basic.Menu relies on its background for intrinsic width; ListView has none.
           implicitWidth: {
-            var width = Commons.Style.space(200)
-            for (var i = 0; i < actions.count; i++) {
-              var item = actions.itemAt(i)
+            let width = Commons.Style.space(200)
+            for (let i = 0; i < actions.count; i++) {
+              const item = actions.itemAt(i)
               if (item && item.visible) width = Math.max(width, item.implicitWidth + actions.leftPadding + actions.rightPadding)
             }
             return width
@@ -158,7 +175,7 @@ RowLayout {
       onClicked: root.view.call("retry-clicked")
     }
     ActionButton {
-      visible: root.view.p("can-speak", false)
+      visible: root.view.p("can-speak", false) || root.view.p("speak-active", false)
       iconText: root.view.p("speak-active", false) ? "\uf04d" : "\uf028"
       foreground: root.view.p("speak-active", false) ? Commons.Color.urgent : Commons.Color.foreground
       readonly property bool definitionOpen: root.view.p("term-path", []).length > 0 && !root.view.selecting

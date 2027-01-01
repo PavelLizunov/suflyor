@@ -32,6 +32,15 @@ Item {
   }
   readonly property bool speakerTools: p("can-diarize", false) || p("has-diarization", false) || p("needs-diar-models", false)
   readonly property bool speakerJob: p("diarizing", false) || p("installing-diar-models", false)
+  readonly property bool canCopySelection: {
+    const count = root.p("checked-count", -1)
+    if (count >= 0) return count > 0
+    // Older hosts only publish the per-line flags.
+    const rows = root.p("lines", [])
+    for (let i = 0; i < rows.length; ++i) if (rows[i].checked) return true
+    return false
+  }
+  readonly property int matches: root.p("search-count", 0)
   property bool showSpeakers: false
   function focusWindow() {
     if (search.visible) search.forceActiveFocus()
@@ -85,6 +94,8 @@ Item {
       RowLayout {
         visible: !root.p("empty", false)
         Layout.fillWidth: true
+        // Match wrapped buttons within the row and leave spare height for the transcript.
+        Layout.fillHeight: false
         spacing: Commons.Style.spacing.sm
         Archive.Action {
           iconText: "\uf0c5"
@@ -93,7 +104,8 @@ Item {
         }
         Archive.Action {
           iconText: "\uf0c5"
-          text: root.service ? root.service.tr(root.p("copied", false) ? "Copied [ok]" : "Copy selected", []) : ""
+          enabled: root.canCopySelection
+          text: root.service ? root.service.tr(root.p("selection-copied", false) ? "Copied [ok]" : "Copy selected", []) : ""
           onClicked: root.call("copy-selected-requested")
         }
         Ui.Toggle {
@@ -119,22 +131,25 @@ Item {
             root.set("search-query", text)
             root.call("search-edited", [text])
           }
-          onAccepted: root.call("search-jump", [1])
+          onAccepted: if (text.trim()) root.call("search-jump", [1])
         }
         Tile.Label {
           visible: root.p("search-query", "") !== ""
-          // The source formats this language-neutral counter without @tr.
-          text: root.p("search-pos", 0) + " / " + root.p("search-count", 0)
+          text: !root.service ? "" : root.matches === 0 ? root.service.tr("No matches", [])
+            : root.p("search-pos", 0) === 0 ? root.service.tr("Matches: {}", [root.matches])
+            : root.p("search-pos", 0) + " / " + root.matches
           color: Commons.Util.alpha(Commons.Color.foreground, 0.82)
           font.pixelSize: Commons.Style.font.caption
         }
         Tile.ActionButton {
           iconText: "\uf104"
+          enabled: root.matches > 0
           label: root.service ? root.service.tr("Previous match", []) : ""
           onClicked: root.call("search-jump", [-1])
         }
         Tile.ActionButton {
           iconText: "\uf105"
+          enabled: root.matches > 0
           label: root.service ? root.service.tr("Next match", []) : ""
           onClicked: root.call("search-jump", [1])
         }
@@ -172,7 +187,7 @@ Item {
         focusable: true
         leftAlign: true
         iconText: root.p("all-selected", false) ? "\uf046" : "\uf096"
-        text: root.service ? root.service.tr("select all", []) : ""
+        text: root.service ? root.service.tr("Select all", []) : ""
         Accessible.role: Accessible.CheckBox
         Accessible.name: text
         Accessible.checkable: true

@@ -156,7 +156,7 @@ PanelWindow {
       Layout.fillWidth: true
       visible: panel.tiles.length === 0
       text: panel.tr("Answers will appear here")
-      color: Commons.Color.muted
+      color: Commons.Util.alpha(Commons.Color.foreground, 0.86)
       wrapMode: Text.Wrap
     }
     Flickable {
@@ -239,7 +239,7 @@ PanelWindow {
               width: card.width
               visible: card.blocks.length === 0
               text: "..."
-              color: Commons.Color.muted
+              color: Commons.Util.alpha(Commons.Color.foreground, 0.86)
             }
             Repeater {
               model: card.blocks
@@ -285,7 +285,7 @@ PanelWindow {
                       Tile.Label {
                         Layout.fillWidth: true
                         text: block.modelData.lang || ""
-                        color: Commons.Color.muted
+                        color: Commons.Util.alpha(Commons.Color.foreground, 0.86)
                         font.pixelSize: Commons.Style.font.caption
                         elide: Text.ElideRight
                         wrapMode: Text.NoWrap
@@ -296,7 +296,7 @@ PanelWindow {
                         readonly property bool copied: card.modelData.prop("copied-block-index", -1) === block.index
                         iconText: copied ? "\uf00c" : "\uf0c5"
                         label: panel.tr(copied ? "copied" : "Copy")
-                        foreground: copied ? Commons.Color.accent : Commons.Color.muted
+                        foreground: copied ? Commons.Color.accent : Commons.Util.alpha(Commons.Color.foreground, 0.86)
                         onClicked: panel.service.client.call(card.modelData.winId, "copy-block-clicked", [block.index, block.modelData.text || ""])
                       }
                     }

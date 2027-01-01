@@ -15,10 +15,13 @@ Item {
   function set(name, value) { if (root.win && root.service) root.service.client.set(root.win.winId, name, value) }
   function call(name, args) { if (root.win && root.service) root.service.client.call(root.win.winId, name, args || []) }
   readonly property bool managing: p("storage-open", false)
-  property int operation: -1
+  readonly property int operation: root.p("storage-action", -1)
+  readonly property bool unavailable: root.p("unavailable", false)
+  readonly property int selection: root.p("selected-index", 0)
+  readonly property bool canOpen: !unavailable && !managing && !confirming && renamingIndex < 0
+    && selection >= 0 && selection < results.rows.length && !!results.rows[selection]
   function prepare(action) {
-    operation = action
-    call("storage-prepare", [action])
+    if (!working && !unavailable && confirmation === "") call("storage-prepare", [action])
   }
   readonly property bool working: p("storage-busy", false)
   readonly property string confirmation: p("storage-confirmation", "")
@@ -86,6 +89,8 @@ Item {
         Layout.fillWidth: true
         Ui.TextField {
           id: search
+          Accessible.name: placeholderText
+          enabled: root.renamingIndex < 0 && (!root.unavailable || text !== "")
           Layout.minimumWidth: 0
           Layout.fillWidth: true
           placeholderText: root.service ? root.service.tr("Search transcripts and AI answers…", []) : ""
@@ -98,14 +103,14 @@ Item {
             root.set("selected-index", 0)
           }
           onAccepted: {
-            const i = root.p("selected-index", 0)
-            const row = results.rows[i]
-            if (!root.managing && row) root.call("result-activated", [i, row.id])
+            if (root.canOpen) root.call("result-activated", [root.selection, results.rows[root.selection].id])
           }
         }
         Ui.Button {
+          focusable: true
           text: root.tr(root.managing ? "Done" : "Manage recordings")
-          enabled: !root.p("retranscribe-busy", false)
+          visible: !root.unavailable
+          enabled: !root.p("retranscribe-busy", false) && root.renamingIndex < 0
           onClicked: {
             root.set("storage-open", !root.managing)
             root.call("rename-cancelled")
@@ -115,10 +120,11 @@ Item {
         }
       }
       RowLayout {
-        visible: root.managing && !root.working
+        visible: root.managing && !root.working && !root.unavailable
         Layout.fillWidth: true
         Tile.Label { Layout.fillWidth: true; text: root.p("storage-summary", "") }
         Ui.TextField {
+          id: quantity
           visible: search.text === ""
           Layout.preferredWidth: Commons.Style.space(64)
           Accessible.name: root.tr("Number of sessions")
@@ -126,11 +132,22 @@ Item {
           validator: IntValidator { bottom: 1; top: 300 }
           onTextEdited: root.set("storage-limit", text)
         }
-        Ui.Button { visible: search.text === ""; text: root.tr("Select latest"); onClicked: root.call("storage-select", [-2, ""]) }
-        Ui.Button { text: root.tr("Clear selection"); onClicked: root.call("storage-select", [-1, ""]) }
+        Ui.Button {
+          focusable: true
+          visible: search.text === ""
+          text: root.tr("Select latest")
+          enabled: quantity.acceptableInput && results.rows.length > 0
+          onClicked: root.call("storage-select", [-2, ""])
+        }
+        Ui.Button {
+          focusable: true
+          enabled: root.p("storage-count", 0) > 0
+          text: root.tr("Clear selection")
+          onClicked: root.call("storage-select", [-1, ""])
+        }
       }
       GridLayout {
-        visible: root.managing && !root.working
+        visible: root.managing && !root.working && !root.unavailable
         enabled: root.p("storage-count", 0) > 0
         Layout.fillWidth: true
         columns: width > Commons.Style.space(760) ? 4 : 2
@@ -152,29 +169,28 @@ Item {
         visible: !root.p("retranscribe-busy", false) && root.p("notice", "") !== ""
         Layout.fillWidth: true
         text: root.p("notice", "")
-        color: Commons.Color.urgent
+        color: root.p("notice-ok", false) ? Commons.Color.foreground : Commons.Color.urgent
         horizontalAlignment: Text.AlignHCenter
       }
       Tile.Label {
-        visible: root.p("stt-is-cloud", false) && !root.p("retranscribe-busy", false)
+        visible: !root.managing && !root.unavailable && root.p("stt-is-cloud", false) && !root.p("retranscribe-busy", false)
         Layout.fillWidth: true
         text: root.service ? root.service.tr("Creating a summary sends saved audio to cloud speech recognition.", []) : ""
         color: Commons.Color.urgent
         horizontalAlignment: Text.AlignHCenter
       }
       Tile.Label {
-        visible: root.p("unavailable", false)
+        visible: root.unavailable
         Layout.fillWidth: true
         Layout.fillHeight: true
-        text: root.service ? root.service.tr("The session archive is unavailable.", []) + "\n"
-          + root.service.tr("The session catalog could not be opened. Press Close, then reopen Session archive to try again.", []) : ""
-        color: Commons.Color.muted
+        text: root.tr("The session catalog could not be opened. Press Close, then reopen Session archive to try again.")
+        color: Commons.Color.foreground
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
       }
       ListView {
         id: results
-        visible: !root.p("unavailable", false)
+        visible: !root.unavailable
         Layout.fillWidth: true
         Layout.fillHeight: true
         Layout.minimumHeight: 0
@@ -200,7 +216,7 @@ Item {
           elide: Text.ElideRight
           text: !root.service ? "" : root.p("query", "") === "" ? root.service.tr("No archived sessions yet.", [])
             : root.service.tr("No matches for \"{}\".", [root.p("query", "")])
-          color: Commons.Color.muted
+          color: Commons.Util.alpha(Commons.Color.foreground, 0.86)
           horizontalAlignment: Text.AlignHCenter
         }
         delegate: Archive.SessionRow {
@@ -213,9 +229,10 @@ Item {
       }
       Tile.Label {
         Layout.fillWidth: true
-        visible: !root.managing
-        text: root.service ? root.service.tr("Esc to close · Enter / click to open a session", []) : ""
-        color: Commons.Color.muted
+        visible: !root.managing && !root.confirming
+        text: root.renamingIndex >= 0 ? root.tr(root.p("name-pending", false) ? "Esc to cancel" : "Enter to save, Esc to cancel.")
+          : root.tr(root.canOpen ? "Esc to close · Enter / click to open a session" : "Esc to close")
+        color: Commons.Util.alpha(Commons.Color.foreground, 0.86)
         font.pixelSize: Commons.Style.font.caption
         horizontalAlignment: Text.AlignHCenter
       }
@@ -228,6 +245,7 @@ Item {
     title: root.tr("Manage recordings")
     explanation: root.confirmation
     destructive: root.operation >= 2
+    canAccept: root.operation >= 0 && root.operation <= 3 && !root.working && !root.unavailable
     acceptText: root.tr(["Archive audio", "Restore audio", "Delete audio only", "Delete sessions"][root.operation] || "Confirm")
     onAccepted: root.call("storage-confirm", [true])
     onCancelled: root.call("storage-confirm", [false])

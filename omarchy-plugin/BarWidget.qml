@@ -35,9 +35,16 @@ Ui.BarWidget {
   readonly property var hostWindow: root.QsWindow.window
   readonly property point markPosition: {
     const transform = markWatcher.transform // Invalidate when the bar moves.
-    return root.hostWindow ? root.mapToItem(root.hostWindow.contentItem, 0, 0) : Qt.point(0, 0)
+    if (!root.hostWindow || !root.hostWindow.screen) return Qt.point(0, 0)
+    const p = button.mapToItem(root.hostWindow.contentItem, 0, 0)
+    // The marker is a separate layer surface. Its margins start at the
+    // output origin, whereas mapToItem returns coordinates inside the bar.
+    const edge = root.hostWindow.surfaceEdge || (root.bar ? root.bar.position : "top")
+    const x = edge === "right" ? root.hostWindow.screen.width - root.hostWindow.width : 0
+    const y = edge === "bottom" ? root.hostWindow.screen.height - root.hostWindow.height : 0
+    return Qt.point(x + p.x, y + p.y)
   }
-  TransformWatcher { id: markWatcher; a: root.hostWindow ? root.hostWindow.contentItem : null; b: root }
+  TransformWatcher { id: markWatcher; a: root.hostWindow ? root.hostWindow.contentItem : null; b: button }
 
   readonly property bool sessionActive: running && p("timer-active", false)
   readonly property bool sessionPaused: sessionActive && p("session-paused", false)
@@ -56,9 +63,11 @@ Ui.BarWidget {
     if (effectiveService.daemonFailed) return root.tr("Suflyor could not start. Reinstall the plugin, then restart the shell.")
     if (!running) return root.tr("Suflyor is starting…")
     var lines = [sessionActive && p("session-name", "") ? p("session-name", "") : "Suflyor"]
-    if (sessionActive) lines.push(root.tr("Stop session") + " · " + p("timer-label", ""))
+    if (sessionActive) lines.push(root.tr(sessionPaused ? "Paused" : "Recording session") + " · " + p("timer-label", ""))
+    if (p("mic-recording", false)) lines.push(root.tr("Microphone") + " · " + root.tr("recording"))
+    if (p("sys-recording", false)) lines.push(root.tr("System audio") + " · " + root.tr("recording"))
     var status = p("stealth-fault", false) ? root.tr("[!] stealth unavailable") : root.tr(root.barWin.barStatus(""))
-    if (status) lines.push(status)
+    if (status && !lines.includes(status) && (!sessionPaused || status.toLowerCase() !== root.tr("Paused").toLowerCase())) lines.push(status)
     return lines.join("\n")
   }
 
@@ -174,10 +183,20 @@ Ui.BarWidget {
 
         // Preserve the brand canvas; BarIconButton normalizes it to the smaller glyph size.
         Icons.SuflyorMark {
+          visible: !pauseIcon.visible
           x: (parent.width - width) / 2
           y: (parent.height - height) / 2
           ink: root.ink
           assistantActive: root.p("ai-streaming", false)
+        }
+        Icons.ProjectIcon {
+          id: pauseIcon
+          visible: root.vertical && root.sessionPaused
+          anchors.centerIn: parent
+          name: "pause"
+          color: root.ink
+          width: Commons.Style.bar.iconCanvas
+          height: width
         }
       }
 

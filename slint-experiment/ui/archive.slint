@@ -14,9 +14,9 @@
 // strings) is `@tr`, with the msgid as English and the Russian in
 // translations/ru/.../slint-replay.po.
 
-import { Button, LineEdit, ListView, Palette } from "std-widgets.slint";
+import { Button, LineEdit, ListView, ScrollView, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { CloseButton, DragGrip, WindowHeader } from "controls.slint";
+import { CloseButton, ConfirmationKeys, DragGrip, WindowHeader } from "controls.slint";
 import { Metrics } from "metrics.slint";
 
 // One archive row — a past SESSION or a SEARCH HIT (the Rust side fills both
@@ -35,33 +35,69 @@ export struct ArchiveRow {
     has-debrief: bool, // a debrief sidecar exists → row offers a "Коучинг" view button
 }
 
-// v0.22.0 — a compact 24px icon action button for archive rows (rename ✎,
-// confirm ✓, cancel ✗). Sits ON TOP of the row's activation TouchArea.
-component RowIcon inherits Rectangle {
+// Icon and text actions share one target, including keyboard and assistive activation.
+component ArchiveAction inherits Rectangle {
     in property <image> icon;
-    in property <string> a11y;
+    in property <string> caption;
+    in property <string> a11y: root.caption;
+    in property <bool> emphasized;
+    in property <bool> destructive;
+    in property <bool> enabled: true;
+    in property <length> span: root.caption == "" ? 28px : max(28px, content.preferred-width + 16px);
     callback clicked();
-    width: 24px;
-    height: 24px;
-    border-radius: 5px;
-    background: t.has-hover ? Theme.accent.with-alpha(0.20) : transparent;
+    forward-focus: keys;
+    out property <bool> focused: keys.has-focus;
     accessible-role: button;
     accessible-label: root.a11y;
-    VerticalLayout {
+    accessible-enabled: root.enabled;
+    opacity: root.enabled ? 1 : 0.45;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    width: root.span;
+    height: 28px;
+    border-radius: 6px;
+    border-width: keys.has-focus ? 2px : 1px;
+    border-color: keys.has-focus ? Theme.text-primary
+        : root.destructive ? Theme.danger : root.emphasized || hit.has-hover ? Theme.accent
+        : root.caption != "" ? Theme.border-strong : transparent;
+    background: root.destructive ? Theme.danger.with-alpha(hit.has-hover ? 0.18 : 0.08)
+        : hit.has-hover ? Theme.accent.with-alpha(0.18)
+        : root.emphasized ? Theme.accent-subtle : transparent;
+    content := HorizontalLayout {
         alignment: center;
-        HorizontalLayout {
+        spacing: Metrics.space-xs;
+        if root.icon.width > 0 : VerticalLayout {
             alignment: center;
             Image {
                 source: root.icon;
-                colorize: Theme.text-secondary;
-                width: 13px;
-                height: 13px;
+                colorize: root.destructive ? Theme.on-tint(Theme.danger) : Theme.text-primary;
+                width: 15px;
+                height: 15px;
                 image-fit: contain;
             }
         }
+        if root.caption != "" : Text {
+            text: root.caption;
+            font-size: Metrics.font-label;
+            color: Theme.text-primary;
+            font-weight: root.emphasized || root.destructive ? 600 : 400;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
     }
-    t := TouchArea {
-        clicked => { root.clicked(); }
+    keys := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Space || event.text == Key.Return {
+                if !event.repeat { root.clicked(); }
+                return accept;
+            }
+            return reject;
+        }
+    }
+    hit := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { keys.focus(); root.clicked(); }
     }
 }
 
@@ -104,6 +140,7 @@ export component ArchiveWindow inherits Window {
     // A message for a request that could not start or finish (nothing to name
     // a session from, a delete that failed). Shown until the next search.
     in-out property <string> notice: "";
+    in property <bool> notice-ok;
     // True when STT resolves to the cloud (Groq). Drives the egress note below:
     // "↻ Summary" then re-uploads this session's SAVED audio off-box, so we warn
     // (mirrors the Vision panel's "Screenshots are sent to the cloud." note).
@@ -126,6 +163,8 @@ export component ArchiveWindow inherits Window {
     in-out property <[string]> storage-labels;
     in-out property <string> storage-summary;
     in-out property <string> storage-confirmation;
+    in property <int> storage-action: -1;
+    in property <[bool]> storage-blocked;
     // Row actions carry the displayed ID as well as the index. A remote click
     // may arrive after a search has replaced the results at that position.
     // The list-wide selection commands (-1 and -2) have no row ID.
@@ -175,6 +214,19 @@ export component ArchiveWindow inherits Window {
     // Focus the search box on open so the user can type immediately AND so Esc
     // has a focused element to bubble up from to the FocusScope (same wiring as
     // the palette — a hotkey-spawned always-on-top window starts unfocused).
+    private property <bool> confirming: root.confirm-delete-index >= 0 || root.confirm-resummary-index >= 0;
+    private property <bool> can-open-result: !root.unavailable && !root.storage-open && !root.confirming
+        && root.renaming-index < 0 && root.selected-index >= 0 && root.selected-index < root.results.length;
+    private property <bool> can-edit: !root.confirming && !root.storage-busy && root.storage-confirmation == "";
+    private property <bool> can-browse: root.can-edit && root.renaming-index < 0;
+    private property <bool> can-select-latest: root.results.length > 0 && root.storage-limit.is-float()
+        && root.storage-limit.to-float() >= 1 && root.storage-limit.to-float() <= 300
+        && floor(root.storage-limit.to-float()) == root.storage-limit.to-float();
+    function dismiss-confirmation() {
+        if root.confirm-delete-index >= 0 { root.delete-cancelled(); }
+        else { root.resummary-cancelled(); }
+    }
+    changed confirming => { if !root.confirming { search-input.focus(); } }
     forward-focus: search-input;
 
     Rectangle {
@@ -227,9 +279,10 @@ export component ArchiveWindow inherits Window {
 
                 // ── Search box (FTS over transcript + AI answers) ──
                 HorizontalLayout {
-                    padding-right: 14px;
+                    spacing: Metrics.space-sm;
                     search-input := LineEdit {
-                        enabled: !root.storage-busy && root.storage-confirmation == "";
+                        enabled: root.can-edit && root.renaming-index < 0 && (!root.unavailable || root.query != "");
+                        accessible-label: @tr("Search transcripts and AI answers…");
                         placeholder-text: @tr("Search transcripts and AI answers…");
                         text <=> root.query;
                         edited(t) => {
@@ -238,14 +291,14 @@ export component ArchiveWindow inherits Window {
                             root.selected-index = 0;
                         }
                         accepted => {
-                            if (!root.storage-open && root.selected-index >= 0 && root.selected-index < root.results.length) {
+                            if root.can-open-result {
                                 root.result-activated(root.selected-index, root.results[root.selected-index].id);
                             }
                         }
                     }
-                    Button {
+                    if !root.unavailable : Button {
                         text: root.storage-open ? @tr("Done") : @tr("Manage recordings");
-                        enabled: !root.storage-busy && !root.retranscribe-busy && root.storage-confirmation == "";
+                        enabled: root.can-edit && !root.retranscribe-busy && root.renaming-index < 0;
                         clicked => {
                             root.storage-open = !root.storage-open;
                             root.rename-cancelled();
@@ -254,14 +307,28 @@ export component ArchiveWindow inherits Window {
                         }
                     }
                 }
-                if root.storage-open && root.storage-confirmation == "" && !root.storage-busy : VerticalLayout {
+                if root.storage-open && !root.unavailable && root.storage-confirmation == "" && !root.storage-busy : VerticalLayout {
                     spacing: Metrics.space-sm;
                     HorizontalLayout {
                         spacing: Metrics.space-sm;
-                        Text { text: root.storage-summary; color: Theme.text-secondary; horizontal-stretch: 1; wrap: word-wrap; vertical-alignment: center; }
-                        if root.query == "" : LineEdit { width: 48px; text <=> root.storage-limit; input-type: number; accessible-label: @tr("Number of sessions"); }
-                        if root.query == "" : Button { text: @tr("Select latest"); clicked => { root.storage-select(-2, ""); } }
-                        Button { text: @tr("Clear selection"); clicked => { root.storage-select(-1, ""); } }
+                        Text { text: root.storage-summary; font-size: Metrics.font-label; color: Theme.text-primary; horizontal-stretch: 1; wrap: word-wrap; vertical-alignment: center; }
+                        if root.query == "" : LineEdit {
+                            width: 52px;
+                            text <=> root.storage-limit;
+                            input-type: number;
+                            accessible-label: @tr("Number of sessions");
+                            accepted => { if root.can-select-latest { root.storage-select(-2, ""); } }
+                        }
+                        if root.query == "" : Button {
+                            text: @tr("Select latest");
+                            enabled: root.can-select-latest;
+                            clicked => { root.storage-select(-2, ""); }
+                        }
+                        Button {
+                            text: @tr("Clear selection");
+                            enabled: root.storage-count > 0;
+                            clicked => { root.storage-select(-1, ""); }
+                        }
                     }
                     HorizontalLayout {
                         spacing: Metrics.space-sm;
@@ -276,10 +343,19 @@ export component ArchiveWindow inherits Window {
                 }
                 if root.storage-busy : Text { text: @tr("Processing recordings…"); color: Theme.accent; }
                 if root.storage-confirmation != "" : VerticalLayout {
-                    Text { text: root.storage-confirmation; color: Theme.warning; wrap: word-wrap; }
+                    spacing: Metrics.space-sm;
+                    Text { text: root.storage-confirmation; color: root.storage-action >= 2 ? Theme.warning : Theme.text-primary; wrap: word-wrap; }
                     HorizontalLayout {
-                        Button { text: @tr("Cancel"); clicked => { root.storage-confirm(false); } }
-                        Button { text: @tr("Confirm"); clicked => { root.storage-confirm(true); } }
+                        spacing: Metrics.space-sm;
+                        Button { init => { self.focus(); } text: @tr("Cancel"); clicked => { root.storage-confirm(false); } }
+                        Button {
+                            text: root.storage-action == 0 ? @tr("Archive audio")
+                                : root.storage-action == 1 ? @tr("Restore audio")
+                                : root.storage-action == 2 ? @tr("Delete audio only")
+                                : root.storage-action == 3 ? @tr("Delete sessions") : @tr("Confirm");
+                            enabled: root.storage-action >= 0 && root.storage-action <= 3;
+                            clicked => { root.storage-confirm(true); }
+                        }
                     }
                 }
 
@@ -299,14 +375,14 @@ export component ArchiveWindow inherits Window {
                 if !root.retranscribe-busy && root.notice != "" : Text {
                     text: root.notice;
                     font-size: Metrics.font-label;
-                    color: Theme.warning;
+                    color: root.notice-ok ? Theme.success : Theme.warning;
                     horizontal-alignment: center;
                     wrap: word-wrap;
                     accessible-role: text;
                 }
 
                 // ── Cloud-STT egress note (only when "Summary" would upload) ──
-                if root.stt-is-cloud && !root.retranscribe-busy : Text {
+                if root.stt-is-cloud && !root.storage-open && !root.unavailable && !root.retranscribe-busy : Text {
                     text: @tr("Creating a summary sends saved audio to cloud speech recognition.");
                     font-size: Metrics.font-label;
                     color: Theme.warning;
@@ -316,9 +392,9 @@ export component ArchiveWindow inherits Window {
 
                 // ── Error state: catalog unavailable ──
                 if root.unavailable : Text {
-                    text: @tr("The session archive is unavailable.");
-                    font-size: Metrics.font-label;
-                    color: Theme.text-muted;
+                    text: @tr("The session catalog could not be opened. Press Close, then reopen Session archive to try again.");
+                    font-size: Metrics.font-body;
+                    color: Theme.text-secondary;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                     vertical-stretch: 1;
@@ -339,7 +415,7 @@ export component ArchiveWindow inherits Window {
                         ? @tr("No archived sessions yet.")
                         : @tr("No matches for \"{}\".", root.query);
                     font-size: Metrics.font-label;
-                    color: Theme.text-muted;
+                    color: Theme.text-secondary;
                     overflow: elide;
                     horizontal-alignment: center;
                     vertical-alignment: center;
@@ -353,244 +429,207 @@ export component ArchiveWindow inherits Window {
                     changed search-query => { self.content-y = 0px; }
                     vertical-stretch: 1;
                     for row[i] in root.results : Rectangle {
-                        height: 52px;
-                        Rectangle {
-                            // Keep the 2px row gap and 14px scrollbar gutter.
+                        private property <bool> stacked: self.width < 656px && !root.storage-open;
+                        height: self.stacked ? 86px : 56px;
+                        card := Rectangle {
+                            private property <bool> stacked: parent.stacked;
+                            private property <bool> editing: root.renaming-index == i;
+                            private property <bool> marked: root.storage-open ? root.storage-marks[i] : i == root.selected-index;
+                            private property <bool> blocked: root.storage-open && i < root.storage-blocked.length && root.storage-blocked[i];
+                            private property <bool> can-activate: root.can-edit && !self.blocked && root.renaming-index < 0;
                             x: 0px;
                             y: 0px;
-                            width: max(0px, parent.width - 14px);
-                            background: (root.storage-open ? root.storage-marks[i] : i == root.selected-index) ? Theme.accent-subtle : transparent;
-                            border-radius: 4px;
-                            border-color: (root.storage-open ? root.storage-marks[i] : i == root.selected-index) ? Theme.accent : transparent;
-                            border-width: Metrics.border-thin;
-                            height: 50px;
+                            width: max(0px, parent.width - Metrics.scroll-gutter);
+                            height: parent.height - 2px;
+                            border-radius: 6px;
+                            border-width: row-focus.has-focus ? 2px : 1px;
+                            border-color: row-focus.has-focus ? Theme.text-primary : self.marked ? Theme.accent : transparent;
+                            background: self.marked ? Theme.accent-subtle : over.has-hover ? Theme.bg-elevated : transparent;
 
-                            // Activation layer (bottom) — clicking the row body
-                            // opens the read-only session tile. Declared FIRST so
-                            // the "↻ Summary" button below sits on top of it.
-                            TouchArea {
-                                enabled: !root.storage-busy && root.storage-confirmation == "";
-                                clicked => {
-                                    if root.storage-open { root.storage-select(i, row.id); }
-                                    else { root.result-activated(i, row.id); }
-                                }
-                            }
-
-                            HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 10px;
-                                spacing: Metrics.space-md;
-
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    alignment: center;
-                                    spacing: 1px;
-                                    HorizontalLayout {
-                                        spacing: Metrics.space-sm;
-                                        // ── Inline rename (v0.22.0): field + ✓ / ✗ for THIS row ──
-                                        if root.renaming-index == i && root.name-pending : Text {
-                                            text: @tr("Suggesting a name…");
-                                            color: Theme.accent;
-                                            vertical-alignment: center;
-                                            horizontal-stretch: 1;
-                                        }
-                                        if root.renaming-index == i && !root.name-pending : LineEdit {
-                                            init => { self.focus(); }
-                                            text <=> root.rename-text;
-                                            placeholder-text: @tr("Session name");
-                                            horizontal-stretch: 1;
-                                            accepted => { root.rename-confirmed(i, row.id, root.rename-text); }
-                                        }
-                                        if root.renaming-index == i && !root.name-pending : RowIcon {
-                                            icon: @image-url("../assets/icons/check.svg");
-                                            a11y: @tr("Save name");
-                                            clicked => { root.rename-confirmed(i, row.id, root.rename-text); }
-                                        }
-                                        if root.renaming-index == i : RowIcon {
-                                            icon: @image-url("../assets/icons/x.svg");
-                                            a11y: @tr("Cancel rename");
-                                            clicked => { root.rename-cancelled(); }
-                                        }
-                                        // Session title and metadata.
-                                        if root.renaming-index != i : Text {
-                                            text: root.storage-open ? (root.storage-marks[i] ? "[+] " : "[ ] ") + row.title : row.title;
-                                            font-size: Metrics.font-body;
-                                            font-weight: 700;
-                                            color: i == root.selected-index ? Theme.accent : Theme.text-secondary;
-                                            vertical-alignment: center;
-                                            horizontal-stretch: 1;
-                                            overflow: elide;
-                                        }
-                                        if root.renaming-index != i : Text {
-                                            text: root.storage-open ? root.storage-labels[i] : row.meta;
-                                            font-size: Metrics.font-caption;
-                                            color: Theme.text-muted;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-                                    Text {
-                                        text: row.subtitle;
-                                        font-size: Metrics.font-caption;
-                                        color: Theme.text-muted;
-                                        overflow: elide;
+                            // Only the text block opens a session. Misses between tools are inert.
+                            body := Rectangle {
+                                x: 0px;
+                                y: 0px;
+                                width: card.stacked || root.storage-open || card.editing ? card.width : max(0px, tools.x - Metrics.space-xs);
+                                height: card.stacked && !card.editing ? 46px : card.height;
+                                accessible-role: button;
+                                accessible-label: row.title;
+                                accessible-enabled: card.can-activate;
+                                accessible-checkable: root.storage-open;
+                                accessible-checked: root.storage-open && card.marked;
+                                accessible-action-default => { self.activate(); }
+                                function activate() {
+                                    if card.can-activate {
+                                        if root.storage-open { root.storage-select(i, row.id); }
+                                        else { root.result-activated(i, row.id); }
                                     }
                                 }
-
-                                if !root.storage-open && root.renaming-index != i : VerticalLayout {
-                                    alignment: center;
-                                    horizontal-stretch: 0;
-                                    HorizontalLayout {
-                                        spacing: Metrics.space-sm;
-                                        // Playback and transcript are separate archive actions.
-                                        if row.has-recordings : RowIcon {
-                                            icon: @image-url("../assets/icons/play.svg");
-                                            a11y: @tr("Play recording");
-                                            clicked => { root.play-recording-requested(i, row.id); }
+                                row-focus := FocusScope {
+                                    enabled: card.can-activate;
+                                    key-pressed(event) => {
+                                        if event.text == Key.Space || event.text == Key.Return {
+                                            if !event.repeat { body.activate(); }
+                                            return accept;
                                         }
-                                        if row.has-transcript : RowIcon {
-                                            icon: @image-url("../assets/icons/bubble.svg");
-                                            a11y: @tr("View transcript");
-                                            clicked => { root.transcript-requested(i, row.id); }
-                                        }
-                                        if root.renaming-index < 0 : RowIcon {
-                                            icon: @image-url("../assets/icons/pencil.svg");
-                                            a11y: @tr("Rename session");
-                                            clicked => { root.rename-requested(i, row.id); }
-                                        }
-                                        if root.renaming-index < 0 && row.has-transcript : RowIcon {
-                                            icon: @image-url("../assets/icons/ai.svg");
-                                            a11y: root.name-via-ninitux ? @tr("Name via Ninitux") : @tr("Suggest name");
-                                            clicked => { root.regen-name-requested(i, row.id, root.name-via-ninitux); }
-                                        }
-                                        Rectangle { width: Metrics.space-sm; }
-                                        RowIcon {
-                                            icon: @image-url("../assets/icons/trash.svg");
-                                            a11y: @tr("Delete session");
-                                            clicked => { root.delete-requested(i, row.id); }
-                                        }
+                                        return reject;
                                     }
                                 }
-
-                                // ── "↻ Summary" — generate/regenerate the session
-                                //    summary (shown when no job is running). Sessions
-                                //    WITH recordings re-STT the saved audio; those
-                                //    without summarize from the saved transcript /
-                                //    journal prompts (ТЗ3).
-                                // F4 — actionable only with data (a transcript or a
-                                // recording); see the inert hint sibling below.
-                                // Summary action (3-state): has a summary → "View"
-                                // (re-show the saved recap as a tile, NO AI) + a
-                                // secondary ↻ (regenerate, confirmed); has data but no
-                                // summary → "Generate"; no data → the inert hint (F4).
-                                if !root.storage-open && !root.retranscribe-busy && row.has-data : VerticalLayout {
-                                    alignment: center;
-                                    horizontal-stretch: 0;
-                                    HorizontalLayout {
-                                        spacing: Metrics.space-xs;
-                                    Rectangle {
-                                        width: 96px;
-                                        height: 26px;
-                                        border-radius: Metrics.radius-control;
-                                        border-width: Metrics.border-thin;
-                                        border-color: Theme.accent;
-                                        background: pill-ta.has-hover ? Theme.accent.with-alpha(0.28) : Theme.accent-subtle;
-                                        HorizontalLayout {
-                                            alignment: center;
-                                            spacing: 5px;
-                                            VerticalLayout {
-                                                alignment: center;
-                                                Image {
-                                                    source: row.has-summary
-                                                        ? @image-url("../assets/icons/summary.svg")
-                                                        : @image-url("../assets/icons/refresh.svg");
-                                                    colorize: Theme.accent;
-                                                    width: 13px;
-                                                    height: 13px;
-                                                    image-fit: contain;
-                                                }
+                                over := TouchArea {
+                                    enabled: card.can-activate;
+                                    mouse-cursor: pointer;
+                                    clicked => { body.activate(); }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: Metrics.space-sm;
+                                    if root.storage-open : VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 18px;
+                                            height: 18px;
+                                            border-radius: 4px;
+                                            border-width: 1px;
+                                            border-color: card.blocked ? Theme.border-strong : card.marked ? Theme.accent : Theme.text-secondary;
+                                            background: card.marked ? Theme.accent : transparent;
+                                            if card.marked : Image {
+                                                source: @image-url("../assets/icons/check.svg");
+                                                colorize: Theme.on-accent;
+                                                image-fit: contain;
                                             }
-                                            Text {
-                                                text: row.has-summary ? @tr("View") : @tr("Generate");
-                                                font-size: Metrics.font-caption;
-                                                color: Theme.accent;
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        HorizontalLayout {
+                                            spacing: Metrics.space-sm;
+                                            if root.renaming-index == i && root.name-pending : Text {
+                                                text: @tr("Suggesting a name…");
+                                                color: Theme.text-primary;
                                                 vertical-alignment: center;
+                                                horizontal-stretch: 1;
                                             }
-                                        }
-                                        pill-ta := TouchArea {
-                                            clicked => {
-                                                if (row.has-summary) {
-                                                    root.view-summary-requested(i, row.id);
-                                                } else {
-                                                    root.retranscribe-requested(i, row.id);
-                                                }
+                                            if root.renaming-index == i && !root.name-pending : LineEdit {
+                                                init => { self.focus(); }
+                                                text <=> root.rename-text;
+                                                enabled: root.can-edit;
+                                                accessible-label: @tr("Session name");
+                                                placeholder-text: @tr("Session name");
+                                                horizontal-stretch: 1;
+                                                accepted => { root.rename-confirmed(i, row.id, root.rename-text); }
                                             }
-                                        }
-                                    }
-                                    // Secondary ↻ — regenerate an EXISTING summary
-                                    // (confirmed via the resummary overlay). Shown only
-                                    // when there's a summary to overwrite.
-                                    if row.has-summary : Rectangle {
-                                        width: 26px;
-                                        height: 26px;
-                                        border-radius: Metrics.radius-control;
-                                        border-width: Metrics.border-thin;
-                                        border-color: Theme.border;
-                                        background: redo-ta.has-hover ? Theme.accent.with-alpha(0.18) : transparent;
-                                        VerticalLayout {
-                                            alignment: center;
-                                            HorizontalLayout {
-                                                alignment: center;
-                                                Image {
-                                                    source: @image-url("../assets/icons/refresh.svg");
-                                                    colorize: Theme.text-secondary;
-                                                    width: 13px;
-                                                    height: 13px;
-                                                    image-fit: contain;
-                                                }
+                                            if root.renaming-index == i && !root.name-pending : ArchiveAction {
+                                                enabled: root.can-edit;
+                                                icon: @image-url("../assets/icons/check.svg");
+                                                a11y: @tr("Save name");
+                                                clicked => { root.rename-confirmed(i, row.id, root.rename-text); }
                                             }
-                                        }
-                                        redo-ta := TouchArea {
-                                            clicked => { root.retranscribe-requested(i, row.id); }
-                                        }
-                                    }
-                                    // D — "Коучинг": re-show the saved post-meeting
-                                    // debrief read-only (no AI), when one was persisted.
-                                    if row.has-debrief : Rectangle {
-                                        height: 26px;
-                                        border-radius: Metrics.radius-control;
-                                        border-width: Metrics.border-thin;
-                                        border-color: Theme.border;
-                                        background: debrief-ta.has-hover ? Theme.accent.with-alpha(0.18) : transparent;
-                                        HorizontalLayout {
-                                            padding-left: Metrics.space-sm;
-                                            padding-right: Metrics.space-sm;
-                                            alignment: center;
-                                            Text {
-                                                text: @tr("Coaching");
-                                                font-size: Metrics.font-caption;
+                                            if root.renaming-index == i : ArchiveAction {
+                                                enabled: root.can-edit;
+                                                icon: @image-url("../assets/icons/x.svg");
+                                                a11y: @tr("Cancel rename");
+                                                clicked => { root.rename-cancelled(); }
+                                            }
+                                            if !card.editing : Text {
+                                                text: row.title;
+                                                font-size: Metrics.font-body;
+                                                font-weight: 700;
+                                                color: card.blocked ? Theme.text-secondary : Theme.text-primary;
+                                                vertical-alignment: center;
+                                                horizontal-stretch: 1;
+                                                overflow: elide;
+                                            }
+                                            if !card.editing : Text {
+                                                text: root.storage-open ? root.storage-labels[i] : row.meta;
+                                                font-size: Metrics.font-label;
                                                 color: Theme.text-secondary;
                                                 vertical-alignment: center;
                                             }
                                         }
-                                        debrief-ta := TouchArea {
+                                        Text {
+                                            text: row.subtitle;
+                                            font-size: Metrics.font-label;
+                                            color: Theme.text-secondary;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                            }
+
+                            tools := HorizontalLayout {
+                                x: card.width - self.width - 10px;
+                                y: card.stacked ? card.height - self.height - Metrics.space-sm : (card.height - self.height) / 2;
+                                height: 28px;
+                                width: self.preferred-width;
+                                spacing: Metrics.space-xs;
+                                alignment: end;
+                                if !root.storage-open && !card.editing : HorizontalLayout {
+                                    spacing: Metrics.space-xs;
+                                    if row.has-recordings : ArchiveAction {
+                                        enabled: root.can-browse;
+                                        icon: @image-url("../assets/icons/play.svg");
+                                        a11y: @tr("Play recording");
+                                        clicked => { root.play-recording-requested(i, row.id); }
+                                    }
+                                    if row.has-transcript : ArchiveAction {
+                                        enabled: root.can-browse;
+                                        icon: @image-url("../assets/icons/bubble.svg");
+                                        a11y: @tr("View transcript");
+                                        clicked => { root.transcript-requested(i, row.id); }
+                                    }
+                                    if root.renaming-index < 0 : ArchiveAction {
+                                        enabled: root.can-browse;
+                                        icon: @image-url("../assets/icons/pencil.svg");
+                                        a11y: @tr("Rename session");
+                                        clicked => { root.rename-requested(i, row.id); }
+                                    }
+                                    if root.renaming-index < 0 && row.has-transcript : ArchiveAction {
+                                        enabled: root.can-browse;
+                                        icon: @image-url("../assets/icons/ai.svg");
+                                        a11y: root.name-via-ninitux ? @tr("Name via Ninitux") : @tr("Suggest name");
+                                        clicked => { root.regen-name-requested(i, row.id, root.name-via-ninitux); }
+                                    }
+                                    // Viewing an existing summary never regenerates it.
+                                    if !root.retranscribe-busy && row.has-data : HorizontalLayout {
+                                        spacing: Metrics.space-xs;
+                                        pill-ta := ArchiveAction {
+                                            enabled: root.can-browse;
+                                            emphasized: true;
+                                            icon: row.has-summary ? @image-url("../assets/icons/summary.svg") : @image-url("../assets/icons/refresh.svg");
+                                            caption: row.has-summary ? @tr("Summary") : @tr("Create summary");
+                                            a11y: row.has-summary ? @tr("View summary") : @tr("Generate summary");
+                                            clicked => {
+                                                if row.has-summary { root.view-summary-requested(i, row.id); }
+                                                else { root.retranscribe-requested(i, row.id); }
+                                            }
+                                        }
+                                        if row.has-summary : ArchiveAction {
+                                            enabled: root.can-browse;
+                                            icon: @image-url("../assets/icons/refresh.svg");
+                                            a11y: @tr("Recreate summary");
+                                            clicked => { root.retranscribe-requested(i, row.id); }
+                                        }
+                                        if row.has-debrief : ArchiveAction {
+                                            enabled: root.can-browse;
+                                            caption: @tr("Coaching");
                                             clicked => { root.view-debrief-requested(i, row.id); }
                                         }
                                     }
-                                    }
-                                }
-                                // F4 — no transcript AND no recording: nothing to
-                                // summarize, so an inert hint instead of a dead button.
-                                if !root.storage-open && !root.retranscribe-busy && !row.has-data : VerticalLayout {
-                                    alignment: center;
-                                    horizontal-stretch: 0;
-                                    Text {
-                                        width: 96px;
+                                    if !root.retranscribe-busy && !row.has-data : Text {
                                         text: @tr("Not enough data");
-                                        font-size: Metrics.font-caption;
-                                        color: Theme.text-muted;
-                                        horizontal-alignment: center;
+                                        font-size: Metrics.font-label;
+                                        color: Theme.text-secondary;
                                         vertical-alignment: center;
-                                        wrap: word-wrap;
+                                    }
+                                    Rectangle { width: Metrics.space-sm; }
+                                    ArchiveAction {
+                                        enabled: root.can-browse;
+                                        icon: @image-url("../assets/icons/trash.svg");
+                                        a11y: @tr("Delete session");
+                                        destructive: true;
+                                        clicked => { root.delete-requested(i, row.id); }
                                     }
                                 }
                             }
@@ -598,188 +637,91 @@ export component ArchiveWindow inherits Window {
                     }
                 }
 
-                if !root.storage-open : Text {
-                    text: @tr("Esc to close · Enter / click to open a session");
+                if !root.storage-open && !root.confirming : Text {
+                    text: root.renaming-index >= 0 ? (root.name-pending ? @tr("Esc to cancel") : @tr("Enter to save, Esc to cancel."))
+                        : root.can-open-result ? @tr("Esc to close · Enter / click to open a session") : @tr("Esc to close");
                     font-size: Metrics.font-label;
-                    color: Theme.text-muted;
+                    color: Theme.text-secondary;
                     horizontal-alignment: center;
                 }
             }
         }
 
-        // F2 — in-app delete confirmation (replaces the native modal that crashed
-        // nested in the event loop). Scrim blocks + dims the window; the card is
-        // centered; scrim-click / Cancel / Esc dismiss, Delete confirms.
-        if root.confirm-delete-index != -1 : Rectangle {
-            width: 100%;
-            height: 100%;
-            background: Theme.scrim;
+        // Keep cancellation first in keyboard order. The underlying row cannot receive Enter.
+        if root.confirming : ConfirmationKeys {
+            width: parent.width;
+            height: parent.height;
+            dismiss => { root.dismiss-confirmation(); }
+            cycle => {
+                if rs-cancel-ta.focused { accept-action.focus(); }
+                else { rs-cancel-ta.focus(); }
+            }
+            Rectangle { background: Theme.scrim; }
             TouchArea {
-                clicked => { root.delete-cancelled(); }
+                clicked => { root.dismiss-confirmation(); }
             }
             Rectangle {
-                width: 380px;
-                height: 184px;
+                width: min(440px, parent.width - 32px);
+                height: min(174px, parent.height - 24px);
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 background: Theme.bg-surface;
                 border-radius: Metrics.radius-panel;
                 border-width: Metrics.border-thin;
                 border-color: Theme.border-strong;
-                // Swallow clicks on the card so they don't reach the scrim (cancel).
                 TouchArea { }
                 VerticalLayout {
-                    padding: Metrics.space-md;
+                    padding: Metrics.space-lg;
                     spacing: Metrics.space-sm;
                     Text {
-                        text: @tr("Delete session?");
+                        text: root.confirm-delete-index >= 0 ? @tr("Delete session?") : @tr("Recreate summary?");
                         font-size: Metrics.font-heading;
                         font-weight: 700;
                         color: Theme.text-primary;
                         horizontal-alignment: center;
                     }
-                    Text {
-                        text: root.confirm-delete-title;
-                        font-size: Metrics.font-caption;
-                        color: Theme.text-muted;
-                        horizontal-alignment: center;
-                        wrap: word-wrap;
+                    ScrollView {
+                        vertical-stretch: 1;
+                        content-width: self.visible-width;
+                        VerticalLayout {
+                            padding-left: Metrics.scroll-gutter;
+                            padding-right: Metrics.scroll-gutter;
+                            alignment: start;
+                            Text {
+                                text: root.confirm-delete-index >= 0 ? root.confirm-delete-title : root.confirm-resummary-title;
+                                font-size: Metrics.font-body;
+                                color: Theme.text-primary;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
                     }
                     Text {
-                        text: @tr("Irreversible — transcript, audio and summary are erased.");
-                        font-size: Metrics.font-caption;
-                        color: Theme.warning;
+                        text: root.confirm-delete-index >= 0
+                            ? @tr("Irreversible — transcript, audio and summary are erased.")
+                            : @tr("A summary already exists — recreate it?");
+                        font-size: Metrics.font-body;
+                        color: root.confirm-delete-index >= 0 ? Theme.warning : Theme.text-secondary;
                         horizontal-alignment: center;
                         wrap: word-wrap;
                     }
                     HorizontalLayout {
                         spacing: Metrics.space-sm;
                         alignment: center;
-                        Rectangle {
-                            width: 132px;
-                            height: 32px;
-                            border-radius: 6px;
-                            border-width: 1px;
-                            border-color: Theme.border-strong;
-                            background: cancel-ta.has-hover ? Theme.bg-elevated : transparent;
-                            cancel-ta := TouchArea {
-                                clicked => { root.delete-cancelled(); }
-                            }
-                            Text {
-                                text: @tr("Cancel");
-                                color: Theme.text-primary;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
+                        rs-cancel-ta := ArchiveAction {
+                            init => { self.focus(); }
+                            span: 144px;
+                            caption: @tr("Cancel");
+                            clicked => { root.dismiss-confirmation(); }
                         }
-                        Rectangle {
-                            width: 132px;
-                            height: 32px;
-                            border-radius: 6px;
-                            background: del-ta.pressed
-                                ? Theme.danger.with-alpha(0.7)
-                                : del-ta.has-hover ? Theme.danger : Theme.danger.with-alpha(0.88);
-                            del-ta := TouchArea {
-                                clicked => {
-                                    root.delete-confirmed(root.confirm-delete-index);
-                                }
-                            }
-                            Text {
-                                text: @tr("Delete");
-                                color: #ffffff;
-                                font-weight: 600;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // F3 — re-create-summary confirmation (mirrors the delete confirm above).
-        // Shown when a summary already exists (a conspect on disk): Recreate
-        // overwrites it, Cancel / scrim-click / Esc leave it untouched.
-        if root.confirm-resummary-index != -1 : Rectangle {
-            width: 100%;
-            height: 100%;
-            background: Theme.scrim;
-            TouchArea {
-                clicked => { root.resummary-cancelled(); }
-            }
-            Rectangle {
-                width: 380px;
-                height: 184px;
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-                background: Theme.bg-surface;
-                border-radius: Metrics.radius-panel;
-                border-width: Metrics.border-thin;
-                border-color: Theme.border-strong;
-                // Swallow clicks on the card so they don't reach the scrim (cancel).
-                TouchArea { }
-                VerticalLayout {
-                    padding: Metrics.space-md;
-                    spacing: Metrics.space-sm;
-                    Text {
-                        text: @tr("Recreate summary?");
-                        font-size: Metrics.font-heading;
-                        font-weight: 700;
-                        color: Theme.text-primary;
-                        horizontal-alignment: center;
-                    }
-                    Text {
-                        text: root.confirm-resummary-title;
-                        font-size: Metrics.font-caption;
-                        color: Theme.text-muted;
-                        horizontal-alignment: center;
-                        wrap: word-wrap;
-                    }
-                    Text {
-                        text: @tr("A summary already exists — recreate it?");
-                        font-size: Metrics.font-caption;
-                        color: Theme.text-muted;
-                        horizontal-alignment: center;
-                        wrap: word-wrap;
-                    }
-                    HorizontalLayout {
-                        spacing: Metrics.space-sm;
-                        alignment: center;
-                        Rectangle {
-                            width: 132px;
-                            height: 32px;
-                            border-radius: 6px;
-                            border-width: 1px;
-                            border-color: Theme.border-strong;
-                            background: rs-cancel-ta.has-hover ? Theme.bg-elevated : transparent;
-                            rs-cancel-ta := TouchArea {
-                                clicked => { root.resummary-cancelled(); }
-                            }
-                            Text {
-                                text: @tr("Cancel");
-                                color: Theme.text-primary;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                        }
-                        Rectangle {
-                            width: 132px;
-                            height: 32px;
-                            border-radius: 6px;
-                            background: rs-ok-ta.pressed
-                                ? Theme.accent.with-alpha(0.7)
-                                : rs-ok-ta.has-hover ? Theme.accent : Theme.accent.with-alpha(0.88);
-                            rs-ok-ta := TouchArea {
-                                clicked => {
-                                    root.resummary-confirmed(root.confirm-resummary-index);
-                                }
-                            }
-                            Text {
-                                text: @tr("Recreate");
-                                color: Theme.on-accent;
-                                font-weight: 600;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
+                        accept-action := ArchiveAction {
+                            span: 144px;
+                            caption: root.confirm-delete-index >= 0 ? @tr("Delete") : @tr("Recreate");
+                            destructive: root.confirm-delete-index >= 0;
+                            emphasized: !self.destructive;
+                            clicked => {
+                                if root.confirm-delete-index >= 0 { root.delete-confirmed(root.confirm-delete-index); }
+                                else { root.resummary-confirmed(root.confirm-resummary-index); }
                             }
                         }
                     }

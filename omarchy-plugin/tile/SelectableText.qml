@@ -11,15 +11,18 @@ Controls.TextArea {
   signal capture(int anchor, int cursor)
   signal interacted()
   property bool menuOpen: false
+  // A persistent selection is still useful after the pointer is released.
+  // Stop holding when this delegate is hidden, deselected or replaced.
+  property bool reading: menuOpen || (visible && sourceMatches && selectionStart !== selectionEnd)
   onSelectionStartChanged: interacted()
   onSelectionEndChanged: interacted()
-  Component.onDestruction: if (menuOpen) menuOpen = false
+  Component.onDestruction: if (reading) reading = false
 
   // Qt positions are UTF-16 code units; suflyord slices UTF-8 byte offsets.
   function byteOffset(position) {
-    var bytes = 0
-    for (var i = 0; i < position; i++) {
-      var c = root.sourceText.charCodeAt(i)
+    let bytes = 0
+    for (let i = 0; i < position; i++) {
+      const c = root.sourceText.charCodeAt(i)
       if (c < 0x80) bytes++
       else if (c < 0x800) bytes += 2
       else if (c >= 0xd800 && c <= 0xdbff && i + 1 < position
@@ -74,9 +77,9 @@ Controls.TextArea {
     background: Rectangle {
       // Keep the themed menu as wide as its visible localized items.
       implicitWidth: {
-        var width = Commons.Style.space(200)
-        for (var i = 0; i < menu.count; i++) {
-          var item = menu.itemAt(i)
+        let width = Commons.Style.space(200)
+        for (let i = 0; i < menu.count; i++) {
+          const item = menu.itemAt(i)
           if (item && item.visible) width = Math.max(width, item.implicitWidth + menu.leftPadding + menu.rightPadding)
         }
         return width

@@ -1,5 +1,4 @@
 import QtQuick
-import qs.Commons
 import qs.Commons as Commons
 
 // Properties: label, icon (Nerd Font glyph), tabIndex, active; signal chosen(int index).

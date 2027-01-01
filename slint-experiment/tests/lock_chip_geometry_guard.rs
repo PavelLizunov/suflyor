@@ -9,7 +9,7 @@ fn lock_chip_icon_has_an_explicit_vertical_center() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/overlay_bar.slint");
     let source = fs::read_to_string(path).expect("read overlay bar");
     let lock_chip = source
-        .split("component LockChip inherits Rectangle {")
+        .split("component LockChip inherits BarCell {")
         .nth(1)
         .and_then(|rest| rest.split("// Active-indicator chip").next())
         .expect("find LockChip component");

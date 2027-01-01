@@ -219,6 +219,7 @@ pub(crate) fn open_settings(
                 && (super::settings_voice::subscription::is_open()
                     || super::settings_voice::byo::is_pending())
             {
+                w.set_tts_test_tone(0);
                 w.set_tts_test_status("".into());
                 populate_tts_voices(&w, &cfg_tab.read());
             }
@@ -656,7 +657,11 @@ pub(crate) fn open_settings(
                 ));
                 refresh_active_codex(&w, &cfg_lang, &snap, codex_login_busy);
             }
+            #[cfg(target_os = "macos")]
+            slint_replay::native::status::set_language(snap.ui_is_ru());
             if let Some(o) = overlay_lang.upgrade() {
+                #[cfg(all(target_os = "linux", not(feature = "remote-ui")))]
+                o.invoke_native_session_changed(o.get_timer_active(), o.get_session_paused());
                 crate::refresh_lock_chip(&o, &cfg_lang);
             }
         });
@@ -1154,20 +1159,26 @@ pub(crate) fn component_row_copy(
             if ru {
                 (
                     "Движок (llama.cpp)",
-                    "Настройки → Модели ИИ → Тонкая настройка",
+                    "Модели ИИ → Скачать модели → Gemma 4 12B. Движок входит в комплект (около 7 ГБ).",
                 )
             } else {
-                ("Engine (llama.cpp)", "Settings → AI models → Fine tuning")
+                (
+                    "Engine (llama.cpp)",
+                    "AI models → Download models → Gemma 4 12B includes the engine (about 7 GB).",
+                )
             }
         }
         ComponentKind::LocalModel => {
             if ru {
                 (
                     "Локальная модель AI",
-                    "Настройки → Модели ИИ → Выберите модель",
+                    "Модели ИИ → На этом ПК или Скачать модели",
                 )
             } else {
-                ("Local AI model", "Settings → AI models → Choose a model")
+                (
+                    "Local AI model",
+                    "AI models → On this PC or Download models",
+                )
             }
         }
         ComponentKind::Stt => {
@@ -1185,6 +1196,19 @@ pub(crate) fn component_row_copy(
                 )
             } else {
                 ("Voices (TTS)", "Install here or in Settings → TTS")
+            }
+        }
+        ComponentKind::Ocr if cfg!(target_os = "linux") => {
+            if ru {
+                (
+                    "Распознавание текста (OCR)",
+                    "Установите пакеты tesseract, tesseract-data-rus и tesseract-data-eng",
+                )
+            } else {
+                (
+                    "Text recognition (OCR)",
+                    "Install tesseract, tesseract-data-rus and tesseract-data-eng",
+                )
             }
         }
         ComponentKind::Ocr => {
@@ -1299,6 +1323,19 @@ pub(crate) fn populate_component_rows(
                 hint.to_string()
             } else {
                 optional_speech_hint(&snap.stt_provider, ru)
+            };
+            #[cfg(target_os = "linux")]
+            let hint = if c.kind == ComponentKind::Ocr && c.installed {
+                match overlay_backend::ocr::check_default_language_data() {
+                    Ok(()) => hint,
+                    Err(failure) => {
+                        c.installed = false;
+                        c.detail.clear();
+                        super::vision_capture::ocr_failure_text(&failure, ru)
+                    }
+                }
+            } else {
+                hint
             };
             ComponentRow {
                 name: SharedString::from(name),
@@ -1884,6 +1921,7 @@ pub(crate) fn populate_token_status(
     super::settings_dialogs::populate_storage(win);
     win.set_hermes_more_open(false);
     win.set_kb_entry_count(overlay_backend::kb::all().len() as i32);
+    win.set_tts_test_tone(0);
     win.set_tts_test_status(SharedString::from(""));
     let codex_login_busy = win.get_codex_auth_busy();
     invalidate_codex_snapshot_ui();
@@ -2502,14 +2540,20 @@ mod tests {
             assert_ne!(name_ru, name_en, "kind {kind:?} name must be localized");
             assert_ne!(hint_ru, hint_en, "kind {kind:?} hint must be localized");
         }
+        assert!(component_row_copy(ComponentKind::Engine, false)
+            .1
+            .contains("Download models"));
+        assert!(component_row_copy(ComponentKind::Engine, true)
+            .1
+            .contains("Скачать модели"));
         // Spot-check the wording the tester sees.
         assert_eq!(
             component_row_copy(ComponentKind::LocalModel, true).1,
-            "Настройки → Модели ИИ → Выберите модель"
+            "Модели ИИ → На этом ПК или Скачать модели"
         );
         assert_eq!(
             component_row_copy(ComponentKind::LocalModel, false).1,
-            "Settings → AI models → Choose a model"
+            "AI models → On this PC or Download models"
         );
         assert_eq!(
             component_row_copy(ComponentKind::Engine, false).0,
@@ -2519,6 +2563,14 @@ mod tests {
             component_row_copy(ComponentKind::Voices, false).0,
             "Voices (TTS)"
         );
+        if cfg!(target_os = "linux") {
+            for ru in [true, false] {
+                let (_, hint) = component_row_copy(ComponentKind::Ocr, ru);
+                assert!(hint.contains("tesseract-data-rus"));
+                assert!(hint.contains("tesseract-data-eng"));
+                assert!(!hint.contains("53"));
+            }
+        }
         assert_eq!(
             component_row_copy(ComponentKind::Ocr, false).0,
             "Text recognition (OCR)"

@@ -33,6 +33,8 @@ Column {
   readonly property int page: p("model-source-page", 0)
   readonly property bool advanced: p("model-advanced-open", false)
   readonly property int cloudService: p("cloud-service-index", 0)
+  readonly property bool subscriptionCard: !advanced && page === 2 && cloudService >= 4
+  readonly property bool canOpenSubscription: idle && !p("server-busy", false)
   readonly property bool searching: p("found-models-searching", false)
   readonly property int unavailableCount: p("unavailable-model-count", 0)
   readonly property bool confirmCleanup: p("basalt-quarantine-pending", false)
@@ -141,6 +143,7 @@ Column {
     required property string callbackName
     C.SettingsCaption { text: root.tr("Reasoning effort:"); font.pixelSize: Style.font.bodySmall }
     C.SettingsComboBox {
+      accessibleName: root.tr("Reasoning effort:")
       model: [root.tr("Model default"), root.tr("Off — answer at once"), root.tr("Minimal"), root.tr("Low"), root.tr("Medium"), root.tr("High")]
       currentIndex: root.p(reasoning.propertyName, 0)
       onSelected: function(index) { root.choose(reasoning.propertyName, index, reasoning.callbackName) }
@@ -163,7 +166,7 @@ Column {
         C.SettingsCaption {
           visible: root.canCheck
           text: root.tr(root.nowState === 1 ? "Working" : root.nowState === 2 ? "Starting/Loading" : root.nowState === 3 ? "Not answering" : root.nowState === 4 ? "Not set up" : root.nowState === 5 ? "Configured" : root.nowState === 6 ? "Busy" : "Checking…")
-          color: root.nowState === 1 ? Commons.Color.accent : root.nowState === 3 || root.nowState === 6 ? Commons.Color.urgent : Commons.Color.muted
+          color: root.nowState === 1 ? Commons.Color.accent : root.nowState === 3 || root.nowState === 6 ? Commons.Color.urgent : Commons.Color.foreground
         }
       }
       C.SettingsButton {
@@ -193,8 +196,9 @@ Column {
     }
     C.SettingsButtonsRow {
       C.SettingsButton {
+        visible: !root.subscriptionCard
         text: root.tr(root.provider === 5 ? "Manage Ninitux AI" : "Connect Ninitux AI")
-        enabled: root.idle && !root.p("server-busy", false)
+        enabled: root.canOpenSubscription
         onClicked: root.openP100()
       }
       C.SettingsButton {
@@ -210,6 +214,7 @@ Column {
 
   C.SettingsButtonsRow {
     width: Math.max(0, root.width - root.padding * 2)
+    columns: width < Style.space(280) ? 1 : 2
     C.SettingsButton { text: root.tr("On this PC"); selected: !root.advanced && root.page === 0; onClicked: root.browse(0) }
     C.SettingsButton { text: root.tr("Servers"); selected: !root.advanced && (root.page === 4 || root.page === 1); onClicked: root.browse(4) }
     C.SettingsButton { text: root.tr("Download models"); selected: !root.advanced && root.page === 3; onClicked: root.browse(3) }
@@ -365,6 +370,7 @@ Column {
     visible: !root.advanced && root.page === 2
     title: root.tr("Cloud service")
     C.SettingsComboBox {
+      accessibleName: root.tr("Cloud service")
       model: [root.tr("OpenAI-compatible bridge"), root.tr("OpenAI API (Responses)"), root.tr("Anthropic API (Messages)"), root.tr("ChatGPT via Codex (experimental)"), root.tr("Ninitux AI"), root.tr("Ninitux subscription")]
       currentIndex: root.cloudService
       onSelected: function(index) {
@@ -379,8 +385,8 @@ Column {
       text: root.tr(root.cloudService === 4 ? "View subscription models or change your link. Saved links are checked automatically." : "The setup wizard connects text answers through your Ninitux subscription. Set up screenshots separately.")
     }
     C.SettingsButton {
-      visible: root.cloudService >= 4
-      enabled: root.idle
+      visible: root.subscriptionCard
+      enabled: root.canOpenSubscription
       text: root.tr("Manage Ninitux AI")
       onClicked: root.openP100()
     }
@@ -471,6 +477,7 @@ Column {
       C.SettingsCaption { text: root.tr("Account model:"); font.pixelSize: Style.font.bodySmall }
       C.SettingsFieldRow {
         C.SettingsComboBox {
+          accessibleName: root.tr("Account model:")
           Layout.fillWidth: true
           Layout.minimumWidth: 0
           model: root.p("codex-model-labels", [])
@@ -487,6 +494,7 @@ Column {
       }
       C.SettingsCaption { text: root.tr("Reasoning effort:"); font.pixelSize: Style.font.bodySmall }
       C.SettingsComboBox {
+        accessibleName: root.tr("Reasoning effort:")
         model: root.p("codex-reasoning-labels", [])
         currentIndex: root.p("codex-reasoning-index", 0)
         enabled: !root.codexBusy && model.length > 0
@@ -545,6 +553,7 @@ Column {
         title: root.tr("Model speed")
         C.SettingsCaption { text: root.tr("Prefill reads the input; decode generates the answer. A synthetic sample uses the selected model and server timings. No server is started or reconfigured. Up to 128 output tokens; allow up to 3 minutes.") }
         C.SettingsComboBox {
+          accessibleName: root.tr("Test input length")
           model: [root.tr("Short input"), root.tr("Medium input"), root.tr("Long input")]
           currentIndex: root.p("model-speed-size", 1)
           enabled: !root.p("model-speed-running", false)

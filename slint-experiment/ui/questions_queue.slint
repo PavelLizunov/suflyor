@@ -88,8 +88,9 @@ component QuestionRow inherits Rectangle {
         }
         QueueNote {
             text: root.item.answered-number > 0 ? @tr("Answered in Tile #{}", root.item.answered-number)
+                : root.item.target-number > 0 && root.item.target-busy ? @tr("Tile #{} is busy", root.item.target-number)
                 : root.item.target-number > 0 ? @tr("Target: Tile #{} - {}", root.item.target-number, root.item.target-title) : "";
-            color: root.item.answered-number > 0 ? Theme.success : Theme.text-muted;
+            color: root.item.answered-number > 0 ? Theme.success : Theme.text-secondary;
             font-weight: root.item.answered-number > 0 ? 600 : 400;
             wrap: no-wrap;
             overflow: elide;
@@ -220,7 +221,7 @@ export component QuestionsQueueWindow inherits Window {
             vertical-stretch: 1;
             for row in root.transcript-rows : VerticalLayout {
                 padding-bottom: Metrics.space-sm;
-                padding-right: Metrics.space-md;
+                padding-right: Metrics.scroll-gutter;
                 spacing: Metrics.space-xs;
                 QueueNote {
                     text: row.offset-label + "  " + (row.mic ? @tr("Microphone") : @tr("System audio"));
@@ -236,7 +237,7 @@ export component QuestionsQueueWindow inherits Window {
         if root.active-tab != 2 : ListView {
             vertical-stretch: 1;
             for item in root.active-tab == 0 ? root.ready-items : root.review-items : VerticalLayout {
-                padding-right: Metrics.space-md;
+                padding-right: Metrics.scroll-gutter;
                 padding-bottom: Metrics.space-xs;
                 QuestionRow {
                     item: item;
@@ -256,7 +257,7 @@ export component QuestionsQueueWindow inherits Window {
                 vertical-stretch: 0;
                 content-width: self.visible-width;
                 VerticalLayout {
-                    padding-right: Metrics.space-md;
+                    padding-right: Metrics.scroll-gutter;
                     padding-bottom: Metrics.space-xs;
                     spacing: Metrics.space-xs;
                     QueueNote { text: @tr("Original speech"); }
@@ -282,7 +283,7 @@ export component QuestionsQueueWindow inherits Window {
                 if root.selected-target-number > 0 : Button {
                     height: 32px;
                     primary: true;
-                    text: @tr("-> Tile #{}", root.selected-target-number);
+                    text: self.enabled ? @tr("-> Tile #{}", root.selected-target-number) : @tr("Tile #{} is busy", root.selected-target-number);
                     enabled: !root.selected-target-busy;
                     clicked => { root.answer-requested(root.selected-key, true); }
                 }

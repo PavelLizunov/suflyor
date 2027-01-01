@@ -28,7 +28,7 @@ Rectangle {
       Layout.preferredWidth: Commons.Style.space(root.keyRow ? 156 : 124)
       Layout.minimumWidth: 0
       text: root.brandMark ? "" : root.glyph
-      color: root.keyRow ? Commons.Color.accent : root.header ? Commons.Color.muted : Commons.Color.foreground
+      color: root.keyRow ? Commons.Color.accent : Commons.Color.foreground
       font.pixelSize: root.header || root.keyRow ? Commons.Style.font.caption : Commons.Style.font.body
       font.bold: true
       horizontalAlignment: Text.AlignHCenter
@@ -45,7 +45,7 @@ Rectangle {
       Layout.minimumWidth: 0
       text: root.description
       font.bold: root.header
-      color: root.header ? Commons.Color.muted : Commons.Color.foreground
+      color: Commons.Color.foreground
       font.pixelSize: root.header ? Commons.Style.font.caption : Commons.Style.font.body
     }
   }

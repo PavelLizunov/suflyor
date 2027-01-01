@@ -795,6 +795,7 @@ fn show_notice(
     ru: &str,
 ) {
     let text = if cfg.read().ui_is_ru() { ru } else { en };
+    win.set_notice_ok(false);
     win.set_notice(SharedString::from(text));
 }
 

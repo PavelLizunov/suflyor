@@ -6,6 +6,215 @@ Rules: a severity mark means the defect was confirmed in source; bold P0 or P1 a
 
 Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour in common use; P2 rare cases or degraded behaviour; P3 minor.
 
+## Desktop layout and interaction, 2027-01-01
+
+Baseline 69b4b23f, with synthetic records. Component cases deliberately
+exercise long content and constrained layouts. Each row represents a
+distinct finding, independent of the number of repeated frames.
+
+| ID | Severity | Status | Evidence |
+|---|---|---|---|
+| D-253 | **P1** | Reproduced | Slint settings put a 14-unit scroll target inside the active row. Windows and Mac clicks at x=179 and x=187 stay on Diagnostics instead of opening Memory. |
+| D-254 | P2 | Reproduced | The Russian basic-settings button extends 3 units beyond the Windows rail and is clickable in the adjacent column. |
+| D-255 | P2 | Reproduced | Selected answer and transcript text uses black on a dark blue background, approximately 2.1:1, on Windows and macOS. |
+| D-256 | P2 | Reproduced | The inactive memory star blends into transcript rows on all three platforms. |
+| D-257 | **P1** | Reproduced | Omarchy displays only 9 of 250 pixels of the rate picker below a 900 × 640 transcript. Keyboard selection still works. |
+| D-258 | **P1** | Reproduced | The Omarchy speaker-detection Cancel label occupies more than 43 units over a four-unit target. Pointer clicks miss. |
+| D-259 | **P1** | Reproduced | A click on a protruding archive action label can trigger a different action in the Omarchy component. |
+| D-260 | P2 | Reproduced | A narrow Omarchy queue has a live transcript caption wider than its active target. |
+| D-261 | P2 | Reproduced | Omarchy displays a successful wizard summary even when both audio tests are unchecked. |
+| D-262 | P2 | Reproduced | The meeting title and overwrite warning in Omarchy archive confirmations are very dim. |
+| D-263 | P2 | Reproduced | Omarchy wizard result labels have a 1.78:1 contrast ratio against the tested palette. |
+| D-264 | P3 | Reproduced | The active Omarchy server row still offers to select the same model. |
+| D-265 | P3 | Reproduced | The active Omarchy settings item has a weak state marker. Group headings use low-contrast text. |
+| D-266 | P2 | Reproduced | Guided input labels disappear on entry and the profile example uses muted placeholder text. |
+| D-267 | P2 | Reproduced | Omarchy uses low-contrast text for the active question profile, empty queue guidance, pause state and answer errors. |
+| D-268 | P2 | Reproduced | A short Omarchy settings menu can open a page with the selected item outside the viewport. |
+| D-269 | P2 | Reproduced | The plugin loses the chosen language when the daemon exits. Reopening it restores the language. |
+| D-270 | P3 | Reproduced | Empty Slint transcript checkboxes are hard to distinguish from the row background. |
+| D-271 | P3 | Reproduced | A short Slint answer leaves excess space between the terms heading and its list. |
+| D-272 | P2 | Reproduced | Slint transcript footer captions disappear at narrow widths in selection mode. |
+| D-273 | P2 | Reproduced | The player can consume the answer area at the minimum Slint tile height. |
+| D-274 | P2 | Reproduced | The restore control overlaps the profile trash chooser on a narrow Slint page. |
+| D-275 | P2 | Reproduced | Narrow Slint diagnostics omit details and allow copy feedback to crowd adjacent action labels. |
+| D-276 | P2 | Reproduced | Profile save and AI actions overlap at narrow Slint widths. |
+| D-277 | P2 | Reproduced | At 480 × 320 Windows clips 46 units from voice and interface selectors, including the dropdown arrows. |
+| D-278 | P2 | Reproduced | The secondary update action is clipped on a constrained Slint page with an available update. |
+| D-279 | P2 | Reproduced | In the Russian Slint bar a disabled AI status crowds the archive action. Queue and sound states also reproduce D-248 near the paging threshold. |
+| D-280 | P2 | Reproduced | The Russian live transcript tab is cut off on a Slint queue with wider font metrics. |
+| D-281 | P2 | Reproduced | The personal memory input pushes part of Add outside the card at Windows minimum width. |
+| D-282 | P2 | Reproduced | The Slint review row cuts off Reject and Delete at wider font metrics. The screenshot enable action also overflows a card. |
+| D-283 | P2 | Reproduced | A short Omarchy reply tile hides the follow-up field when the memory prompt is visible. |
+| D-284 | P2 | Reproduced | The Omarchy profile trash row clips its last action at constrained widths. |
+| D-285 | P3 | Reproduced | In 790 desktop pointer trials, microphone, system audio, question, capture and the selected profile tab stay pixel-identical under the pointer in both languages and all ten conditions on Windows and macOS (100 occurrences). |
+| D-286 | P2 | Reproduced | With the OCR executable present but no Russian language data, both Omarchy OCR commands fail on the Russian test image. |
+| D-287 | **P1** | Reproduced | Clicking the selected Description segment changes the screenshot request to Translation. The two labels share a single toggle. |
+| D-288 | P2 | Source verified | The OCR picker offers description and translation even though its host ignores both choices. Practice can revert to a misleading Description label after toggling. |
+| D-289 | P2 | Reproduced | At minimum width the components list cuts off Open or Install next to the package name and hint. |
+| D-290 | P2 | Reproduced | The recording limit editor can disappear past the audio card. Disk caps and the microphone test also exceed available space. |
+| D-291 | P2 | Reproduced | The server backup commands run past the right edge on the Updates page. |
+| D-292 | P2 | Reproduced | A long screenshot test result is cut off next to the action in the provider card. |
+| D-293 | P2 | Reproduced | At 480 units the model storage buttons, engine actions and bearer-token command exceed the card width. |
+| D-294 | P2 | Reproduced | The text and vision model installers offer unavailable actions beside the only usable one and crop the final action. |
+| D-295 | P2 | Reproduced | The model source buttons use two different column dividers. Translated labels can be truncated. |
+| D-296 | P2 | Reproduced | Profile template and Hermes actions leave too little room for their input or extend past the row. |
+| D-297 | P2 | Reproduced | The diagnostics board applies singular masculine Russian adjectives to plural and feminine labels. |
+| D-298 | P2 | Reproduced | The screenshot account commands compete for space with their selectors. A long provider test or API key action also exceeds the narrow card. |
+| D-299 | P2 | Source verified | Copy selected remains available with zero checked rows. Both copy buttons acknowledge a single copy operation in Slint and Omarchy. |
+| D-300 | P3 | Reproduced | A fresh transcript search shows position 0 of N and enables both navigation buttons even without matches. |
+| D-301 | P3 | Source verified | The Omarchy checkbox to select a line is described as immediately copying the selected text. |
+| D-302 | P2 | Source verified | Slint cuts off wrapped utterances at 120 units. The clipped continuation has no separate scroll target. |
+| D-303 | P3 | Reproduced | The speaker count slot is too narrow for Auto. The re-detection dialog allows too little room for its Russian action. |
+| D-304 | P2 | Source verified | The Slint re-detection toolbar may take the entire transcript viewport when speaker names, progress and an approximate timing warning appear together. |
+| D-305 | P3 | Source verified | Before token or model status is received, the Russian UI shows hard-coded English placeholders. |
+| D-306 | P2 | Reproduced | In the narrow AI panel, cloud bridge save actions and refresh captions can extend beyond the right edge. |
+| D-307 | P2 | Reproduced | In a short Slint answer the definition and memory editor push the follow-up field below the bottom edge. |
+| D-308 | P2 | Reproduced | Slint and Omarchy both offer two stop buttons for the same narration. A paused voice still has a reading label. |
+| D-309 | P2 | Reproduced | The active Slint player has an extra 44-unit blank tail in the answer after the last block. |
+| D-310 | P2 | Reproduced | With the capture warning and model on a narrow tile the Slint drag handle covers the number and both labels are cut off. |
+| D-311 | P2 | Reproduced | Slint memory stars, term chips and code copy buttons are shorter than the adjacent 24-unit narration button. Inactive stars are hard to see. |
+| D-312 | P3 | Source verified | The tile send action looks active with an empty follow-up. Unnamed code and follow-up controls also lack accessible actions. |
+| D-313 | P3 | Source verified | Terms are packed for a 400-unit width and fixed chip widths cannot shrink in a narrower definition. |
+| D-314 | P2 | Reproduced | Groq, Whisper and GigaAM buttons overflow their speech-recognition card at minimum Slint width. The optional key and folder requirements are lost in clipped placeholders on both desktop front ends. |
+| D-315 | P2 | Source verified | A failed Groq configuration write retained the unsaved key in memory while the field was cleared and the previous status remained visible. |
+| D-316 | P2 | Reproduced | In a short tile with a pending excerpt, timer and active narration, the editor collapses to a sliver of text and the countdown falls outside the window. |
+| D-317 | P2 | Reproduced | At the transcript minimum height the speaker name fields are only partly visible even with two short names and spare space for rows. |
+| D-318 | P3 | Source verified | The queue disables sending to an occupied answer tile without explaining why the target is unavailable. |
+| D-319 | P3 | Reproduced | A full Save label repeats in an adjacent tooltip over the edited memory fact in the Omarchy settings. |
+| D-320 | P2 | Reproduced | In floating mode the interface help still says that a sidebar reserves space on the monitor. |
+| D-321 | P2 | Reproduced | In the narrow Omarchy audio card, the count and truncated retention selector do not identify the unit together. |
+| D-322 | P3 | Source verified | The Omarchy dropdown's accessible label can name only the current value while the actual control is nested inside a named container. |
+| D-323 | P2 | Source verified | Several Omarchy field rows shrink a text editor or selector to zero width before allowing a compact action to wrap. |
+| D-324 | P3 | Source verified | Settings placeholders in Omarchy default to a dim or darkened color regardless of the actual background. |
+| D-325 | P2 | Source verified | The Omarchy settings heading gives the translated Close and Setup wizard buttons no minimum space when the window is constrained. |
+| D-326 | P3 | Reproduced | Two Omarchy buttons for Ninitux open the same wizard on the subscription card, with different server-busy checks. |
+| D-327 | P2 | Reproduced | The Components hub refers to Fine tuning to install the local engine. The download is offered on AI models → Download models. |
+| D-328 | P2 | Reproduced | The question detector refers to a nonexistent Local AI tab when the model is installed but its runtime is missing. |
+| D-329 | P2 | Reproduced | Both screenshot provider forms can report Not downloaded while Strata is downloading or activating. Omarchy also offers two unusable actions beside Cancel. |
+| D-330 | P3 | Reproduced | Omarchy hides important detector restart guidance and inactive explanations in low-contrast text. |
+| D-331 | P3 | Source verified | The subscription actions in the Slint cloud form remain clickable while a model is changing or a server request is outstanding. |
+| D-332 | P3 | Source verified | Components points to a nonexistent Choose a model label for local model installation. The actual controls are On this PC and Download models. |
+| D-333 | P2 | Reproduced | In a short Slint subscription card a long answer model makes the entire viewport scroll horizontally. Even Check again and the link entry no longer fit. |
+| D-334 | P2 | Reproduced | The second and third Slint wizard pages cut off the end of one of their two actions at a narrow width. |
+| D-335 | P2 | Reproduced | Omarchy clips Set up this computer and Skip on a 532-unit wizard. The captions share a row with decorative icons. |
+| D-336 | P2 | Reproduced | In the Omarchy wizard the capture guidance assumes invisible windows even though the supported compositor can mask them with black rectangles. |
+| D-337 | P2 | Source verified | The Slint summary reserves 240 units plus spacing for labels and statuses. Only a few words can fit in the detail column and the card clips its bottom without a scroll area. |
+| D-338 | P3 | Source verified | The Omarchy wizard keeps the previous scroll offset when switching between manual and guided forms on the same step. A short rail can hide the current step. |
+| D-339 | P3 | Source verified | The Slint verification question accepts Return even when the Send action is disabled on an empty value. |
+| D-340 | P3 | Source verified | The Omarchy wizard stores manual mode only in its local view. Returning to the setup after saving a step can show the automatic page instead. |
+| D-341 | P2 | Source verified | On Omarchy, the setup assistant offers both model names and subscription links as optional input with no label while typing. The alternate form still uses an obsolete, untranslated subscription name. |
+| D-342 | P2 | Source verified | The native Linux wizard promises invisible windows in captures while its own settings page describes compositor masking instead. |
+| D-343 | P3 | Source verified | A first-run setup page can issue the same check twice while a previous check is running. The wizard also leaves a dash where an unchecked result needs a label. |
+| D-344 | P2 | Source verified | Mode cards on the native wizard are pointer-only. Assistive tools have no way to activate a choice. |
+| D-345 | P3 | Source verified | On the native guided setup form, link and search labels disappear once users type. The subscription link is also labeled only by a placeholder. |
+| D-346 | P2 | Reproduced | The archive can show five selected sessions followed by a request to change only three. Neither the session count nor the completion notice explains ineligible audio. |
+| D-347 | P2 | Source verified | The native audio confirmation always says Confirm. Omarchy takes its action label from the last local click, which may not match the operation prepared by the daemon. |
+| D-348 | P2 | Source verified | A second prepare request can replace the pending batch while its confirmation is still on the way to the remote view. |
+| D-349 | P3 | Reproduced | The archive promises Enter to open a session when empty or unable to load records. An unavailable catalog still offers search and bulk actions. |
+| D-350 | P3 | Reproduced | The palette offers to open a tile with Enter even with no matches. Result type labels, guidance and recent history headings are very dim. |
+| D-351 | P3 | Reproduced | After an interruption the recovery preview shows the internal audio source markers sys and mic in both languages. |
+| D-352 | P3 | Reproduced | An empty question and answer reserve space above the last lines in the short recovery preview. A long preview can also widen the scroll area. |
+| D-353 | P3 | Source verified | The native archive can trigger Enter on a stale row behind a rename or delete confirmation. The palette also accepts indices beyond the visible result list. |
+| D-354 | P3 | Source verified | The archive offers to clear an empty selection and still enables Select latest with no valid count. |
+| D-355 | P2 | Reproduced | In a 480 px archive, the session title collapses to a single ellipsis and the last action crosses the row border. This also happens with only one session. |
+| D-356 | P2 | Reproduced | The native rename field competes with summary and coaching controls. They can open another view while an uncommitted title is being edited. |
+| D-357 | P2 | Reproduced | Empty space between archive actions opens the session. A near miss on the toolbar has an unrelated effect. |
+| D-358 | P3 | Reproduced | Storage row text follows the old search index instead of the selected sessions. The text markers look like part of the title. |
+| D-359 | P2 | Source verified | Archive actions and destructive confirmation buttons lack keyboard activation or an accessible action. Long session names can also displace confirmation controls. |
+| D-360 | P3 | Source verified | The native archive uses a white caption on a translucent red delete button. Active and hovered states can both lose contrast. |
+| D-361 | P3 | Source verified | The palette can retain a previous scroll offset after a new search and recent chips compete with the Enter hint. |
+| D-362 | P3 | Source verified | The archive can show a cloud summary warning while managing audio, without any summary action in that view. |
+| D-363 | P2 | Source verified | Rows excluded from storage management (including a live recording) still look selectable and ignore input without an explanation. |
+| D-364 | P3 | Source verified | A successful archive or restore uses the same warning color as an error. |
+| D-365 | P2 | Reproduced | While asking to restart, the bar still offers Quit. The other direction also leaves a competing action visible. Both Slint and the Omarchy panel have this issue. |
+| D-366 | P3 | Reproduced | The restart and exit prompts sit below the vertical center of their buttons in the native bar. |
+| D-367 | P3 | Reproduced | The Windows tray says Resume but shows the Pause icon. Disabled rows are not marked as disabled for assistive tools. |
+| D-368 | P3 | Reproduced | The macOS status item uses English menu commands and a fixed English tooltip after the app starts in Russian. |
+| D-369 | P3 | Source verified | The standalone Wayland status menu always offers Pause, including on pause and before a session. The Omarchy plugin has its own bar. |
+| D-370 | P3 | Source verified | Windows tray commands have no arrow navigation or keyboard activation. Escape is the only menu shortcut. |
+| D-371 | P2 | Reproduced | Omarchy shows only the microphone idle status when recording a question from system audio. The live state is only identifiable by a small dot and a source icon. |
+| D-372 | P3 | Source verified | Locked voice buttons retain their original label and a generic accessible name, even when the next click stops recording and sends audio. |
+| D-373 | P2 | Reproduced | On the vertical Omarchy bar active and paused sessions have the same silhouette and color. The horizontal text is hidden in that orientation. |
+| D-374 | P3 | Reproduced | The send button in the Omarchy question dialog is shorter than its input and does not line up with the field bottom. |
+| D-375 | P3 | Reproduced | The Omarchy code language, Copy action and Terms header inherit a dim shell color. When visible these are useful information and actions. |
+| D-376 | P2 | Reproduced | The voice and memory icons beside paragraphs are hard to distinguish from the background. The unmarked star is faded twice and has no visible keyboard focus. |
+| D-377 | P2 | Reproduced | The Omarchy tile capture warning competes with the full source badge and the actions. At 405 px only an ellipsis is left in place of the answer number. |
+| D-378 | P2 | Source verified | An active voice can lose its Stop button in the header when the voice becomes unavailable. A duplicate stop action takes up space in the player. |
+| D-379 | P3 | Reproduced | The auto-close countdown, paused status and configuration hints can disappear against the default dark background. |
+| D-380 | P2 | Source verified | The Omarchy follow-up arrow looks available with an empty draft, and whitespace can reach the submit callback. Its tooltip names the input instead of the action. |
+| D-381 | P3 | Reproduced | The reading strip and help table use the low-contrast desktop hint color for headings, source names and copy actions. |
+| D-382 | P3 | Source verified | The answer reserves 44 units of bottom padding when narration starts even though the player has its own layout row. |
+| D-383 | P2 | Source verified | The short Omarchy tile tries to stack the full question, source, answer, memory editor, narration, follow-up and countdown. Secondary content can displace the requested answer. |
+| D-384 | P3 | Source verified | Omarchy still offers actions in other session rows while a name is being edited, including deletion and summary generation. |
+| D-385 | P3 | Source verified | System-audio recording and a paused session lack explicit status labels in the vertical bar tooltip. It uses the stop action as if it were the current status. |
+| D-386 | P2 | Source verified | The typed follow-up is cleared on dispatch even if the host rejects that turn. A lost connection, a busy conversation or a blank request can discard the draft. |
+| D-387 | P3 | Source verified | The text question and follow-up inputs in Slint rely on disappearing placeholder text for their names. The Omarchy memory editor has no accessible name. |
+| D-388 | P3 | Source verified | A long question on an Omarchy tile is cut off after two or five lines with no way to scroll the prompt. |
+| D-389 | P3 | Source verified | The copy action in a code block is indistinguishable by name from the full-answer copy action on Omarchy. |
+| D-390 | P2 | Source verified | With the Omarchy bar at the bottom or right of the screen the dismissal layer forwards screen coordinates to a bar-local hit test. A second click can miss the intended target. |
+| D-391 | P2 | Source verified | A forwarded click through the dismissal surface can reach items disabled or clipped by their parents. Extra mouse buttons are forwarded as well. |
+| D-392 | P2 | Source verified | The Components tab marks system Tesseract ready when its language files are absent. When the executable is missing the Linux row promises a Windows-only installation action. |
+| D-393 | P3 | Reproduced | The same drag for description, translation and reading has identical outlines on Omarchy. The system selector also gives no size feedback while the user adjusts the rectangle. |
+| D-394 | P3 | Source verified | Omarchy help directs readers to install OCR through an unavailable Components action. The two shortcuts for reading a region appear unrelated. |
+| D-395 | P3 | Reproduced | Russian readiness statuses use the same masculine adjective after recognition, plural hotkeys and stealth. The same issue occurs in the manual wizard. |
+| D-396 | P3 | Reproduced | During untested diagnostics a dash occupies the middle third of each Omarchy row. The device name, long shortcut list and screen-sharing warning share the remaining narrow columns. |
+| D-397 | P3 | Component fixture | Readiness and wizard rows print the check or result again when the detail equals the heading, readiness label or generic success. |
+| D-398 | P3 | Component fixture | The wizard summary on a short setup card reserves a separate detail line for a placeholder dash. |
+| D-399 | P2 | Source verified | The plain answer selection collapses all line breaks and indentation inside code and destroys table spacing. A length cap alone also fails to bound thousands of short paragraphs. |
+| D-400 | P3 | Source verified | Long answer selection can silently end at the byte limit. The only hint is an ellipsis added to the selected text and therefore copied into a command. |
+| D-401 | P2 | Source verified | Slint code lines and tables are clipped on the right, with no horizontal scrolling in the block. Maximizing cannot reveal a line wider than the screen. |
+| D-402 | P2 | Source verified | The Omarchy code area and table also have no horizontal navigation. The default UI font can be proportional even when columns depend on aligned spaces. |
+| D-403 | P3 | Source verified | Fences without a language produce an empty code heading next to a row of icons. |
+| D-404 | P2 | Reproduced | The default code font is a Windows Terminal font. On macOS, equally padded cells in an answer table start at different x positions. The fallback is proportional. |
+| D-405 | P2 | Source verified | The native Linux setup window receives only the macOS flag. The screen-sharing step falls back to Windows guidance and omits the Hyprland mask warning. |
+| D-406 | P2 | Source verified | Archive delete and summary dialogs give focus to a Cancel control outside the Escape handler. Tab can move to the underlying session. |
+| D-407 | P2 | Source verified | Speaker re-detection can leave keyboard focus behind the confirmation, including the editable speaker names. Escape does not reach a sibling focus scope. |
+| D-408 | P2 | Source verified | A Groq connection test may show success for the saved key while a different, unsaved value is in the editor. |
+| D-409 | P2 | Source verified | In a short answer a marked paragraph keeps the editor open while a term can start loading without a visible definition or Back. Read-aloud may switch to the hidden term. |
+| D-410 | P2 | Source verified | On a bottom or right Omarchy bar the separate protected mark uses window-local coordinates as absolute screen offsets. Its visible pixels no longer follow the button. |
+| D-411 | P3 | Source verified | An inapplicable archive operation leaves a count referring to the old selection after the user deselects or checks other sessions. |
+| D-412 | P2 | Source verified | Without an OCR executable, reading the screen can silently pass a region to a configured image model. The selection UI does not distinguish it from local OCR. |
+| D-413 | P2 | Reproduced | A paged toolbar leaves the last 39 units of the Russian microphone action at width 1050 or an 8-unit lock fragment at width 640. The clipped part remains clickable. |
+| D-414 | P3 | Reproduced | Previous and next controls in the paged bar sit 3 logical units lower than the actions in the same row. |
+| D-415 | P2 | Source verified | The setup summary and step indicator mark screen capture protection as complete without checking that the requested rule was applied. |
+| D-416 | P3 | Source verified | A panel uses the shell default thickness on screens with a larger cutout. The plugin API does not expose barSizeFor. |
+| D-417 | P2 | Source verified | Enter on a new Omarchy transcript search can arrive before the first result count and silently do nothing. |
+| D-418 | P2 | Source verified | Omarchy archive management and selection actions use pointer-only shell buttons. Keyboard navigation skips them. |
+| D-419 | P2 | Source verified | If opening the transcript player fails, a new player can start with the default rate and volume while the controls still display the edited values. |
+| D-420 | P2 | Source verified | The Omarchy player names the seek and volume controls but the shell sliders do not implement keyboard adjustment. |
+| D-421 | P3 | Source verified | The settings picker lacks the shell’s j and k traversal on an open list. Several detached selectors only announce the current option. |
+| D-422 | P2 | Source verified | Recording or transcription failures in follow-up questions use a short source badge. The distinguishing part of a long error is elided. |
+| D-423 | P2 | Source verified | The Omarchy player writes an unconfirmed seek position on release. The thumb can report a jump even if the recording failed to open. |
+| D-424 | P2 | Source verified | The native transcript position is exposed to assistive technology but does not receive keyboard focus or handle arrows, Home or End. |
+| D-425 | P2 | Source verified | The native voice follow-up latches its stop button before the microphone accepts a request. A failed accessible activation leaves the wrong state and symbol. |
+| D-426 | P2 | Source verified | Cancelling the pointer grab during an unlocked follow-up leaves capture running in Slint. Omarchy submits the interrupted recording on cancellation, including keyboard focus loss. |
+| D-427 | P2 | Source verified | Several native answer actions support pointer and accessibility invocation but do not participate in keyboard traversal. This includes read-aloud controls, code copy, stars, terms, voice follow-up and the overflow menu. |
+| D-428 | P3 | Source verified | The shared close control has no focus indicator and cannot be reached with Tab. |
+| D-429 | P2 | Source verified | An interrupted or declined transcribed follow-up can leave the recording status on the answer after capture ends. |
+| D-430 | P3 | Source verified | Unavailable answer regeneration and cloud actions appear enabled while the model is busy. Pressing either closes the menu with no result. |
+| D-431 | P2 | Reproduced | The voice test status paints instructions, pending work and successful verification in the same danger color as a failure. The status has no structured outcome in either frontend. |
+| D-432 | P2 | Reproduced on intermediate build | The native notice scroll view asks for 50 logical units in a 26-unit row. The compact memory editor and read-aloud controls can clip the send row by two units. Check an audio error, memory editor, countdown and active transport together at height 200. |
+| D-433 | P2 | Reproduced on intermediate build | The answer switches back to the expanded layout at 420 units with no allowance for simultaneous panels. The last 17 units of the input are lost at height 460 with playback, a definition, memory editor and an audio warning. |
+| D-434 | P2 | Source verified | Omarchy restarts the close timer on selection changes but allows the answer to disappear while the selected text is still in use. |
+| D-435 | P3 | Source verified | The shell applies a second darkening step to section headers, including the Terms label with an already attenuated color. The active theme can lose contrast against dark popups. |
+| D-436 | P2 | Reproduced on intermediate build | A short answer with a selection, an audio notice and playback leaves only 11 units for reading. At the smallest size, opening a definition can displace the remaining text. |
+| D-437 | P2 | Source verified | The seventeen advanced settings tabs expose pointer and accessibility actions but no keyboard traversal. In a short window keyboard users cannot bring the last tab into view. |
+| D-438 | P1 | Reproduced on intermediate build | Adding focus traversal above the tab touch area lets a press move keyboard focus without opening the clicked section. The selected tab remains Profile when clicking Coaching or Memory on macOS. |
+
+## Omarchy shell compatibility, 2027-01-01
+
+Follow-up on the desktop candidate. These observations are separate from
+the 186 entries in the original comparison.
+
+| ID | Severity | Status | Evidence |
+|---|---|---|---|
+| D-439 | **P1** | Reproduced on intermediate build | Four clicks on the bar icon after pausing and ending a session leave the panel open. The original Quattro shell lacks the containment helper called by the dismissal layer. |
+| D-440 | P2 | Reproduced on intermediate build | Choosing Set up from Components destroys the page during the local tab change. The visible tab switches, but six jumps fail to send the selection callback to the host. |
+| D-441 | P2 | Reproduced on intermediate build | On a shell without the locale singleton the service and panel read the language and layout direction from an undefined object before the host reports its language. |
+| D-442 | P3 | Reproduced on intermediate build | The bar and two setup controls call a missing animation duration function on the original Quattro shell. |
+| D-443 | P2 | Reproduced on intermediate build | The scrollable wizard card repeatedly schedules its column layout from inside a layout pass. The two-language navigation test logged 300 such warnings on 9e962c49. |
+| D-444 | **P1** | Reproduced on unpublished build | On 4f4380a7 the guided setup card appears empty and does not respond to clicks in either language, although its actions still have coordinates in the item tree. Check the rendered card and navigate it in both directions. |
+
 ## Settings and model discovery, 2026-12-31
 
 ### D-251 Unchecked Strata models appear unavailable   Severity: P1   Status: Candidate

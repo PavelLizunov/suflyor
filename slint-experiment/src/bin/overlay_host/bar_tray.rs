@@ -340,7 +340,9 @@ fn open_tray_menu(
     menu.set_pause_resume_label(entries[1].label.into());
     menu.set_stop_label(entries[2].label.into());
     menu.set_quit_label(entries[3].label.into());
+    menu.set_keyboard_index(-1);
     menu.set_session_running(running);
+    menu.set_session_paused(running && paused);
     menu.global::<crate::ui::Theme>()
         .set_scheme(clamp_scheme(config.color_scheme));
     drop(config);

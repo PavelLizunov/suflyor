@@ -22,8 +22,9 @@ Rectangle {
   Keys.onReturnPressed: chosen()
   Keys.onEnterPressed: chosen()
   Keys.onSpacePressed: chosen()
-  Behavior on color { ColorAnimation { duration: Commons.Style.duration(120) } }
-  Behavior on border.color { ColorAnimation { duration: Commons.Style.duration(120) } }
+  readonly property int fadeDuration: typeof Commons.Style.duration === "function" ? Commons.Style.duration(120) : 120
+  Behavior on color { ColorAnimation { duration: root.fadeDuration } }
+  Behavior on border.color { ColorAnimation { duration: root.fadeDuration } }
   ColumnLayout {
     id: content
     anchors.fill: parent

@@ -290,7 +290,7 @@ fn tab_changes_reset_the_shared_content_scroll() {
     assert!(ui.contains("content-scroll := ScrollView {"));
     let tab_change = ui.split_once("changed active-tab => {").unwrap().1;
     let tab_change = tab_change.split_once("    }").unwrap().0;
-    assert!(tab_change.contains("content-scroll.viewport-y = 0;"));
+    assert!(tab_change.contains("content-scroll.content-y = 0;"));
     assert!(tab_change.contains("if root.active-tab == 4 { root.backup-status-requested(); }"));
     for title in [
         "Profile + context",

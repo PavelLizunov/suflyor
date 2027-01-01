@@ -6,7 +6,7 @@ import qs.Commons as Commons
 Item {
   id: root
   property string icon: ""
-  property color tint: Commons.Color.muted
+  property color tint: Commons.Util.alpha(Commons.Color.foreground, 0.86)
   property real glyphSize: Style.font.icon
   property real slotWidth: Style.space(20)
   property real slotHeight: Style.spacing.controlHeight

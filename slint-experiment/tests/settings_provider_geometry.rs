@@ -80,6 +80,106 @@ fn assert_inside(width: f32, item: &ElementHandle, label: &str) {
     );
 }
 
+fn assert_separate(first: &ElementHandle, next: &ElementHandle, width: f32) {
+    let a = first.absolute_position();
+    let b = next.absolute_position();
+    let size = first.size();
+    assert!(
+        a.x + size.width + 3.5 <= b.x || a.y + size.height + 3.5 <= b.y,
+        "overlap at {width}px: {a:?} {size:?}, {b:?} {:?}",
+        next.size()
+    );
+}
+
+fn check_settings_rows(ru: bool) {
+    let win = ui::SettingsWindow::new().expect("create Settings");
+    let actions = if ru {
+        ["Проверить всё", "Копировать отчёт", "Собрать логи"]
+    } else {
+        ["Check all", "Copy report", "Collect logs"]
+    };
+    for width in [720.0, 480.0, 578.0, 900.0] {
+        win.window().set_size(LogicalSize::new(width, 720.0));
+        win.set_active_tab(13);
+        let buttons = page_matches(&win, width, &actions);
+        for (items, label) in buttons.iter().zip(actions) {
+            assert_eq!(items.len(), 1, "{label}");
+            let item = &items[0];
+            assert_inside(width, item, label);
+            assert!(item.size().height >= 24.0 && item.size().width >= 80.0);
+        }
+        for pair in buttons.windows(2) {
+            assert_separate(&pair[0][0], &pair[1][0], width);
+        }
+        win.set_active_tab(3);
+        scroll(&win, width, 100_000.0);
+        let label = if ru { "Язык" } else { "Language" };
+        let mut language = ElementHandle::find_by_accessible_label(&win, label);
+        let caption = language.next().expect("visible language caption");
+        let field = language.next().expect("language combo");
+        assert_inside(width, &caption, label);
+        assert_inside(width, &field, label);
+        assert_separate(&caption, &field, width);
+    }
+}
+
+fn check_tab_navigation(ru: bool) {
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
+
+    let win = ui::SettingsWindow::new().expect("create Settings");
+    let window = win.window();
+    let settle = || {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+        slint::platform::update_timers_and_animations();
+    };
+    let press = |key: Key| {
+        let text: SharedString = key.into();
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+        settle();
+    };
+    let visible = |name| {
+        let item = ElementHandle::find_by_accessible_label(&win, name)
+            .next()
+            .unwrap_or_else(|| panic!("missing visible settings tab: {name}"));
+        let pos = item.absolute_position();
+        assert!(
+            pos.y >= 0. && pos.y + item.size().height <= 320.,
+            "{name} at {pos:?}"
+        );
+        LogicalPosition::new(pos.x + 40., pos.y + 13.)
+    };
+    win.set_active_tab(10);
+    win.show().expect("show Settings");
+    window.set_size(LogicalSize::new(480., 320.));
+    settle();
+    let profile = if ru {
+        "Профиль + контекст"
+    } else {
+        "Profile + context"
+    };
+    let click = |name| {
+        let position = visible(name);
+        let button = PointerEventButton::Left;
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        settle();
+    };
+    click(if ru { "Коучинг" } else { "Coaching" });
+    assert_eq!(win.get_active_tab(), 1);
+    click(profile);
+    assert_eq!(win.get_active_tab(), 10);
+    click(profile);
+    for _ in 0..16 {
+        press(Key::Tab);
+    }
+    visible(if ru { "Память" } else { "Memory" });
+    assert_eq!(win.get_active_tab(), 10);
+    press(Key::Return);
+    assert_eq!(win.get_active_tab(), 14);
+    win.hide().expect("hide Settings");
+}
+
 #[test]
 fn model_sources_keep_a_single_form_and_wrap_errors_in_both_languages() {
     i_slint_backend_testing::init_no_event_loop();
@@ -87,6 +187,8 @@ fn model_sources_keep_a_single_form_and_wrap_errors_in_both_languages() {
         if ru {
             slint::select_bundled_translation("ru").expect("Russian UI");
         }
+        check_settings_rows(ru);
+        check_tab_navigation(ru);
         let tr = |en, russian| if ru { russian } else { en };
         let now = tr("Now answering", "Сейчас отвечает");
         let source = tr("Choose a model source", "Выберите источник модели");
@@ -185,6 +287,23 @@ fn model_sources_keep_a_single_form_and_wrap_errors_in_both_languages() {
             win.set_ai_provider_index(1);
             win.set_model_source_page(0);
             win.set_model_advanced_open(true);
+            let measure = tr("Measure model speed", "Измерить скорость модели");
+            let stop = tr("Cancel", "Отмена");
+            win.set_model_speed_running(true);
+            let speed = card_for(&win, width, tr("Model speed", "Скорость модели"));
+            let actions = page_matches(&win, width, &[measure, stop]);
+            assert_eq!(actions[0].len(), 1);
+            assert_eq!(actions[1].len(), 1);
+            assert_inside(width, &actions[0][0], measure);
+            assert_inside(width, &actions[1][0], stop);
+            assert_separate(&actions[0][0], &actions[1][0], width);
+            let cancel = &actions[1][0];
+            assert!(
+                cancel.absolute_position().x + cancel.size().width
+                    <= speed.absolute_position().x + speed.size().width - 11.5
+            );
+            win.set_model_speed_running(false);
+            assert!(page_matches(&win, width, &[stop])[0].is_empty());
             let capabilities = tr("What the model can do", "Возможности модели");
             let caption = tr(
                 "Fast answers can search the web and read public pages when enabled: at most two lookups with a 15-second lookup budget. The model decides when to look up; web queries go to DuckDuckGo. A server without tool support answers without web lookup.",

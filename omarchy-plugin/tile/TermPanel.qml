@@ -47,7 +47,7 @@ Rectangle {
               required property string modelData
               required property int index
               spacing: Commons.Style.spacing.sm
-              Label { visible: crumb.index > 0; text: "›"; color: Commons.Color.muted }
+              Label { visible: crumb.index > 0; text: "›"; color: Commons.Util.alpha(Commons.Color.foreground, 0.86) }
               Label {
                 text: crumb.modelData
                 width: Math.min(implicitWidth, Commons.Style.space(140))

@@ -5,11 +5,16 @@ component TrayMenuRow inherits Rectangle {
     in property <string> label;
     in property <image> icon;
     in property <bool> row-enabled: true;
+    in property <bool> highlighted;
     callback selected();
 
     height: 30px;
     border-radius: Metrics.radius-control;
-    background: root.row-enabled && row-touch.has-hover ? Theme.bg-surface : transparent;
+    background: root.highlighted ? Theme.accent-subtle
+        : root.row-enabled && row-touch.has-hover ? Theme.bg-surface : transparent;
+    border-width: root.highlighted ? 1px : 0px;
+    border-color: Theme.accent;
+    accessible-enabled: root.row-enabled;
     accessible-role: button;
     accessible-label: root.label;
     accessible-action-default => {
@@ -22,14 +27,14 @@ component TrayMenuRow inherits Rectangle {
         spacing: Metrics.space-sm;
         Image {
             source: root.icon;
-            colorize: root.row-enabled ? Theme.text-secondary : Theme.text-muted.with-alpha(0.45);
+            colorize: root.row-enabled ? Theme.text-secondary : Theme.text-muted.with-alpha(0.76);
             width: 14px;
             height: 14px;
             y: (parent.height - self.height) / 2;
         }
         Text {
             text: root.label;
-            color: root.row-enabled ? Theme.text-primary : Theme.text-muted.with-alpha(0.55);
+            color: root.row-enabled ? Theme.text-primary : Theme.text-muted.with-alpha(0.76);
             font-size: Metrics.font-label;
             vertical-alignment: center;
         }
@@ -57,6 +62,17 @@ export component TrayMenuWindow inherits Window {
     in property <string> stop-label;
     in property <string> quit-label;
     in property <bool> session-running: false;
+    in property <bool> session-paused: false;
+    in-out property <int> keyboard-index: -1;
+    function navigate(step: int) {
+        if root.keyboard-index < 0 { root.keyboard-index = step > 0 ? 0 : 3; }
+        else {
+            root.keyboard-index = mod(root.keyboard-index + step + 4, 4);
+            if !root.session-running && (root.keyboard-index == 1 || root.keyboard-index == 2) {
+                root.keyboard-index = step > 0 ? 3 : 0;
+            }
+        }
+    }
     callback action-selected(int);
     callback dismissed();
     forward-focus: scope;
@@ -65,6 +81,17 @@ export component TrayMenuWindow inherits Window {
         key-pressed(e) => {
             if (e.text == Key.Escape) {
                 root.dismissed();
+                return accept;
+            }
+            if e.text == Key.DownArrow || e.text == Key.UpArrow || e.text == Key.Tab {
+                root.navigate(e.text == Key.UpArrow || (e.text == Key.Tab && e.modifiers.shift) ? -1 : 1);
+                return accept;
+            }
+            if e.text == Key.Return || e.text == Key.Space {
+                if !e.repeat && root.keyboard-index >= 0
+                    && (root.session-running || root.keyboard-index == 0 || root.keyboard-index == 3) {
+                    root.action-selected(root.keyboard-index);
+                }
                 return accept;
             }
             return reject;
@@ -79,23 +106,28 @@ export component TrayMenuWindow inherits Window {
                 spacing: 2px;
                 TrayMenuRow {
                     label: root.show-hide-label;
+                    highlighted: root.keyboard-index == 0;
                     icon: @image-url("../assets/icons/tray.svg");
                     selected => { root.action-selected(0); }
                 }
                 TrayMenuRow {
                     label: root.pause-resume-label;
-                    icon: @image-url("../assets/icons/pause.svg");
+                    highlighted: root.keyboard-index == 1;
+                    icon: root.session-paused ? @image-url("../assets/icons/play.svg")
+                        : @image-url("../assets/icons/pause.svg");
                     row-enabled: root.session-running;
                     selected => { root.action-selected(1); }
                 }
                 TrayMenuRow {
                     label: root.stop-label;
+                    highlighted: root.keyboard-index == 2;
                     icon: @image-url("../assets/icons/stop.svg");
                     row-enabled: root.session-running;
                     selected => { root.action-selected(2); }
                 }
                 TrayMenuRow {
                     label: root.quit-label;
+                    highlighted: root.keyboard-index == 3;
                     icon: @image-url("../assets/icons/x.svg");
                     selected => { root.action-selected(3); }
                 }

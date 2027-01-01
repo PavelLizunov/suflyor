@@ -81,7 +81,9 @@ fn tile_speaker_tracks_backend_availability_and_rejection() {
 
     let tile = fs::read_to_string(root.join("ui/tile.slint")).expect("read tile.slint");
     assert!(tile.contains("in-out property <bool> speak-error: false;"));
-    assert!(tile.contains("if root.speak-error : Text"));
+    assert!(tile.contains("root.speak-error ? @tr(\"Read-aloud is unavailable."));
+    assert!(tile.contains("if root.audio-notice != \"\" : HorizontalLayout"));
+    assert!(tile.contains("text: root.audio-notice;"));
 }
 
 #[test]

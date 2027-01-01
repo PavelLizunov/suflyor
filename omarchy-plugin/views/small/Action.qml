@@ -7,6 +7,8 @@ Icons.ActionButton {
   Layout.fillWidth: true
   Layout.preferredWidth: 0
   Layout.minimumWidth: 0
+  Layout.minimumHeight: Math.max(Commons.Style.spacing.controlHeight, implicitHeight)
+  wrapLabel: true
   focusable: true
   bordered: true
   horizontalPadding: Commons.Style.spacing.lg

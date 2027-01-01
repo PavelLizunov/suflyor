@@ -529,8 +529,16 @@ pub(crate) use apply_window_scheme as apply_scheme_palette;
 pub(crate) use apply_window_scheme as apply_scheme_recover_offer;
 pub(crate) use apply_window_scheme as apply_scheme_settings;
 pub(crate) use apply_window_scheme as apply_scheme_text_ask;
-pub(crate) use apply_window_scheme as apply_scheme_tile;
 pub(crate) use apply_window_scheme as apply_scheme_wizard;
+
+pub(crate) fn apply_scheme_tile(tile: &ui::TileWindow, scheme: i32) {
+    // Globals belong to the window. A newly created tile does not inherit
+    // the bar's platform or its fixed-width font for tabular data.
+    let platform = tile.global::<ui::Platform>();
+    platform.set_is_macos(cfg!(target_os = "macos"));
+    platform.set_is_linux(cfg!(target_os = "linux"));
+    apply_window_scheme(tile, scheme);
+}
 
 /// Single owner of the on-demand overlay windows whose stealth + theme must
 /// stay in lock-step (§5.1). Every field is an `Rc<RefCell<…>>` clone of the
@@ -638,7 +646,8 @@ impl WindowRegistry {
             if let Ok(hwnd) = grab_hwnd(wz.window()) {
                 apply_stealth_one(hwnd, on);
             }
-            wz.set_stealth_on(on);
+            wz.set_stealth_on(global_stealth());
+            wz.set_stealth_effective(global_stealth_effective());
         }
         // 🆘 Help window (FIX #6 — previously dropped from some loops).
         if let Some(h) = self.help.borrow().as_ref() {
@@ -738,6 +747,17 @@ mod tests {
         apply_scheme_tile(&tile, 3);
         assert_eq!(bar.global::<ui::Theme>().get_scheme(), 2);
         assert_eq!(tile.global::<ui::Theme>().get_scheme(), 3);
+        let expected = if cfg!(target_os = "macos") {
+            "Menlo"
+        } else if cfg!(target_os = "linux") {
+            "JetBrainsMono Nerd Font"
+        } else {
+            "Consolas"
+        };
+        assert_eq!(
+            tile.global::<ui::Theme>().get_font_mono().as_str(),
+            expected
+        );
         apply_scheme_tile(&tile, -1);
         assert_eq!(tile.global::<ui::Theme>().get_scheme(), 0);
         assert_eq!(bar.global::<ui::Theme>().get_scheme(), 2);

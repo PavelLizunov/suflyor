@@ -67,6 +67,7 @@ export component PaletteWindow inherits Window {
     // has a focused element to bubble up from to the FocusScope below.
     // (Bug A: "при вызове f4 я не могу сразу закрыть его" — Esc was
     // advertised but never wired, and nothing held focus.)
+    private property <bool> has-selection: root.selected-index >= 0 && root.selected-index < root.results.length;
     forward-focus: search-input;
 
     Rectangle {
@@ -122,54 +123,58 @@ export component PaletteWindow inherits Window {
                     padding-right: 14px;
                     search-input := LineEdit {
                         placeholder-text: @tr("Search knowledge or snippets…");
+                        accessible-label: @tr("Search knowledge or snippets…");
                         text <=> root.query;
                         // Reset the highlight to the top on every edit so the
                         // selection never points past a shorter result set.
                         edited(t) => { root.query-changed(t); root.selected-index = 0; }
                         accepted => {
-                            if (root.results.length > 0) {
+                            if root.has-selection {
                                 root.result-activated(root.selected-index);
                             }
                         }
                     }
                 }
 
-            // Recent chips row
-            HorizontalLayout {
-                spacing: Metrics.space-xs;   // was 4px
-                if root.recent-chips.length > 0 : Text {
-                    text: @tr("recent:");
-                    font-size: Metrics.font-caption;   // was 10px
-                    color: Theme.text-muted;
-                    vertical-alignment: center;
-                }
-                for chip in root.recent-chips: Rectangle {
-                    background: transparent;
-                    border-color: Theme.border-strong;
-                    border-width: Metrics.border-thin;   // was 1px
-                    border-radius: Metrics.radius-control;   // was 10px
-                    height: Metrics.control-sm;   // was 20px
-                    horizontal-stretch: 0;
-                    HorizontalLayout {
-                        padding-left: 6px;
-                        padding-right: 6px;
-                        Text {
-                            text: chip;
-                            font-size: Metrics.font-caption;   // was 10px
-                            color: Theme.text-secondary;
-                            vertical-alignment: center;
-                        }
+                if root.recent-chips.length > 0 : HorizontalLayout {
+                    spacing: Metrics.space-xs;
+                    Text {
+                        text: @tr("recent:");
+                        font-size: Metrics.font-label;
+                        color: Theme.text-secondary;
+                        vertical-alignment: center;
+                        horizontal-stretch: 0;
                     }
-                    TouchArea { clicked => { root.chip-clicked(chip); } }
+                    for chip in root.recent-chips: Rectangle {
+                        accessible-role: button;
+                        accessible-label: chip;
+                        accessible-action-default => { root.chip-clicked(chip); }
+                        border-color: chip-keys.has-focus || hit.has-hover ? Theme.accent : Theme.border-strong;
+                        border-width: chip-keys.has-focus ? 2px : 1px;
+                        border-radius: Metrics.radius-control;
+                        height: 26px;
+                        Text {
+                            x: Metrics.space-sm;
+                            width: max(0px, parent.width - 2 * Metrics.space-sm);
+                            text: chip;
+                            font-size: Metrics.font-label;
+                            color: Theme.text-primary;
+                            vertical-alignment: center;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                        }
+                        chip-keys := FocusScope {
+                            key-pressed(event) => {
+                                if event.text == Key.Return || event.text == Key.Space {
+                                    if !event.repeat { root.chip-clicked(chip); }
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                        }
+                        hit := TouchArea { mouse-cursor: pointer; clicked => { root.chip-clicked(chip); } }
+                    }
                 }
-                Rectangle { horizontal-stretch: 1; }
-                Text {
-                    text: @tr("Esc closes · Enter opens a tile");
-                    font-size: Metrics.font-label;
-                    color: Theme.text-muted;
-                    vertical-alignment: center;
-                }
-            }
 
             Rectangle {
                 background: Theme.border;
@@ -178,8 +183,12 @@ export component PaletteWindow inherits Window {
 
             // Results list
             ScrollView {
+                private property <string> search-query: root.query;
+                changed search-query => { self.content-y = 0px; }
                 vertical-stretch: 1;
+                content-width: self.visible-width;
                 VerticalLayout {
+                    alignment: start;
                     spacing: 2px;
                     padding-right: 14px;
                     if root.results.length == 0 : Text {
@@ -187,15 +196,19 @@ export component PaletteWindow inherits Window {
                             ? @tr("Start typing to search the embedded knowledge base…")
                             : @tr("No results for \"{}\".", root.query);
                         font-size: Metrics.font-label;   // was 11px
-                        color: Theme.text-muted;
+                        color: Theme.text-secondary;
+                        wrap: word-wrap;
                         horizontal-alignment: center;
                     }
                     for result[i] in root.results: Rectangle {
-                        background: i == root.selected-index ? Theme.bg-elevated : transparent;
-                        border-radius: 4px;
-                        border-color: i == root.selected-index ? Theme.accent : transparent;
-                        border-width: Metrics.border-thin;   // was 1px
-                        height: 44px;
+                        accessible-role: button;
+                        accessible-label: result.key;
+                        accessible-action-default => { root.result-activated(i); }
+                        background: i == root.selected-index ? Theme.accent-subtle : over.has-hover ? Theme.bg-elevated : transparent;
+                        border-radius: 6px;
+                        border-color: keys.has-focus ? Theme.text-primary : i == root.selected-index ? Theme.accent : transparent;
+                        border-width: keys.has-focus ? 2px : 1px;
+                        height: 46px;
 
                         HorizontalLayout {
                             padding-left: 10px;
@@ -212,7 +225,7 @@ export component PaletteWindow inherits Window {
                                         text: result.key;
                                         font-size: Metrics.font-body;   // was 12px
                                         font-weight: 700;
-                                        color: i == root.selected-index ? Theme.accent : Theme.text-secondary;
+                                        color: Theme.text-primary;
                                         vertical-alignment: center;
                                         horizontal-stretch: 1;
                                         overflow: elide;
@@ -220,8 +233,9 @@ export component PaletteWindow inherits Window {
                                     // The kind sits in one right-hand column on every row.
                                     Text {
                                         text: root.source-label(result.source);
-                                        font-size: Metrics.font-caption;
-                                        color: Theme.text-muted;
+                                        font-size: Metrics.font-label;
+                                        color: Theme.text-secondary;
+                                        overflow: elide;
                                         vertical-alignment: center;
                                         horizontal-alignment: right;
                                         horizontal-stretch: 0;
@@ -235,11 +249,27 @@ export component PaletteWindow inherits Window {
                                 }
                             }
                         }
-                        TouchArea {
+                        keys := FocusScope {
+                            key-pressed(event) => {
+                                if event.text == Key.Return || event.text == Key.Space {
+                                    if !event.repeat { root.result-activated(i); }
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                        }
+                        over := TouchArea {
+                            mouse-cursor: pointer;
                             clicked => { root.result-activated(i); }
                         }
                     }
                 }
+            }
+            Text {
+                text: root.has-selection ? @tr("Esc closes · Enter opens a tile") : @tr("Esc to close");
+                color: Theme.text-secondary;
+                font-size: Metrics.font-label;
+                horizontal-alignment: center;
             }
             }
         }

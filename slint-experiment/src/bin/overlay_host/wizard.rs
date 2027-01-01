@@ -299,8 +299,7 @@ pub(crate) fn wire_wizard_steps(
             }
         });
     }
-    // WizardView.qml manages its manual page locally.
-    #[cfg(not(feature = "remote-ui"))]
+    // The local and remote wizard share the same resumable manual step.
     {
         let weak = win.as_weak();
         win.on_manual_mode_chosen(move || {
@@ -312,7 +311,6 @@ pub(crate) fn wire_wizard_steps(
             }
         });
     }
-    #[cfg(not(feature = "remote-ui"))]
     {
         let weak = win.as_weak();
         win.on_manual_mode_cancelled(move || {
@@ -688,6 +686,7 @@ pub(crate) fn open_wizard(
         if let Some(existing) = slot.as_ref() {
             RETURN_FROM_SETTINGS.with_borrow_mut(|slot| *slot = None);
             if existing.window().is_visible() {
+                existing.set_stealth_effective(super::global_stealth_effective());
                 if !matches!(entry, WizardEntry::Resume) {
                     select_entry(existing, entry);
                 }
@@ -709,8 +708,9 @@ pub(crate) fn open_wizard(
         }
     };
     apply_scheme_wizard(&win, global_scheme());
-    win.global::<super::ui::Platform>()
-        .set_is_macos(cfg!(target_os = "macos"));
+    let platform = win.global::<super::ui::Platform>();
+    platform.set_is_macos(cfg!(target_os = "macos"));
+    platform.set_is_linux(cfg!(target_os = "linux"));
     win.set_stealth_on(global_stealth());
     if matches!(entry, WizardEntry::Resume) {
         restore_wizard_progress(&win, cfg);
@@ -898,6 +898,7 @@ fn select_entry(w: &WizardWindow, entry: WizardEntry) {
 }
 
 fn present_wizard(win: &WizardWindow) {
+    win.set_stealth_effective(super::global_stealth_effective());
     present_window_stealth_aware(win, |hwnd| {
         // Keep these transient overlay windows out of the taskbar + Alt-Tab,
         // like the bar/tiles — otherwise under stealth they leak an existence

@@ -6,5 +6,5 @@ Text {
   color: Commons.Color.foreground
   font.family: Commons.Style.font.family
   font.pixelSize: Commons.Style.font.body
-  wrapMode: Text.WordWrap
+  wrapMode: Text.Wrap
 }

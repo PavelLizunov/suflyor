@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui as Ui
 
 // Properties: text, placeholderText, password, enabled; native textEdited/accepted/editingFinished signals.
@@ -12,5 +13,6 @@ Ui.TextField {
   height: Math.max(Style.spacing.controlHeight, implicitHeight)
   selectByMouse: true
   opacity: enabled ? 1 : 0.5
-  Accessible.name: placeholderText
+  placeholderTextColor: Commons.Util.alpha(Commons.Color.foreground, 0.8)
+  Accessible.name: parent && parent.parent instanceof SettingsRow ? (parent.parent as SettingsRow).label : placeholderText
 }

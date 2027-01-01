@@ -18,8 +18,15 @@ ColumnLayout {
   readonly property bool subscriptionKnown: connected || step === 10
   property bool editingLink: false
   readonly property bool showLink: editingLink || (!subscriptionKnown && !checking)
-  onStepChanged: editingLink = false
-  onSubscriptionChanged: editingLink = false
+  onStepChanged: {
+    editingLink = false
+    if (view) Qt.callLater(view.showPage)
+  }
+  onSubscriptionChanged: {
+    editingLink = false
+    if (view) Qt.callLater(view.showPage)
+  }
+  onPhaseChanged: if (view) Qt.callLater(view.showPage)
   readonly property bool busy: p("setup-busy", false)
   readonly property bool checking: p("p100-busy", false)
   readonly property bool speechBusy: p("p100-speech-busy", false)
@@ -52,21 +59,26 @@ ColumnLayout {
         onClicked: root.call("p100-open")
       }
       Note { text: root.tr("Prepare the model, speech recognition and sound for a call.") }
+      Note { id: goalLabel; text: root.tr("What should Suflyor set up? For example, short answers (optional)") }
       Small.Input {
         id: goal
         Layout.fillWidth: true
-        placeholderText: root.tr("What should Suflyor set up? For example, short answers (optional)")
+        Accessible.name: goalLabel.text
       }
+      Note { id: queryLabel; text: root.tr("Model name or Hugging Face link") }
       Small.Input {
         id: query
         Layout.fillWidth: true
-        placeholderText: root.tr("Model name or Hugging Face link")
+        Accessible.name: queryLabel.text
+        text: root.p("online-model-input", "")
+        onTextEdited: root.view.set("online-model-input", text)
       }
+      Note { id: identityLabel; text: root.tr("Ninitux subscription link (if needed)") }
       Small.Input {
         id: identity
         Layout.fillWidth: true
         password: true
-        placeholderText: root.tr("Ninitux subscription link (if needed)")
+        Accessible.name: identityLabel.text
       }
       Small.Action {
         text: root.tr("Set up for me")
@@ -76,7 +88,7 @@ ColumnLayout {
         }
       }
       Small.Action { text: root.tr("Connect a model server"); onClicked: root.call("open-model-server") }
-      Small.Action { text: root.tr("Choose providers manually"); onClicked: root.view.manualMode = true }
+      Small.Action { text: root.tr("Choose providers manually"); onClicked: root.call("manual-mode-chosen") }
     }
     Note { text: root.p("setup-detail", "") }
     Small.Action { visible: root.phase === 2; text: root.tr("Install and test"); onClicked: root.call("automatic-continue") }
@@ -110,13 +122,14 @@ ColumnLayout {
       }
     }
     Note { visible: root.showLink; text: root.tr("Suflyor looks for VPNRouter on this PC. If no subscription is found, paste your personal link once. The public Boosty page is not a sign-in link.") }
+    Note { id: linkLabel; visible: root.showLink; text: root.tr("Ninitux subscription link") }
     Small.Input {
       Layout.fillWidth: true
       visible: root.showLink
       text: root.p("p100-link", "")
       password: true
       enabled: !root.checking
-      placeholderText: root.tr("Ninitux subscription link")
+      Accessible.name: linkLabel.text
       onAccepted: root.call("p100-check")
       onTextEdited: {
         root.view.set("p100-link", text)
@@ -161,11 +174,12 @@ ColumnLayout {
       text: root.tr("Start working")
       onClicked: root.call("p100-text-only")
     }
+    Note { id: questionLabel; visible: root.step === 8; text: root.tr("Ask Ninitux AI a question (optional)") }
     Small.Input {
       id: question
       visible: root.step === 8
       Layout.fillWidth: true
-      placeholderText: root.tr("Ask Ninitux AI a question (optional)")
+      Accessible.name: questionLabel.text
       enabled: !root.p("p100-ask-busy", false)
       onAccepted: if (text.trim()) root.call("p100-ask", [text])
     }

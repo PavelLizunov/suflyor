@@ -8,6 +8,8 @@ typedef void (*SuflyorStatusQuitCallback)(void);
 typedef void (*SuflyorStatusVisibilityCallback)(bool visible);
 
 @interface SuflyorStatusController : NSObject <NSMenuDelegate>
+@property(nonatomic, copy) NSString *hideTitle;
+@property(nonatomic, copy) NSString *showTitle;
 - (void)toggleOverlay:(id)sender;
 - (void)quitSuflyor:(id)sender;
 @end
@@ -43,7 +45,7 @@ static SuflyorStatusVisibilityCallback suflyor_status_visibility_callback;
     NSWindow *window = suflyor_status_overlay_view.window;
     NSMenuItem *toggle = menu.itemArray.firstObject;
     if (toggle != nil) {
-        toggle.title = window.isVisible ? @"Hide Suflyor" : @"Show Suflyor";
+        toggle.title = window.isVisible ? self.hideTitle : self.showTitle;
     }
 }
 
@@ -55,9 +57,22 @@ static SuflyorStatusVisibilityCallback suflyor_status_visibility_callback;
 }
 @end
 
+void suflyor_macos_status_set_language(bool russian) {
+    if (![NSThread isMainThread] || suflyor_status_item == nil) {
+        return;
+    }
+    suflyor_status_controller.hideTitle = russian ? @"Скрыть Суфлёр" : @"Hide Suflyor";
+    suflyor_status_controller.showTitle = russian ? @"Показать Суфлёр" : @"Show Suflyor";
+    suflyor_status_item.button.toolTip = russian ? @"Панель Суфлёра" : @"Suflyor overlay";
+    NSMenu *menu = suflyor_status_item.menu;
+    menu.itemArray.lastObject.title = russian ? @"Выйти из Суфлёра" : @"Quit Suflyor";
+    [suflyor_status_controller menuNeedsUpdate:menu];
+}
+
 int32_t suflyor_macos_status_install(void *raw_view,
                                      SuflyorStatusQuitCallback on_quit,
-                                     SuflyorStatusVisibilityCallback on_visibility) {
+                                     SuflyorStatusVisibilityCallback on_visibility,
+                                     bool russian) {
     if (![NSThread isMainThread] || raw_view == NULL || on_quit == NULL ||
         on_visibility == NULL || suflyor_status_item != nil) {
         return 0;
@@ -76,13 +91,11 @@ int32_t suflyor_macos_status_install(void *raw_view,
     suflyor_status_item = [[NSStatusBar systemStatusBar]
         statusItemWithLength:NSVariableStatusItemLength];
     suflyor_status_item.button.title = @"Suflyor";
-    suflyor_status_item.button.toolTip = @"Suflyor overlay";
 
     NSMenu *menu = [NSMenu new];
     menu.delegate = suflyor_status_controller;
-    NSString *toggle_title = window.isVisible ? @"Hide Suflyor" : @"Show Suflyor";
     NSMenuItem *toggle = [[NSMenuItem alloc]
-        initWithTitle:toggle_title
+        initWithTitle:@""
                action:@selector(toggleOverlay:)
         keyEquivalent:@""];
     toggle.target = suflyor_status_controller;
@@ -90,12 +103,13 @@ int32_t suflyor_macos_status_install(void *raw_view,
     [menu addItem:[NSMenuItem separatorItem]];
 
     NSMenuItem *quit = [[NSMenuItem alloc]
-        initWithTitle:@"Quit Suflyor"
+        initWithTitle:@""
                action:@selector(quitSuflyor:)
         keyEquivalent:@"q"];
     quit.target = suflyor_status_controller;
     [menu addItem:quit];
     suflyor_status_item.menu = menu;
+    suflyor_macos_status_set_language(russian);
     on_visibility(window.isVisible ? true : false);
     return 1;
 }

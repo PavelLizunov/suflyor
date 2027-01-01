@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Layouts
 import qs.Commons
 import "controls" as C
 
@@ -43,7 +42,7 @@ Column {
     // Keep the microphone picker full-width so narrow screens never collapse
     // the selected device name down to just the dropdown arrow.
     C.SettingsComboBox {
-      Accessible.name: root.service ? root.service.tr("Microphone device", []) : ""
+      accessibleName: root.service ? root.service.tr("Microphone device", []) : ""
       model: root.deviceNames("mic-devices")
       currentIndex: root.win ? root.win.prop("mic-device-index", 0) : 0
       enabled: root.devicesReady
@@ -110,7 +109,7 @@ Column {
       font.pixelSize: Style.font.body
     }
     C.SettingsComboBox {
-      Accessible.name: root.service ? root.service.tr("System audio device", []) : ""
+      accessibleName: root.service ? root.service.tr("System audio device", []) : ""
       model: root.deviceNames("system-devices")
       currentIndex: root.win ? root.win.prop("system-device-index", 0) : 0
       enabled: root.devicesReady
@@ -151,32 +150,29 @@ Column {
     }
     C.SettingsRow {
       label: root.service ? root.service.tr("Keep recordings:", []) : ""
-      RowLayout {
-        width: parent.width
-        spacing: Style.space(8)
-        C.SettingsComboBox {
-          Layout.fillWidth: true
-          Layout.minimumWidth: 0
-          model: root.service ? [root.service.tr("all (no limit)", []), root.service.tr("last N sessions", []), root.service.tr("last N days", [])] : []
-          currentIndex: root.retentionMode
-          onSelected: function(index) {
-            if (!root.win || !root.service) return
-            root.service.client.set(root.win.winId, "retention-mode", index)
-            root.service.client.call(root.win.winId, "retention-changed", [index, root.retentionValue])
-          }
+      C.SettingsComboBox {
+        accessibleName: root.service ? root.service.tr("Keep recordings:", []) : ""
+        model: root.service ? [root.service.tr("all (no limit)", []), root.service.tr("last N sessions", []), root.service.tr("last N days", [])] : []
+        currentIndex: root.retentionMode
+        onSelected: function(index) {
+          if (!root.win || !root.service) return
+          root.service.client.set(root.win.winId, "retention-mode", index)
+          root.service.client.call(root.win.winId, "retention-changed", [index, root.retentionValue])
         }
-        C.SettingsLineEdit {
-          visible: root.retentionMode !== 0
-          Layout.preferredWidth: Style.space(64)
-          Layout.minimumWidth: 0
-          text: root.retentionValue
-          onTextEdited: {
-            if (!root.win || !root.service) return
-            root.service.client.set(root.win.winId, "retention-value", text)
-            root.service.client.call(root.win.winId, "retention-changed", [root.retentionMode, text])
-          }
-          onAccepted: if (root.win && root.service) root.service.client.call(root.win.winId, "retention-changed", [root.retentionMode, text])
+      }
+    }
+    C.SettingsRow {
+      visible: root.retentionMode !== 0
+      label: root.service ? root.service.tr(root.retentionMode === 2 ? "Number of days" : "Number of sessions", []) : ""
+      C.SettingsLineEdit {
+        text: root.retentionValue
+        inputMethodHints: Qt.ImhDigitsOnly
+        onTextEdited: {
+          if (!root.win || !root.service) return
+          root.service.client.set(root.win.winId, "retention-value", text)
+          root.service.client.call(root.win.winId, "retention-changed", [root.retentionMode, text])
         }
+        onAccepted: if (root.win && root.service) root.service.client.call(root.win.winId, "retention-changed", [root.retentionMode, text])
       }
     }
     C.StatusLine {
