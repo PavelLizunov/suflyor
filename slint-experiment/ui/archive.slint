@@ -49,6 +49,7 @@ component ArchiveAction inherits Rectangle {
     accessible-role: button;
     accessible-label: root.a11y;
     accessible-enabled: root.enabled;
+    opacity: root.enabled ? 1 : 0.45;
     accessible-action-default => { if root.enabled { root.clicked(); } }
     width: root.span;
     height: 28px;
@@ -216,6 +217,7 @@ export component ArchiveWindow inherits Window {
     private property <bool> can-open-result: !root.unavailable && !root.storage-open && !root.confirming
         && root.renaming-index < 0 && root.selected-index >= 0 && root.selected-index < root.results.length;
     private property <bool> can-edit: !root.confirming && !root.storage-busy && root.storage-confirmation == "";
+    private property <bool> can-browse: root.can-edit && root.renaming-index < 0;
     private property <bool> can-select-latest: root.results.length > 0 && root.storage-limit.is-float()
         && root.storage-limit.to-float() >= 1 && root.storage-limit.to-float() <= 300
         && floor(root.storage-limit.to-float()) == root.storage-limit.to-float();
@@ -516,14 +518,14 @@ export component ArchiveWindow inherits Window {
                                                 placeholder-text: @tr("Session name");
                                                 horizontal-stretch: 1;
                                                 accepted => { root.rename-confirmed(i, row.id, root.rename-text); }
-                                            }
-                                            if root.renaming-index == i && !root.name-pending : ArchiveAction {
+
+                                                oot.renaming-index == i && !root.name-pending : ArchiveAction {
                                                 enabled: root.can-edit;
                                                 icon: @image-url("../assets/icons/check.svg");
                                                 a11y: @tr("Save name");
                                                 clicked => { root.rename-confirmed(i, row.id, root.rename-text); }
-                                            }
-                                            if root.renaming-index == i : ArchiveAction {
+
+                                                oot.renaming-index == i : ArchiveAction {
                                                 enabled: root.can-edit;
                                                 icon: @image-url("../assets/icons/x.svg");
                                                 a11y: @tr("Cancel rename");
@@ -565,25 +567,25 @@ export component ArchiveWindow inherits Window {
                                 if !root.storage-open && !card.editing : HorizontalLayout {
                                     spacing: Metrics.space-xs;
                                     if row.has-recordings : ArchiveAction {
-                                        enabled: root.can-edit;
+                                        enabled: root.can-browse;
                                         icon: @image-url("../assets/icons/play.svg");
                                         a11y: @tr("Play recording");
                                         clicked => { root.play-recording-requested(i, row.id); }
                                     }
                                     if row.has-transcript : ArchiveAction {
-                                        enabled: root.can-edit;
+                                        enabled: root.can-browse;
                                         icon: @image-url("../assets/icons/bubble.svg");
                                         a11y: @tr("View transcript");
                                         clicked => { root.transcript-requested(i, row.id); }
                                     }
                                     if root.renaming-index < 0 : ArchiveAction {
-                                        enabled: root.can-edit;
+                                        enabled: root.can-browse;
                                         icon: @image-url("../assets/icons/pencil.svg");
                                         a11y: @tr("Rename session");
                                         clicked => { root.rename-requested(i, row.id); }
                                     }
                                     if root.renaming-index < 0 && row.has-transcript : ArchiveAction {
-                                        enabled: root.can-edit;
+                                        enabled: root.can-browse;
                                         icon: @image-url("../assets/icons/ai.svg");
                                         a11y: root.name-via-ninitux ? @tr("Name via Ninitux") : @tr("Suggest name");
                                         clicked => { root.regen-name-requested(i, row.id, root.name-via-ninitux); }
@@ -592,10 +594,10 @@ export component ArchiveWindow inherits Window {
                                     if !root.retranscribe-busy && row.has-data : HorizontalLayout {
                                         spacing: Metrics.space-xs;
                                         pill-ta := ArchiveAction {
-                                            enabled: root.can-edit;
+                                            enabled: root.can-browse;
                                             emphasized: true;
                                             icon: row.has-summary ? @image-url("../assets/icons/summary.svg") : @image-url("../assets/icons/refresh.svg");
-                                            caption: row.has-summary ? @tr("View") : @tr("Generate");
+                                            caption: row.has-summary ? @tr("Summary") : @tr("Create summary");
                                             a11y: row.has-summary ? @tr("View summary") : @tr("Generate summary");
                                             clicked => {
                                                 if row.has-summary { root.view-summary-requested(i, row.id); }
@@ -603,13 +605,13 @@ export component ArchiveWindow inherits Window {
                                             }
                                         }
                                         if row.has-summary : ArchiveAction {
-                                            enabled: root.can-edit;
+                                            enabled: root.can-browse;
                                             icon: @image-url("../assets/icons/refresh.svg");
                                             a11y: @tr("Recreate summary");
                                             clicked => { root.retranscribe-requested(i, row.id); }
                                         }
                                         if row.has-debrief : ArchiveAction {
-                                            enabled: root.can-edit;
+                                            enabled: root.can-browse;
                                             caption: @tr("Coaching");
                                             clicked => { root.view-debrief-requested(i, row.id); }
                                         }
@@ -622,7 +624,7 @@ export component ArchiveWindow inherits Window {
                                     }
                                     Rectangle { width: Metrics.space-sm; }
                                     ArchiveAction {
-                                        enabled: root.can-edit && root.renaming-index < 0;
+                                        enabled: root.can-browse;
                                         icon: @image-url("../assets/icons/trash.svg");
                                         a11y: @tr("Delete session");
                                         destructive: true;
@@ -654,7 +656,7 @@ export component ArchiveWindow inherits Window {
             }
             Rectangle {
                 width: min(440px, parent.width - 32px);
-                height: min(214px, parent.height - 24px);
+                height: min(174px, parent.height - 24px);
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 background: Theme.bg-surface;

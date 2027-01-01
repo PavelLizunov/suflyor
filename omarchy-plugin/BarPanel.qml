@@ -535,9 +535,9 @@ Ui.Panel {
               Action { objectName: "bar-help"; text: root.tr("Help"); iconText: "\u{f02d6}"; selected: root.p("help-open", false); checkable: true; onClicked: root.fire("help-clicked") }
             }
             Bar.ButtonsRow {
-              visible: (!root.compact || root.confirming) && (!root.p("restart-armed", false) || !root.p("quit-armed", false))
-              Action { text: root.tr("Emergency restart"); iconText: "\u{f0709}"; visible: !root.p("restart-armed", false); onClicked: root.fire("restart-clicked") }
-              Action { text: root.tr("Quit"); iconText: "\u{f05ad}"; visible: !root.p("quit-armed", false); accent: Commons.Color.urgent; onClicked: root.fire("quit-clicked") }
+              visible: !root.compact && !root.confirming
+              Action { text: root.tr("Emergency restart"); iconText: "\u{f0709}"; onClicked: root.fire("restart-clicked") }
+              Action { text: root.tr("Quit"); iconText: "\u{f05ad}"; accent: Commons.Color.urgent; onClicked: root.fire("quit-clicked") }
             }
             Readout { width: parent.width; text: root.tr("Restart?"); visible: root.p("restart-armed", false); color: Commons.Color.urgent }
             Bar.ButtonsRow {

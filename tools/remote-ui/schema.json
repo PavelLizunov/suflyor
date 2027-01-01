@@ -1812,6 +1812,25 @@
             "prim": "void"
           }
         },
+        "native-session-changed": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "bool"
+              }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "bool"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "open-settings-clicked": {
           "args": [],
           "ret": {
@@ -8602,6 +8621,13 @@
         }
       },
       "properties": {
+        "keyboard-index": {
+          "default": -1.0,
+          "dir": "in-out",
+          "type": {
+            "prim": "int"
+          }
+        },
         "pause-resume-label": {
           "dir": "in",
           "type": {
@@ -8612,6 +8638,13 @@
           "dir": "in",
           "type": {
             "prim": "string"
+          }
+        },
+        "session-paused": {
+          "default": false,
+          "dir": "in",
+          "type": {
+            "prim": "bool"
           }
         },
         "session-running": {

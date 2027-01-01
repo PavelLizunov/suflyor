@@ -1,9 +1,12 @@
 //! StatusNotifierItem restore/control surface for the native Wayland app.
 
 use ksni::blocking::TrayMethods;
+use std::sync::Arc;
 
 pub struct Status {
     ru: bool,
+    running: bool,
+    paused: bool,
 }
 impl ksni::Tray for Status {
     fn id(&self) -> String {
@@ -26,10 +29,16 @@ impl ksni::Tray for Status {
         let _ = super::desktop::send_command("show");
     }
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+        let pause = match (self.ru, self.running && self.paused) {
+            (true, true) => "Продолжить",
+            (true, false) => "Пауза",
+            (false, true) => "Resume",
+            (false, false) => "Pause",
+        };
         let labels = if self.ru {
-            ["Показать", "Настройки", "Пауза", "Завершить"]
+            ["Показать", "Настройки", pause, "Завершить"]
         } else {
-            ["Show", "Settings", "Pause", "Quit"]
+            ["Show", "Settings", pause, "Quit"]
         };
         labels
             .into_iter()
@@ -37,8 +46,11 @@ impl ksni::Tray for Status {
             .map(|(label, command)| {
                 ksni::menu::StandardItem {
                     label: label.into(),
-                    activate: Box::new(move |_| {
-                        let _ = super::desktop::send_command(command);
+                    enabled: command != "pause" || self.running,
+                    activate: Box::new(move |state: &mut Self| {
+                        if command != "pause" || state.running {
+                            let _ = super::desktop::send_command(command);
+                        }
                     }),
                     ..Default::default()
                 }
@@ -47,7 +59,38 @@ impl ksni::Tray for Status {
             .collect()
     }
 }
-pub struct Guard(ksni::blocking::Handle<Status>);
+pub struct Guard(Arc<ksni::blocking::Handle<Status>>);
+
+impl Guard {
+    /// Keep D-Bus acknowledgements off the UI thread. A watch channel
+    /// coalesces rapid transitions and a single consumer preserves order.
+    pub fn session_updates(
+        &self,
+        rt: &tokio::runtime::Handle,
+    ) -> tokio::sync::watch::Sender<(bool, bool, bool)> {
+        let handle = self.0.clone();
+        let (send, mut recv) = tokio::sync::watch::channel((false, false, false));
+        rt.spawn(async move {
+            while recv.changed().await.is_ok() {
+                let (running, paused, russian) = *recv.borrow_and_update();
+                let tray = handle.clone();
+                let updated = tokio::task::spawn_blocking(move || {
+                    tray.update(|item| {
+                        item.ru = russian;
+                        item.running = running;
+                        item.paused = running && paused;
+                    })
+                })
+                .await;
+                if !matches!(updated, Ok(Some(()))) {
+                    break;
+                }
+            }
+        });
+        send
+    }
+}
+
 impl Drop for Guard {
     fn drop(&mut self) {
         let _shutdown = self.0.shutdown();
@@ -59,10 +102,14 @@ impl Drop for Guard {
     }
 }
 pub fn install(ru: bool) -> Result<Guard, String> {
-    Status { ru }
-        .spawn()
-        .map(Guard)
-        .map_err(|_| "native status watcher unavailable".into())
+    Status {
+        ru,
+        running: false,
+        paused: false,
+    }
+    .spawn()
+    .map(|handle| Guard(Arc::new(handle)))
+    .map_err(|_| "native status watcher unavailable".into())
 }
 
 #[cfg(test)]
@@ -73,12 +120,35 @@ mod tests {
     #[test]
     fn restore_controls_are_present_in_both_languages() {
         for ru in [false, true] {
-            let menu = Status { ru }.menu();
+            let mut item = Status {
+                ru,
+                running: false,
+                paused: false,
+            };
+            let menu = item.menu();
             assert_eq!(menu.len(), 4);
             let ksni::MenuItem::Standard(first) = &menu[0] else {
                 panic!("missing restore action")
             };
             assert_eq!(first.label, if ru { "Показать" } else { "Show" });
+            for (running, paused) in [(false, false), (true, false), (true, true), (false, true)] {
+                item.running = running;
+                item.paused = paused;
+                let ksni::MenuItem::Standard(command) = &item.menu()[2] else {
+                    panic!("missing pause action")
+                };
+                assert_eq!(command.enabled, running);
+                let resume = running && paused;
+                assert_eq!(
+                    command.label,
+                    match (ru, resume) {
+                        (true, true) => "Продолжить",
+                        (true, false) => "Пауза",
+                        (false, true) => "Resume",
+                        (false, false) => "Pause",
+                    }
+                );
+            }
         }
     }
 }

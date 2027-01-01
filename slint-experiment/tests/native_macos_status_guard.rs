@@ -34,12 +34,20 @@ fn status_menu_has_one_toggle_and_quit_with_plain_labels() {
     assert_eq!(objc.matches("initWithTitle:").count(), 2);
     assert!(objc.contains("@selector(toggleOverlay:)"));
     assert!(objc.contains("@selector(quitSuflyor:)"));
-    for label in ["Hide Suflyor", "Show Suflyor", "Quit Suflyor"] {
+    for label in [
+        "Hide Suflyor",
+        "Show Suflyor",
+        "Quit Suflyor",
+        "Скрыть Суфлёр",
+        "Показать Суфлёр",
+        "Выйти из Суфлёра",
+        "Панель Суфлёра",
+    ] {
         assert!(objc.contains(label), "missing native label {label}");
     }
     assert!(objc.contains("<NSMenuDelegate>"));
     assert!(objc.contains("menuNeedsUpdate:"));
-    assert!(objc.contains("toggle.title = window.isVisible"));
+    assert!(objc.contains("toggle.title = window.isVisible ? self.hideTitle : self.showTitle"));
     assert!(objc.contains("menu.delegate = suflyor_status_controller"));
     assert!(objc.contains("suflyor_status_item.menu.delegate = nil"));
 }

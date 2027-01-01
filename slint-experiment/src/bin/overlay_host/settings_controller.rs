@@ -656,7 +656,11 @@ pub(crate) fn open_settings(
                 ));
                 refresh_active_codex(&w, &cfg_lang, &snap, codex_login_busy);
             }
+            #[cfg(target_os = "macos")]
+            slint_replay::native::status::set_language(snap.ui_is_ru());
             if let Some(o) = overlay_lang.upgrade() {
+                #[cfg(all(target_os = "linux", not(feature = "remote-ui")))]
+                o.invoke_native_session_changed(o.get_timer_active(), o.get_session_paused());
                 crate::refresh_lock_chip(&o, &cfg_lang);
             }
         });

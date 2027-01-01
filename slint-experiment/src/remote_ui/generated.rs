@@ -2668,6 +2668,7 @@ struct OverlayBarWindowCallbacks {
     lock_menu_opened: Handler<dyn FnMut(f32, f32) -> ()>,
     lock_mode_selected: Handler<dyn FnMut(i32) -> ()>,
     mic_toggle_clicked: Handler<dyn FnMut() -> ()>,
+    native_session_changed: Handler<dyn FnMut(bool, bool) -> ()>,
     open_settings_clicked: Handler<dyn FnMut() -> ()>,
     pause_toggle_clicked: Handler<dyn FnMut() -> ()>,
     ptt_mic_pressed: Handler<dyn FnMut() -> ()>,
@@ -3188,6 +3189,21 @@ impl OverlayBarWindow {
         self.0.base.send_invoke("mic-toggle-clicked", vec![]);
         Default::default()
     }
+    pub fn on_native_session_changed(&self, f: impl FnMut(bool, bool) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(bool, bool) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().native_session_changed = Handler(Some(f));
+    }
+    pub fn invoke_native_session_changed(&self, arg0: bool, arg1: bool) -> () {
+        let handler = self.0.callbacks.borrow().native_session_changed.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0, arg1)).unwrap_or_default();
+        }
+        self.0.base.send_invoke(
+            "native-session-changed",
+            vec![arg0.to_json(), arg1.to_json()],
+        );
+        Default::default()
+    }
     pub fn on_open_settings_clicked(&self, f: impl FnMut() -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().open_settings_clicked = Handler(Some(f));
@@ -3698,6 +3714,19 @@ impl RemoteObject for OverlayBarWindowInner {
                 let handler = self.callbacks.borrow().mic_toggle_clicked.clone();
                 Ok(handler
                     .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "native-session-changed" => {
+                let (a0, a1) = (
+                    <bool>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                    <bool>::from_json(args.get(1).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 1")?,
+                );
+                let handler = self.callbacks.borrow().native_session_changed.clone();
+                Ok(handler
+                    .call(|f| f(a0, a1))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
@@ -18410,8 +18439,10 @@ impl slint::ComponentHandle for TranscriptWindow {
 
 // ---- TrayMenuWindow
 struct TrayMenuWindowProps {
+    keyboard_index: i32,
     pause_resume_label: slint::SharedString,
     quit_label: slint::SharedString,
+    session_paused: bool,
     session_running: bool,
     show_hide_label: slint::SharedString,
     stop_label: slint::SharedString,
@@ -18419,8 +18450,10 @@ struct TrayMenuWindowProps {
 impl Default for TrayMenuWindowProps {
     fn default() -> Self {
         Self {
+            keyboard_index: <i32>::from_json(&serde_json::json!(-1.0)).unwrap_or_default(),
             pause_resume_label: Default::default(),
             quit_label: Default::default(),
+            session_paused: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             session_running: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             show_hide_label: Default::default(),
             stop_label: Default::default(),
@@ -18454,6 +18487,13 @@ impl TrayMenuWindow {
         super::send(inner.snapshot());
         Ok(Self(inner))
     }
+    pub fn set_keyboard_index(&self, value: i32) {
+        self.0.base.send_prop("keyboard-index", value.to_json());
+        self.0.props.borrow_mut().keyboard_index = value;
+    }
+    pub fn get_keyboard_index(&self) -> i32 {
+        self.0.props.borrow().keyboard_index.clone()
+    }
     pub fn set_pause_resume_label(&self, value: slint::SharedString) {
         self.0.base.send_prop("pause-resume-label", value.to_json());
         self.0.props.borrow_mut().pause_resume_label = value;
@@ -18467,6 +18507,13 @@ impl TrayMenuWindow {
     }
     pub fn get_quit_label(&self) -> slint::SharedString {
         self.0.props.borrow().quit_label.clone()
+    }
+    pub fn set_session_paused(&self, value: bool) {
+        self.0.base.send_prop("session-paused", value.to_json());
+        self.0.props.borrow_mut().session_paused = value;
+    }
+    pub fn get_session_paused(&self) -> bool {
+        self.0.props.borrow().session_paused.clone()
     }
     pub fn set_session_running(&self, value: bool) {
         self.0.base.send_prop("session-running", value.to_json());
@@ -18527,8 +18574,10 @@ impl RemoteObject for TrayMenuWindowInner {
     fn snapshot(&self) -> Value {
         let p = self.props.borrow();
         let mut m = serde_json::Map::new();
+        m.insert("keyboard-index".into(), p.keyboard_index.to_json());
         m.insert("pause-resume-label".into(), p.pause_resume_label.to_json());
         m.insert("quit-label".into(), p.quit_label.to_json());
+        m.insert("session-paused".into(), p.session_paused.to_json());
         m.insert("session-running".into(), p.session_running.to_json());
         m.insert("show-hide-label".into(), p.show_hide_label.to_json());
         m.insert("stop-label".into(), p.stop_label.to_json());
@@ -18537,6 +18586,7 @@ impl RemoteObject for TrayMenuWindowInner {
     fn apply_set(&self, name: &str, value: &Value) -> Result<(), String> {
         let mut p = self.props.borrow_mut();
         match name {
+            "keyboard-index" => p.keyboard_index = <i32>::from_json(value).ok_or("bad value")?,
             _ => return Err(format!("not settable: {name}")),
         }
         Ok(())

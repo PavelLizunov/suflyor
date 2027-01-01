@@ -5232,12 +5232,14 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     {
         let weak_status = overlay.as_weak();
         let status_item_for_timer = status_item.clone();
+        let status_config = cfg.clone();
         slint::Timer::single_shot(Duration::from_millis(200), move || {
             if let Some(window) = weak_status.upgrade() {
                 let _ = slint_replay::native::window::configure_floating(window.window());
                 match slint_replay::native::status::install(
                     window.window(),
                     sync_bar_status_visibility,
+                    status_config.read().ui_is_ru(),
                 ) {
                     Ok(item) => {
                         drop(status_item_for_timer.borrow_mut().replace(item));
@@ -5264,6 +5266,11 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     #[cfg(all(target_os = "linux", not(feature = "remote-ui")))]
     let _native_status = match slint_replay::native::status::install(cfg.read().ui_is_ru()) {
         Ok(guard) => {
+            let session = guard.session_updates(&rt_handle);
+            let status_config = cfg.clone();
+            overlay.on_native_session_changed(move |running, paused| {
+                let _ = session.send((running, paused, status_config.read().ui_is_ru()));
+            });
             TRAY_AVAILABLE.store(true, Ordering::Relaxed);
             overlay.set_tray_available(true);
             Some(guard)

@@ -126,6 +126,12 @@ distinct finding, independent of the number of repeated frames.
 | D-362 | P3 | Source verified | The archive can show a cloud summary warning while managing audio, without any summary action in that view. |
 | D-363 | P2 | Source verified | Rows excluded from storage management (including a live recording) still look selectable and ignore input without an explanation. |
 | D-364 | P3 | Source verified | A successful archive or restore uses the same warning color as an error. |
+| D-365 | P2 | Reproduced | While asking to restart, the bar still offers Quit. The other direction also leaves a competing action visible. Both Slint and the Omarchy panel have this issue. |
+| D-366 | P3 | Reproduced | The restart and exit prompts sit below the vertical center of their buttons in the native bar. |
+| D-367 | P3 | Reproduced | The Windows tray says Resume but shows the Pause icon. Disabled rows are not marked as disabled for assistive tools. |
+| D-368 | P3 | Reproduced | The macOS status item uses English menu commands and a fixed English tooltip after the app starts in Russian. |
+| D-369 | P3 | Source verified | The standalone Wayland status menu always offers Pause, including on pause and before a session. The Omarchy plugin has its own bar. |
+| D-370 | P3 | Source verified | Windows tray commands have no arrow navigation or keyboard activation. Escape is the only menu shortcut. |
 
 ## Settings and model discovery, 2026-12-31
 

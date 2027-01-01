@@ -3447,3 +3447,6 @@ msgstr "Пересоздать конспект"
 
 msgid "The session catalog could not be opened. Press Close, then reopen Session archive to try again."
 msgstr "Не удалось открыть каталог сессий. Закройте окно и снова откройте «Архив сессий»."
+
+msgid "Summary"
+msgstr "Конспект"

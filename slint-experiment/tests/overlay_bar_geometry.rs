@@ -263,6 +263,14 @@ fn assert_confirming_geometry(bar: &ui::OverlayBarWindow, yes_label: &str, no_la
     bar.set_timer_label("88:88".into());
     bar.set_stealth_fault(true);
     bar.set_quit_armed(true);
+    let restart = if yes_label == "Yes" {
+        "Emergency restart"
+    } else {
+        "Аварийный перезапуск"
+    };
+    assert!(ElementHandle::find_by_accessible_label(bar, restart)
+        .next()
+        .is_none());
 
     for (name, item) in [
         ("confirm", element(bar, yes_label)),
@@ -280,6 +288,16 @@ fn assert_confirming_geometry(bar: &ui::OverlayBarWindow, yes_label: &str, no_la
     }
 
     bar.set_quit_armed(false);
+    bar.set_restart_armed(true);
+    let quit = if yes_label == "Yes" {
+        "Quit"
+    } else {
+        "Выйти"
+    };
+    assert!(ElementHandle::find_by_accessible_label(bar, quit)
+        .next()
+        .is_none());
+    bar.set_restart_armed(false);
 }
 
 fn assert_paging_at_default_width(chips: &ChipLabels, back: &str, next: &str) {
@@ -436,6 +454,138 @@ fn check_answer_transport(labels: [&str; 7]) {
     tile.hide().expect("hide answer");
 }
 
+fn check_tray_keyboard() {
+    use slint::platform::{Key, WindowEvent};
+
+    let tray = ui::TrayMenuWindow::new().expect("create tray menu");
+    let selection = Rc::new(Cell::new(-1));
+    let action = selection.clone();
+    tray.on_action_selected(move |index| action.set(index));
+    tray.show().expect("show menu");
+    let key = |k: Key| {
+        let text: slint::SharedString = k.into();
+        tray.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        tray.window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    };
+    key(Key::Return);
+    assert_eq!(selection.get(), -1);
+    key(Key::DownArrow);
+    assert_eq!(tray.get_keyboard_index(), 0);
+    key(Key::DownArrow);
+    assert_eq!(tray.get_keyboard_index(), 3);
+    key(Key::UpArrow);
+    assert_eq!(tray.get_keyboard_index(), 0);
+    tray.set_session_running(true);
+    key(Key::DownArrow);
+    assert_eq!(tray.get_keyboard_index(), 1);
+    key(Key::Return);
+    assert_eq!(selection.get(), 1);
+    tray.set_session_running(false);
+    selection.set(-1);
+    key(Key::Return);
+    assert_eq!(selection.get(), -1);
+    tray.hide().expect("hide menu");
+}
+
+fn check_archive_actions(actions: [&str; 8], save: &str, cancel: &str) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+
+    let archive = ui::ArchiveWindow::new().expect("create archive");
+    let window = archive.window();
+    let title = "A long lecture title about server capacity and response times";
+    archive.set_results(slint::ModelRc::new(slint::VecModel::from(vec![
+        ui::ArchiveRow {
+            id: "session-a".into(),
+            title: title.into(),
+            subtitle: "45 min".into(),
+            meta: "112 lines".into(),
+            has_recordings: true,
+            has_data: true,
+            has_transcript: true,
+            has_summary: true,
+            has_debrief: true,
+            ..Default::default()
+        },
+    ])));
+    let opened = Rc::new(Cell::new(0));
+    let activated = opened.clone();
+    archive.on_result_activated(move |index, id| {
+        assert_eq!(index, 0);
+        assert_eq!(id, "session-a");
+        activated.set(activated.get() + 1);
+    });
+    let count = Rc::new(Cell::new(0));
+    let played = count.clone();
+    archive.on_play_recording_requested(move |_, _| played.set(played.get() + 1));
+    archive.show().expect("show archive");
+    let find = |name| {
+        ElementHandle::find_by_accessible_label(&archive, name)
+            .next()
+            .unwrap_or_else(|| panic!("missing archive control: {name}"))
+    };
+    let click = |x, y| {
+        let position = slint::LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    };
+    for width in [480., 640., 680., 720., 900.] {
+        window.set_size(LogicalSize::new(width, 320.));
+        let body = find(title);
+        let start = body.absolute_position();
+        let body_size = body.size();
+        assert!(body_size.width >= 160., "{width}: {body_size:?}");
+        let mut last = 0.;
+        let mut y = 0.;
+        for name in actions {
+            let item = find(name);
+            let point = item.absolute_position();
+            let size = item.size();
+            assert!(size.width >= 24. && size.height >= 24., "{name}: {size:?}");
+            assert!(
+                point.x >= last && point.x + size.width <= width - 25.,
+                "archive action {name} outside its rail at {width}: {point:?} {size:?}"
+            );
+            assert!(point.y >= 0. && point.y + size.height <= 320.);
+            assert!(
+                point.y >= start.y + body_size.height - 0.5
+                    || point.x >= start.x + body_size.width - 0.5,
+                "{name} intersects the session target at {width}"
+            );
+            if last > 0. {
+                assert!((point.y - y).abs() <= 0.5);
+                click((point.x + last) / 2., y + 12.);
+            }
+            last = point.x + size.width;
+            y = point.y;
+        }
+        let play = find(actions[0]);
+        click(play.absolute_position().x + 5., y + 5.);
+        assert_eq!(count.replace(0), 1);
+        assert_eq!(opened.get(), 0, "a toolbar gap opened the session");
+        click(start.x + 55., start.y + body_size.height * 0.5);
+        assert_eq!(opened.replace(0), 1);
+
+        archive.set_renaming_index(0);
+        assert!(
+            ElementHandle::find_by_accessible_label(&archive, actions[4])
+                .next()
+                .is_none()
+        );
+        assert!(find(save).absolute_position().x < width - 24.);
+        archive.set_renaming_index(-1);
+        archive.set_confirm_delete_title(title.repeat(22).into());
+        archive.set_confirm_delete_index(41);
+        let keep = find(cancel);
+        let pos = keep.absolute_position();
+        assert!(pos.y >= 0. && pos.y + keep.size().height <= 320.);
+        archive.set_confirm_delete_index(-1);
+    }
+    archive.hide().expect("hide archive");
+}
+
 fn check_transcript_actions(labels: [&str; 7]) {
     use slint::platform::{PointerEventButton, WindowEvent};
 
@@ -566,6 +716,21 @@ fn open_tile_controls_stay_inside_1280_in_english_and_russian() {
     assert_questions_chip_geometry(&english, "Questions", &ENGLISH_CHIPS);
     assert_paging_at_default_width(&ENGLISH_CHIPS, "Back", "Next");
     assert_queue_tab_selection();
+    check_tray_keyboard();
+    check_archive_actions(
+        [
+            "Play recording",
+            "View transcript",
+            "Rename session",
+            "Suggest name",
+            "View summary",
+            "Recreate summary",
+            "Coaching",
+            "Delete session",
+        ],
+        "Save name",
+        "Cancel",
+    );
     check_capture_picker(["Description", "Practice", "Translation", "Screen text"]);
     check_answer_transport([
         "Back 10 seconds",
@@ -594,6 +759,20 @@ fn open_tile_controls_stay_inside_1280_in_english_and_russian() {
     assert_confirming_geometry(&russian, "Да", "Нет");
     assert_questions_chip_geometry(&russian, "Вопросы", &RUSSIAN_CHIPS);
     assert_paging_at_default_width(&RUSSIAN_CHIPS, "Назад", "Далее");
+    check_archive_actions(
+        [
+            "Воспроизвести запись",
+            "Открыть стенограмму",
+            "Переименовать сессию",
+            "Предложить название",
+            "Просмотреть конспект",
+            "Пересоздать конспект",
+            "Коучинг",
+            "Удалить сессию",
+        ],
+        "Сохранить название",
+        "Отмена",
+    );
     check_capture_picker(["Описание", "Тренировка", "Перевод", "Текст с экрана"]);
     check_answer_transport([
         "Назад на 10 секунд",

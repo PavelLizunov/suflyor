@@ -10,8 +10,15 @@ extern "C" {
         view: *mut c_void,
         on_quit: extern "C" fn(),
         on_visibility: extern "C" fn(bool),
+        russian: bool,
     ) -> c_int;
+    fn suflyor_macos_status_set_language(russian: bool);
     fn suflyor_macos_status_remove();
+}
+
+/// The AppKit bridge rejects calls off the main thread and after removal.
+pub fn set_language(russian: bool) {
+    unsafe { suflyor_macos_status_set_language(russian) };
 }
 
 extern "C" fn quit_through_event_loop() {
@@ -42,9 +49,15 @@ impl Drop for StatusItemGuard {
 pub fn install(
     window: &slint::Window,
     on_visibility: extern "C" fn(bool),
+    russian: bool,
 ) -> Result<StatusItemGuard, Box<dyn std::error::Error>> {
     let result = unsafe {
-        suflyor_macos_status_install(appkit_view(window)?, quit_through_event_loop, on_visibility)
+        suflyor_macos_status_install(
+            appkit_view(window)?,
+            quit_through_event_loop,
+            on_visibility,
+            russian,
+        )
     };
     if result == 1 {
         Ok(StatusItemGuard {

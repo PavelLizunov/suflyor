@@ -873,6 +873,7 @@
  "Suggest name sends transcript excerpts to Ninitux.": "При запросе названия Ninitux получит отрывки стенограммы.",
  "Suggesting a name…": "Подбираю название…",
  "Suggestions ({})": "Предложения ({})",
+ "Summary": "Конспект",
  "Super is the Windows key.": "Super — это клавиша Windows.",
  "Super is the Windows key. Hold the shortcut to record, then release it to ask. If another application uses a shortcut, Suflyor leaves it unchanged; see Diagnostics.": "Super — клавиша Windows. Удерживайте сочетание для записи и отпустите, чтобы задать вопрос. Если сочетание занято другим приложением, Суфлёр его не меняет; подробности — в «Диагностике».",
  "System audio": "Системный звук",

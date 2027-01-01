@@ -601,6 +601,11 @@ export component OverlayBarWindow inherits Window {
     // v0.22.0 — true while the running session is PAUSED. Drives the Pause
     // chip's play/pause icon + the frozen timer; set by Rust.
     in-out property <bool> session-paused: false;
+    // The standalone Linux menu is separate from the Omarchy panel. Refresh
+    // it on transitions only, including a failed session start or a queued stop.
+    callback native-session-changed(bool, bool);
+    private property <int> session-phase: !root.timer-active ? 0 : root.session-paused ? 2 : 1;
+    changed session-phase => { root.native-session-changed(root.session-phase > 0, root.session-phase == 2); }
     // v0.22.0 — the active session's short title (auto-named, later editable).
     // Shown next to the timer while a session runs; empty until the namer fills
     // it. Set by Rust (the bar tick mirrors SlintRuntime.session_name).
@@ -1099,7 +1104,7 @@ export component OverlayBarWindow inherits Window {
             }
             // V0.8.0 (Поток B) — emergency restart, two-step like Quit. Use it
             // when the app/local AI gets stuck; settings (incl. stealth) survive.
-            if !root.restart-armed : Chip {
+            if !root.confirming : Chip {
                 icon: @image-url("../assets/icons/restart.svg");
                 has-icon: true;
                 a11y: @tr("Emergency restart");
@@ -1109,6 +1114,7 @@ export component OverlayBarWindow inherits Window {
             if root.restart-armed : HorizontalLayout {
                 spacing: Metrics.space-xs;
                 Text {
+                    height: Metrics.target-min;
                     text: @tr("Restart?");
                     font-size: Metrics.font-label;
                     font-weight: 600;
@@ -1152,7 +1158,7 @@ export component OverlayBarWindow inherits Window {
                 clicked => { root.hide-to-tray-clicked(); }
             }
             // Confirm Quit inline so a stray click cannot close the app.
-            if !root.quit-armed : Chip {
+            if !root.confirming : Chip {
                 icon: @image-url("../assets/icons/x.svg");
                 has-icon: true;
                 a11y: @tr("Quit");
@@ -1162,6 +1168,7 @@ export component OverlayBarWindow inherits Window {
             if root.quit-armed : HorizontalLayout {
                 spacing: Metrics.space-xs;
                 Text {
+                    height: Metrics.target-min;
                     text: @tr("Quit?");
                     font-size: Metrics.font-label;
                     font-weight: 600;
