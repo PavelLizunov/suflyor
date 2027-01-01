@@ -25,7 +25,7 @@ component IconSlot inherits Rectangle {
     in property <color> tint: Theme.text-secondary;
     in property <length> glyph-size: 14px;
     in property <length> slot-width: 14px;
-    in property <length> slot-height: 22px;
+    in property <length> slot-height: Metrics.target-min;
     width: slot-width;
     height: slot-height;
     horizontal-stretch: 0;
@@ -45,7 +45,7 @@ component BrandStateMark inherits Rectangle {
     in property <bool> assistant-active: false;
     in property <length> mark-size: Metrics.space-lg;
     width: mark-size;
-    height: max(Metrics.control-md, root.mark-size);
+    height: max(Metrics.target-min, root.mark-size);
     horizontal-stretch: 0;
 
     Image {
@@ -103,7 +103,7 @@ component Chip inherits Rectangle {
     border-color: active ? accent : (ta.has-hover ? accent.with-alpha(0.6) : Theme.border-strong);
     border-width: Metrics.border-thin;
     border-radius: Metrics.radius-control;
-    height: Metrics.control-md;
+    height: Metrics.target-min;
     horizontal-stretch: 0;
     animate background { duration: 80ms; }
 
@@ -137,8 +137,9 @@ component BarActions inherits Rectangle {
     vertical-stretch: 0;
     min-width: 0px;
     horizontal-stretch: 1;
-    // Do not page through empty space after the last command.
-    private property <bool> paged: self.width < min(1268px, row.preferred-width);
+    // The intrinsic width changes with the locale, active tools and queue.
+    // Always page when necessary, including at the default window width.
+    private property <bool> paged: self.width < row.preferred-width;
     private property <length> gutter: self.paged ? 32px : 0px;
     private property <length> offset: 0px;
     private property <length> limit: max(0px, row.width - viewport.width);
@@ -293,8 +294,8 @@ component LockChip inherits Rectangle {
     border-color: locked ? accent : (ta.has-hover ? accent.with-alpha(0.6) : Theme.border-strong);
     border-width: Metrics.border-thin;
     border-radius: Metrics.radius-control;
-    height: Metrics.control-md;
-    min-width: 30px;
+    height: Metrics.target-min;
+    min-width: max(30px, lock-face.preferred-width);
     horizontal-stretch: 0;
     animate background { duration: 80ms; }
 
@@ -308,7 +309,7 @@ component LockChip inherits Rectangle {
             root.phase = !root.phase;
         }
     }
-    HorizontalLayout {
+    lock-face := HorizontalLayout {
         padding-left: Metrics.space-sm;
         padding-right: Metrics.space-sm;
         spacing: Metrics.space-xs;
@@ -363,7 +364,7 @@ component LiveChip inherits Rectangle {
     border-color: active ? accent : Theme.border-strong;
     border-width: 1px;
     border-radius: Metrics.radius-control;
-    height: 22px;
+    height: Metrics.target-min;
 
     HorizontalLayout {
         padding-left: Metrics.space-sm;
@@ -431,7 +432,7 @@ component RecordBtn inherits Rectangle {
     border-color: recording ? Theme.danger : Theme.border-strong;
     border-width: Metrics.border-thin;
     border-radius: Metrics.radius-control;
-    height: Metrics.control-md;
+    height: Metrics.target-min;
     horizontal-stretch: 0;
     animate background, border-color { duration: Metrics.motion-fast; }
 
@@ -835,7 +836,7 @@ export component OverlayBarWindow inherits Window {
                 border-color: Theme.on-tint(root.pill-color);
                 border-width: 1px;
                 border-radius: Metrics.radius-control;
-                height: 22px;
+                height: Metrics.target-min;
                 horizontal-stretch: 0;
                 // The pill is the bar's status readout AND its drag handle —
                 // expose both to accessibility (no visible caption describes it).
@@ -1037,7 +1038,7 @@ export component OverlayBarWindow inherits Window {
             }
 
             // Spring spacer — pushes the primary + system cluster right.
-            Rectangle { horizontal-stretch: 1; min-width: 12px; }
+            Rectangle { horizontal-stretch: 1; min-width: 0px; }
 
             // ── Primary + system ──
             // Close-all appears once tiles have been spawned so the user can
@@ -1329,7 +1330,7 @@ export component OverlayBarWindow inherits Window {
                     border-color: Theme.on-tint(root.pill-color);
                     border-width: 1px;
                     border-radius: Metrics.radius-control;
-                    height: 22px;
+                    height: Metrics.target-min;
                     // Natural width like the full bar pill (NOT stretched) so the
                     // pill is the SAME length in both modes; the spring spacer
                     // below absorbs the slack and pushes Expand to the right edge.

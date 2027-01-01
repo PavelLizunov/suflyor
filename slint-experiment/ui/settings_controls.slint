@@ -82,6 +82,7 @@ export component SettingsCard inherits Rectangle {
     border-width: root.frameless ? 0px : Metrics.border-thin;
     border-color: Theme.border;
     clip: true;
+    min-width: 0px;
     min-height: card-content.preferred-height;
     preferred-height: card-content.preferred-height;
     card-content := VerticalLayout {
@@ -89,6 +90,7 @@ export component SettingsCard inherits Rectangle {
         spacing: Metrics.space-sm;
         if root.title != "" : Text {
             text: root.title;
+            wrap: word-wrap;
             font-size: Metrics.font-body;
             font-weight: 700;
             color: Theme.text-secondary;
@@ -97,34 +99,84 @@ export component SettingsCard inherits Rectangle {
     }
 }
 
-// Fixed label column with a stretching control and optional captions.
+// Keep 160px for a full combo, plus its label and inter-column gap.
+// At smaller widths put the label above the same control so bindings,
+// selection and focus survive a resize.
 export component SettingsRow inherits Rectangle {
     in property <string> label;
     horizontal-stretch: 1;
     min-width: 0px;
-    min-height: row.preferred-height;
-    preferred-height: row.preferred-height;
-    row := HorizontalLayout {
-        spacing: Metrics.space-sm;
-        VerticalLayout {
-            width: 112px;
-            horizontal-stretch: 0;
-            alignment: start;
-            Text {
-                text: root.label;
-                min-height: 32px;
-                font-size: Metrics.font-label;
-                color: Theme.text-secondary;
-                vertical-alignment: center;
-                wrap: word-wrap;
-            }
-        }
-        VerticalLayout {
-            horizontal-stretch: 1;
-            min-width: 0px;
-            spacing: Metrics.space-xs;
-            @children
-        }
+    private property <length> label-width: 112px;
+    private property <bool> stacked: self.width < self.label-width + Metrics.space-sm + 160px;
+    min-height: max(caption.height, fields.y + fields.preferred-height);
+    preferred-height: self.min-height;
+
+    caption := Text {
+        text: root.label;
+        width: root.stacked ? root.width : root.label-width;
+        height: root.stacked ? self.preferred-height : max(32px, self.preferred-height);
+        font-size: Metrics.font-label;
+        color: Theme.text-secondary;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+    fields := VerticalLayout {
+        x: root.stacked ? 0px : root.label-width + Metrics.space-sm;
+        y: root.stacked ? caption.height + Metrics.space-xs : 0px;
+        width: max(0px, root.width - self.x);
+        height: self.preferred-height;
+        spacing: Metrics.space-xs;
+        @children
+    }
+}
+
+// Native buttons keep their own focus and accessibility semantics. Use
+// equal columns when all the translated labels fit, otherwise stack them.
+export component SettingsActions inherits Rectangle {
+    in property <string> first;
+    in property <string> second;
+    in property <string> third;
+    in property <bool> first-enabled: true;
+    in property <bool> second-enabled: true;
+    in property <bool> third-enabled: true;
+    callback first-clicked();
+    callback second-clicked();
+    callback third-clicked();
+
+    private property <int> count: third != "" ? 3 : second != "" ? 2 : 1;
+    private property <length> cell: (self.width + Metrics.space-sm) / self.count - Metrics.space-sm;
+    private property <bool> stacked: self.cell < max(a.min-width, b.min-width, c.min-width);
+    private property <length> row-height: max(32px, a.min-height, b.min-height, c.min-height);
+    horizontal-stretch: 1;
+    min-width: 0px;
+    height: self.stacked ? (self.row-height + Metrics.space-xs) * self.count - Metrics.space-xs : self.row-height;
+
+    a := Button {
+        text: root.first;
+        width: root.stacked ? root.width : root.cell;
+        height: root.row-height;
+        enabled: root.first-enabled;
+        clicked => { root.first-clicked(); }
+    }
+    b := Button {
+        visible: root.count >= 2;
+        text: root.second;
+        x: root.stacked ? 0px : a.width + Metrics.space-sm;
+        y: root.stacked ? a.height + Metrics.space-xs : 0px;
+        width: a.width;
+        height: root.row-height;
+        enabled: self.visible && root.second-enabled;
+        clicked => { root.second-clicked(); }
+    }
+    c := Button {
+        visible: root.count == 3;
+        text: root.third;
+        x: 2 * b.x;
+        y: 2 * b.y;
+        width: a.width;
+        height: root.row-height;
+        enabled: self.visible && root.third-enabled;
+        clicked => { root.third-clicked(); }
     }
 }
 
@@ -332,12 +384,14 @@ export component NavItem inherits Rectangle {
         Text {
             text: root.label;
             font-size: Metrics.font-body;
-            color: root.active ? Theme.accent : Theme.text-secondary;
+            color: root.active ? Theme.accent-hover : Theme.text-secondary;
             vertical-alignment: center;
+            overflow: elide;
             animate color { duration: Metrics.motion-fast; }
         }
     }
     ta := TouchArea {
+        mouse-cursor: pointer;
         clicked => { root.chosen(root.tab-index); }
     }
 }

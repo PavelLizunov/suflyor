@@ -2695,6 +2695,9 @@ msgstr "Модель для ответов на созвоне"
 msgid "Voice for reading aloud"
 msgstr "Голос для чтения вслух"
 
+msgid "Basic settings"
+msgstr "Основные настройки"
+
 msgid "Back to basic settings"
 msgstr "Назад к основным настройкам"
 
@@ -2837,7 +2840,7 @@ msgid "Needs review ({})"
 msgstr "На проверку ({})"
 
 msgid "Live transcript"
-msgstr "Транскрипт в реальном времени"
+msgstr "Стенограмма"
 
 msgid "Rules active"
 msgstr "Работают правила"

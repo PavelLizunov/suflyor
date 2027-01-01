@@ -11,10 +11,7 @@
 // reference close); `box` + `glyph` can be overridden only where a row's
 // geometry genuinely demands a different size.
 //
-// NOT used by: the overlay BAR quit (it is one chip in a chip toolbar — must
-// match its 8 sibling chips, not a 30px box) and the SETTINGS close (a labelled
-// full-width action at the bottom of the nav, not a corner). Those two stay in
-// their own contexts but share the same x.svg + danger-hover language.
+// The bar's Quit chip follows the toolbar geometry instead.
 import { Theme } from "theme.slint";
 import { Metrics } from "metrics.slint";
 
@@ -28,6 +25,7 @@ export component CloseButton inherits Rectangle {
 
     accessible-role: button;
     accessible-label: root.a11y;
+    accessible-action-default => { root.clicked(); }
 
     width: root.box;
     height: root.box;
@@ -218,7 +216,8 @@ export component SelectableText inherits Rectangle {
             font-weight: root.font-weight;
             font-family: root.mono-family;
             color: root.text-color;
-            selection-background-color: Theme.accent.with-alpha(0.35);
+            selection-background-color: Theme.accent;
+            selection-foreground-color: Theme.on-accent;
             // Cyrillic-layout shim (same as text_ask.slint): Slint binds Ctrl+C/A to
             // the Latin c/a; under a RU layout the physical keys emit с/ф, so the
             // built-in shortcuts die. Latin c/a are handled natively (read-only still

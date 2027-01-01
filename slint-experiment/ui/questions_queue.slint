@@ -220,7 +220,7 @@ export component QuestionsQueueWindow inherits Window {
             vertical-stretch: 1;
             for row in root.transcript-rows : VerticalLayout {
                 padding-bottom: Metrics.space-sm;
-                padding-right: Metrics.space-md;
+                padding-right: Metrics.scroll-gutter;
                 spacing: Metrics.space-xs;
                 QueueNote {
                     text: row.offset-label + "  " + (row.mic ? @tr("Microphone") : @tr("System audio"));
@@ -236,7 +236,7 @@ export component QuestionsQueueWindow inherits Window {
         if root.active-tab != 2 : ListView {
             vertical-stretch: 1;
             for item in root.active-tab == 0 ? root.ready-items : root.review-items : VerticalLayout {
-                padding-right: Metrics.space-md;
+                padding-right: Metrics.scroll-gutter;
                 padding-bottom: Metrics.space-xs;
                 QuestionRow {
                     item: item;
@@ -256,7 +256,7 @@ export component QuestionsQueueWindow inherits Window {
                 vertical-stretch: 0;
                 content-width: self.visible-width;
                 VerticalLayout {
-                    padding-right: Metrics.space-md;
+                    padding-right: Metrics.scroll-gutter;
                     padding-bottom: Metrics.space-xs;
                     spacing: Metrics.space-xs;
                     QueueNote { text: @tr("Original speech"); }

@@ -38,32 +38,31 @@ export struct SpeakerRow {
 component Tick inherits Rectangle {
     in property <bool> checked;
     callback clicked();
-    width: 16px;
-    height: 16px;
-    border-radius: 3px;
-    border-width: 1px;
-    border-color: root.checked ? Theme.accent : Theme.border;
-    background: root.checked ? Theme.accent : transparent;
-    animate background, border-color { duration: 100ms; }
-    // F5 — SVG check (project standard) instead of a text "✓". Centered via the
-    // same fill+center layout the archive RowIcon uses (a bare Image won't center).
-    if root.checked : VerticalLayout {
-        alignment: center;
-        HorizontalLayout {
-            alignment: center;
-            Image {
-                source: @image-url("../assets/icons/check.svg");
-                colorize: Theme.on-accent;
-                width: 11px;
-                height: 11px;
-                image-fit: contain;
-            }
+    width: Metrics.target-min;
+    height: Metrics.target-min;
+    Rectangle {
+        width: 16px;
+        height: 16px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 3px;
+        border-width: 1px;
+        border-color: root.checked || hit.has-hover ? Theme.accent : Theme.text-muted;
+        background: root.checked ? Theme.accent : transparent;
+        animate background, border-color { duration: Metrics.motion-fast; }
+        if root.checked : Image {
+            source: @image-url("../assets/icons/check.svg");
+            colorize: Theme.on-accent;
+            width: 12px;
+            height: 12px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            image-fit: contain;
         }
     }
-    TouchArea {
-        clicked => {
-            root.clicked();
-        }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
     }
 }
 
@@ -726,11 +725,12 @@ export component TranscriptWindow inherits Window {
                                 // trigger the row's play-line (like the Tick above). Mark
                                 // several → one «В память (N)» bar below.
                                 Rectangle {
-                                    width: 22px;
-                                    height: 16px;
+                                    width: Metrics.target-min;
+                                    height: Metrics.target-min;
                                     border-radius: 4px;
                                     background: star-ta.has-hover ? Theme.border-strong : transparent;
                                     star-ta := TouchArea {
+                                        mouse-cursor: pointer;
                                         // R1.2: latch SHIFT on pointer-down, fire on `clicked` (keeps
                                         // click-cancel-on-drag-off — same pattern as the tiles' StarMark).
                                         property <bool> shift-latched;
@@ -743,14 +743,12 @@ export component TranscriptWindow inherits Window {
                                             root.toggle-line-marked(i, self.shift-latched);
                                         }
                                     }
-                                    // Muted outline star (SVG), same as the tiles' StarMark:
-                                    // accent + full opacity when marked; muted + dim at rest.
+                                    // Keep the unmarked action visible without hovering.
                                     Image {
                                         source: @image-url("../assets/icons/star.svg");
-                                        colorize: line.marked ? Theme.accent : (star-ta.has-hover ? Theme.accent : Theme.text-muted);
-                                        opacity: line.marked ? 1.0 : (star-ta.has-hover ? 1.0 : 0.5);
-                                        width: 13px;
-                                        height: 13px;
+                                        colorize: line.marked ? Theme.accent : (star-ta.has-hover ? Theme.accent-hover : Theme.text-secondary);
+                                        width: 16px;
+                                        height: 16px;
                                         image-fit: contain;
                                         x: (parent.width - self.width) / 2;
                                         y: (parent.height - self.height) / 2;
