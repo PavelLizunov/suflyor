@@ -331,7 +331,7 @@
           }
         },
         "font-mono": {
-          "default": "Cascadia Mono",
+          "default": "Consolas",
           "dir": "out",
           "type": {
             "prim": "string"

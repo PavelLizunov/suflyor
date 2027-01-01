@@ -165,6 +165,8 @@ distinct finding, independent of the number of repeated frames.
 | D-401 | P2 | Source verified | Slint code lines and tables are clipped on the right, with no horizontal scrolling in the block. Maximizing cannot reveal a line wider than the screen. |
 | D-402 | P2 | Source verified | The Omarchy code area and table also have no horizontal navigation. The default UI font can be proportional even when columns depend on aligned spaces. |
 | D-403 | P3 | Source verified | Fences without a language produce an empty code heading next to a row of icons. |
+| D-404 | P2 | Reproduced | The default code font is a Windows Terminal font. On macOS, equally padded cells in an answer table start at different x positions. The fallback is proportional. |
+| D-405 | P2 | Source verified | The native Linux setup window receives only the macOS flag. The screen-sharing step falls back to Windows guidance and omits the Hyprland mask warning. |
 
 ## Settings and model discovery, 2026-12-31
 

@@ -707,8 +707,9 @@ pub(crate) fn open_wizard(
         }
     };
     apply_scheme_wizard(&win, global_scheme());
-    win.global::<super::ui::Platform>()
-        .set_is_macos(cfg!(target_os = "macos"));
+    let platform = win.global::<super::ui::Platform>();
+    platform.set_is_macos(cfg!(target_os = "macos"));
+    platform.set_is_linux(cfg!(target_os = "linux"));
     win.set_stealth_on(global_stealth());
     if matches!(entry, WizardEntry::Resume) {
         restore_wizard_progress(&win, cfg);
