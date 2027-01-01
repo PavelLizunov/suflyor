@@ -308,6 +308,54 @@ fn assert_paging_at_default_width(chips: &ChipLabels, back: &str, next: &str) {
     }
 }
 
+fn check_capture_picker(labels: [&str; 4]) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+
+    let [describe, practice, translate, ocr] = labels;
+    let overlay = ui::CaptureOverlay::new().expect("create picker");
+    let window = overlay.window();
+    window.set_size(LogicalSize::new(1024.0, 768.0));
+    overlay.show().expect("show picker");
+    let cancelled = Rc::new(Cell::new(false));
+    let observed = cancelled.clone();
+    overlay.on_cancelled(move || observed.set(true));
+    let choice = |name| {
+        ElementHandle::find_by_accessible_label(&overlay, name)
+            .find(|e| e.accessible_checked().is_some())
+            .expect("capture choice")
+    };
+    for training in [false, true] {
+        overlay.set_practice_mode(training);
+        let primary = if training { practice } else { describe };
+        let start = choice(translate).absolute_position().x;
+        for label in [primary, primary, translate, translate, primary] {
+            let item = choice(label);
+            let pos = item.absolute_position();
+            let size = item.size();
+            assert!(size.height >= 24.0 && size.width >= 24.0);
+            let position =
+                slint::LogicalPosition::new(pos.x + size.width * 0.5, pos.y + size.height * 0.5);
+            let button = PointerEventButton::Left;
+            window.dispatch_event(WindowEvent::PointerPressed { position, button });
+            assert!(!overlay.get_dragging());
+            window.dispatch_event(WindowEvent::PointerReleased { position, button });
+            assert_eq!(overlay.get_translate_mode(), label == translate);
+            assert_eq!(choice(label).accessible_checked(), Some(true));
+            assert_eq!(choice(translate).absolute_position().x, start);
+            assert!(!cancelled.get());
+        }
+    }
+    overlay.set_ocr_mode(true);
+    assert!(ElementHandle::find_by_accessible_label(&overlay, ocr)
+        .next()
+        .is_some());
+    for name in [describe, practice, translate] {
+        assert!(ElementHandle::find_by_accessible_label(&overlay, name)
+            .next()
+            .is_none());
+    }
+}
+
 fn assert_queue_tab_selection() {
     let queue = ui::QuestionsQueueWindow::new().expect("create questions queue");
     queue.window().set_size(LogicalSize::new(650.0, 590.0));
@@ -341,6 +389,7 @@ fn open_tile_controls_stay_inside_1280_in_english_and_russian() {
     assert_questions_chip_geometry(&english, "Questions", &ENGLISH_CHIPS);
     assert_paging_at_default_width(&ENGLISH_CHIPS, "Back", "Next");
     assert_queue_tab_selection();
+    check_capture_picker(["Description", "Practice", "Translation", "Screen text"]);
 
     slint::select_bundled_translation("ru").expect("select Russian translation");
     let russian = ui::OverlayBarWindow::new().expect("create Russian bar");
@@ -350,6 +399,7 @@ fn open_tile_controls_stay_inside_1280_in_english_and_russian() {
     assert_confirming_geometry(&russian, "Да", "Нет");
     assert_questions_chip_geometry(&russian, "Вопросы", &RUSSIAN_CHIPS);
     assert_paging_at_default_width(&RUSSIAN_CHIPS, "Назад", "Далее");
+    check_capture_picker(["Описание", "Тренировка", "Перевод", "Текст с экрана"]);
 }
 
 #[test]

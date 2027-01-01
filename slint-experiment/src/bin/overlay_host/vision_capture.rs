@@ -402,6 +402,7 @@ pub(crate) fn fire_f8_vision_capture(
         win.set_dragging(false);
         win.set_translate_mode(mode == vision::VisionMode::Translate);
         win.set_practice_mode(mode == vision::VisionMode::TestPractice);
+        win.set_ocr_mode(mode == vision::VisionMode::Ocr);
         // Geometry is set on the still-hidden window, then show() lands it there.
         // GDI frames use physical pixels; ScreenCaptureKit is configured in macOS
         // screen points, matching Slint's logical coordinates on Retina displays.

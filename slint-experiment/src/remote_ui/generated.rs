@@ -1855,6 +1855,7 @@ impl slint::ComponentHandle for ArchiveWindow {
 struct CaptureOverlayProps {
     dragging: bool,
     frozen: slint::Image,
+    ocr_mode: bool,
     practice_mode: bool,
     shown: bool,
     translate_mode: bool,
@@ -1864,6 +1865,7 @@ impl Default for CaptureOverlayProps {
         Self {
             dragging: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             frozen: Default::default(),
+            ocr_mode: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             practice_mode: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             shown: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             translate_mode: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
@@ -1910,6 +1912,13 @@ impl CaptureOverlay {
     }
     pub fn get_frozen(&self) -> slint::Image {
         self.0.props.borrow().frozen.clone()
+    }
+    pub fn set_ocr_mode(&self, value: bool) {
+        self.0.base.send_prop("ocr-mode", value.to_json());
+        self.0.props.borrow_mut().ocr_mode = value;
+    }
+    pub fn get_ocr_mode(&self) -> bool {
+        self.0.props.borrow().ocr_mode.clone()
     }
     pub fn set_practice_mode(&self, value: bool) {
         self.0.base.send_prop("practice-mode", value.to_json());
@@ -1980,6 +1989,7 @@ impl RemoteObject for CaptureOverlayInner {
         let mut m = serde_json::Map::new();
         m.insert("dragging".into(), p.dragging.to_json());
         m.insert("frozen".into(), p.frozen.to_json());
+        m.insert("ocr-mode".into(), p.ocr_mode.to_json());
         m.insert("practice-mode".into(), p.practice_mode.to_json());
         m.insert("shown".into(), p.shown.to_json());
         m.insert("translate-mode".into(), p.translate_mode.to_json());

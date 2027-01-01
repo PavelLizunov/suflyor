@@ -1317,6 +1317,13 @@
             "prim": "image"
           }
         },
+        "ocr-mode": {
+          "default": false,
+          "dir": "in",
+          "type": {
+            "prim": "bool"
+          }
+        },
         "practice-mode": {
           "default": false,
           "dir": "in-out",

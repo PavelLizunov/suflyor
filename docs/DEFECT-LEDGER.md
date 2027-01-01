@@ -48,6 +48,8 @@ distinct finding, independent of the number of repeated frames.
 | D-284 | P2 | Reproduced | The Omarchy profile trash row clips its last action at constrained widths. |
 | D-285 | | Hypothesis | Some Slint targets have no measurable hover change. Check disabled and nested targets separately. |
 | D-286 | P2 | Reproduced | With the OCR executable present but no Russian language data, both Omarchy OCR commands fail on the Russian test image. |
+| D-287 | **P1** | Reproduced | Clicking the selected Description segment changes the screenshot request to Translation. The two labels share a single toggle. |
+| D-288 | P2 | Source verified | The OCR picker offers description and translation even though its host ignores both choices. Practice can revert to a misleading Description label after toggling. |
 
 ## Settings and model discovery, 2026-12-31
 

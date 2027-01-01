@@ -2215,6 +2215,9 @@ msgstr "команды"
 msgid "patterns"
 msgstr "шаблоны"
 
+msgid "Screen text"
+msgstr "Текст с экрана"
+
 msgid "Description"
 msgstr "Описание"
 
